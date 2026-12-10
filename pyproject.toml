@@ -12,6 +12,8 @@ python = "^3.12"
 requests = "^2.32.3"
 pydantic = "^2.8.2"
 rich = "^13.7.1"
+"discord.py" = "^2.4.0"
+python-dotenv = "^1.0.1"
 
 
 [build-system]

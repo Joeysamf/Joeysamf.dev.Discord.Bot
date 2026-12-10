@@ -123,6 +123,10 @@ celerybeat.pid
 
 # Environments
 .env
+.env.*
+!.env.example
+guilds.json
+guilds.tmp
 .venv
 env/
 venv/
