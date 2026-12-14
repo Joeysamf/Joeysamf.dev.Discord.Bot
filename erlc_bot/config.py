@@ -96,6 +96,7 @@ class GuildConfig:
     server_key: str = ""
     authorization: str = ""
     status_channel_id: int | None = None
+    log_channel_id: int | None = None
     status_message_id: int | None = None
     session_message_id: int | None = None
     session_channel_id: int | None = None
@@ -134,6 +135,7 @@ class GuildConfig:
             server_key=raw_server_key,
             authorization=raw_authorization,
             status_channel_id=_as_optional_int(data.get("status_channel_id")),
+            log_channel_id=_as_optional_int(data.get("log_channel_id")),
             status_message_id=_as_optional_int(data.get("status_message_id")),
             session_message_id=_as_optional_int(data.get("session_message_id")),
             session_channel_id=_as_optional_int(data.get("session_channel_id")),
@@ -170,6 +172,7 @@ class GuildConfig:
         }
         optional_fields: dict[str, Any] = {
             "status_channel_id": self.status_channel_id,
+            "log_channel_id": self.log_channel_id,
             "status_message_id": self.status_message_id,
             "session_message_id": self.session_message_id,
             "session_channel_id": self.session_channel_id,

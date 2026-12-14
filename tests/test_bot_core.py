@@ -70,6 +70,9 @@ def test_normalize_erlc_command() -> None:
 
 def _make_member(role_ids: list[int], *, manage_guild: bool = False) -> discord.Member:
     member = MagicMock(spec=discord.Member)
+    member.id = 12345
+    member.mention = "<@12345>"
+    member.__str__ = MagicMock(return_value="ModUser")
     member.bot = False
     member.guild_permissions = SimpleNamespace(manage_guild=manage_guild)
     member.roles = [SimpleNamespace(id=rid) for rid in role_ids]
@@ -143,7 +146,8 @@ def test_slash_and_prefix_commands_both_work(tmp_path: Path) -> None:
         empty_cmd.response.send_message.assert_awaited_once()
         assert "valid command" in empty_cmd.response.send_message.call_args.args[0]
 
-        # 3. Verify prefix commands via on_message still work
+        # 3. Verify prefix commands via on_message react with 👍 and auto-delete
+        bot.command_delete_delay = 0
         for content in (";h Hello prefix", ";:h Hello prefix"):
             bot.erlc.run_command.reset_mock()
             message = MagicMock(spec=discord.Message)
@@ -152,14 +156,18 @@ def test_slash_and_prefix_commands_both_work(tmp_path: Path) -> None:
             message.channel = SimpleNamespace(id=555)
             message.content = content
             message.add_reaction = AsyncMock()
+            message.delete = AsyncMock()
             message.reply = AsyncMock()
 
             await bot.on_message(message)
+            if bot._background_tasks:
+                await asyncio.gather(*list(bot._background_tasks))
 
             bot.erlc.run_command.assert_awaited_once_with(
                 "auth-key", "srv-key", ":h Hello prefix"
             )
-            message.add_reaction.assert_awaited_once_with("✅")
+            message.add_reaction.assert_awaited_once_with("👍")
+            message.delete.assert_awaited_once()
             message.reply.assert_not_awaited()
 
         await bot.close()
@@ -207,6 +215,108 @@ def test_on_message_handles_missing_reply_permissions(tmp_path: Path) -> None:
         await bot.on_message(msg2)
         msg2.reply.assert_awaited_once()
         msg2.channel.send.assert_awaited_once()
+
+        await bot.close()
+
+    asyncio.run(_run())
+
+
+def test_command_log_channel_and_purge(tmp_path: Path) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json")
+        bot._register_app_commands()
+        bot.command_delete_delay = 0
+
+        cfg = GuildConfig(
+            allowed_role_ids=[10],
+            server_key="srv-key",
+            authorization="auth-key",
+            log_channel_id=777,
+        )
+        bot.config_store.set(42, cfg)
+
+        # Verify log_channel_id persists on disk
+        reloaded = ConfigStore(tmp_path / "guilds.json").get(42)
+        assert reloaded is not None
+        assert reloaded.log_channel_id == 777
+
+        bot.erlc.run_command = AsyncMock(return_value=(True, ""))  # type: ignore[method-assign]
+        log_channel = SimpleNamespace(id=777, send=AsyncMock())
+        guild = SimpleNamespace(
+            id=42,
+            me=None,
+            get_channel=lambda cid: log_channel if cid == 777 else None,
+        )
+
+        # 1. Prefix command logs embed to designated log channel
+        msg = MagicMock(spec=discord.Message)
+        msg.author = _make_member([10])
+        msg.guild = guild
+        msg.channel = SimpleNamespace(id=555)
+        msg.content = ";h Welcome everyone"
+        msg.add_reaction = AsyncMock()
+        msg.delete = AsyncMock()
+        msg.reply = AsyncMock()
+
+        await bot.on_message(msg)
+        if bot._background_tasks:
+            await asyncio.gather(*list(bot._background_tasks))
+
+        msg.add_reaction.assert_awaited_once_with("👍")
+        msg.delete.assert_awaited_once()
+        log_channel.send.assert_awaited_once()
+        sent_embed = log_channel.send.call_args.kwargs["embed"]
+        assert isinstance(sent_embed, discord.Embed)
+        field_map = {f.name: f.value for f in sent_embed.fields}
+        assert "<@12345>" in field_map["User"]
+        assert field_map["Command"] == "`:h Welcome everyone`"
+        assert "<t:" in field_map["Timestamp"]
+
+        # 2. /command also posts to the designated log channel
+        log_channel.send.reset_mock()
+        cmd = bot.tree.get_command("command")
+        assert cmd is not None
+        cmd_interaction = MagicMock(spec=discord.Interaction)
+        cmd_interaction.guild = guild
+        cmd_interaction.channel = SimpleNamespace(id=555)
+        cmd_interaction.user = _make_member([10])
+        cmd_interaction.response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
+        cmd_interaction.edit_original_response = AsyncMock()
+
+        await cmd.callback(cmd_interaction, ";m Server event starting!")
+        log_channel.send.assert_awaited_once()
+        slash_embed = log_channel.send.call_args.kwargs["embed"]
+        assert any(f.value == "`:m Server event starting!`" for f in slash_embed.fields)
+
+        # 3. /purge allows mods and blocks unauthorized users
+        purge_cmd = bot.tree.get_command("purge")
+        assert purge_cmd is not None
+
+        unauth_purge = MagicMock(spec=discord.Interaction)
+        unauth_purge.guild = guild
+        unauth_purge.channel = SimpleNamespace(id=555, purge=AsyncMock())
+        unauth_purge.user = _make_member([99])
+        unauth_purge.response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
+        await purge_cmd.callback(unauth_purge, 10)
+        unauth_purge.response.send_message.assert_awaited_once()
+        assert "not authorized" in unauth_purge.response.send_message.call_args.args[0]
+        unauth_purge.channel.purge.assert_not_awaited()
+
+        fake_deleted = [object()] * 10
+        mod_channel = SimpleNamespace(id=555, purge=AsyncMock(return_value=fake_deleted))
+        mod_purge = MagicMock(spec=discord.Interaction)
+        mod_purge.guild = guild
+        mod_purge.channel = mod_channel
+        mod_purge.user = _make_member([10])
+        mod_purge.response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
+        mod_purge.edit_original_response = AsyncMock()
+
+        await purge_cmd.callback(mod_purge, 10)
+        mod_purge.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        mod_channel.purge.assert_awaited_once_with(limit=10)
+        mod_purge.edit_original_response.assert_awaited_once_with(
+            content="🗑️ Purged **10** messages."
+        )
 
         await bot.close()
 

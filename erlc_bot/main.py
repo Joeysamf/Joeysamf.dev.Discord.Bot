@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -29,10 +30,12 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
+logging.getLogger("discord").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "guilds.json"
 STATUS_REFRESH_SECONDS = 30
+COMMAND_DELETE_DELAY_SECONDS = 5.0
 
 
 def normalize_erlc_command(raw_command: str) -> str | None:
@@ -62,6 +65,8 @@ class ErlcBot(commands.Bot):
         self.erlc = ErlcClient()
         self.music = MusicManager(self)
         self.session_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.command_delete_delay: float = COMMAND_DELETE_DELAY_SECONDS
+        self._background_tasks: set[asyncio.Task[Any]] = set()
 
     async def setup_hook(self) -> None:
         self.add_dynamic_items(VoteButton)
@@ -73,6 +78,9 @@ class ErlcBot(commands.Bot):
     async def close(self) -> None:
         if self.status_loop.is_running():
             self.status_loop.cancel()
+        for task in list(self._background_tasks):
+            task.cancel()
+        self._background_tasks.clear()
         await self.music.close()
         await self.erlc.close()
         await super().close()
@@ -176,11 +184,95 @@ class ErlcBot(commands.Bot):
         )
         if ok:
             try:
-                await message.add_reaction("✅")
+                await message.add_reaction("👍")
             except discord.HTTPException:
                 pass
+            await self._log_ingame_command(
+                message.guild, config, message.author, command
+            )
+            self._schedule_command_cleanup(message)
         else:
             await self._safe_reply(message, error_message, delete_after=10)
+
+    def _schedule_command_cleanup(self, message: discord.Message) -> None:
+        task = asyncio.create_task(
+            self._delete_command_message_after(message, self.command_delete_delay)
+        )
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    async def _delete_command_message_after(
+        self, message: discord.Message, delay: float
+    ) -> None:
+        if delay > 0:
+            await asyncio.sleep(delay)
+        try:
+            await message.delete()
+            return
+        except discord.NotFound:
+            return
+        except discord.HTTPException:
+            pass
+
+        if self.user is not None:
+            try:
+                await message.remove_reaction("👍", self.user)
+            except discord.HTTPException:
+                pass
+
+    def _resolve_log_channel(
+        self, guild: discord.Guild, config: GuildConfig
+    ) -> discord.TextChannel | None:
+        channel_id = config.log_channel_id
+        if not isinstance(channel_id, int):
+            return None
+        channel = guild.get_channel(channel_id) if hasattr(guild, "get_channel") else None
+        if channel is None:
+            channel = self.get_channel(channel_id)
+        return channel if hasattr(channel, "send") else None  # type: ignore[return-value]
+
+    async def _log_ingame_command(
+        self,
+        guild: discord.Guild,
+        config: GuildConfig,
+        actor: discord.abc.User,
+        command: str,
+    ) -> None:
+        log_channel = self._resolve_log_channel(guild, config)
+        if log_channel is None:
+            return
+
+        now = datetime.now(timezone.utc)
+        ts = int(now.timestamp())
+        safe_command = command.replace("`", "'")
+        actor_mention = getattr(actor, "mention", f"<@{actor.id}>")
+        actor_label = str(actor)
+
+        embed = discord.Embed(
+            title="🛡️ In-Game Command",
+            colour=discord.Colour.from_rgb(235, 88, 22),
+            timestamp=now,
+        )
+        embed.add_field(
+            name="User",
+            value=f"{actor_mention} (`{actor_label}`)",
+            inline=True,
+        )
+        embed.add_field(name="Command", value=f"`{safe_command}`", inline=True)
+        embed.add_field(name="Timestamp", value=f"<t:{ts}:F> (<t:{ts}:R>)", inline=False)
+
+        try:
+            await log_channel.send(
+                embed=embed,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.HTTPException as exc:
+            logger.warning(
+                "Could not send command log to channel %s (guild %s): %s",
+                config.log_channel_id,
+                guild.id,
+                exc,
+            )
 
     def _resolve_status_channel(
         self, guild: discord.Guild, config: GuildConfig
@@ -356,7 +448,7 @@ class ErlcBot(commands.Bot):
     def _register_app_commands(self) -> None:
         @self.tree.command(
             name="setup",
-            description="Configure ER:LC API keys, staff roles, ping roles, and status/session channel",
+            description="Configure ER:LC API keys, staff roles, status channel, command logs, and ping roles",
         )
         @app_commands.guild_only()
         @app_commands.default_permissions(manage_guild=True)
@@ -372,7 +464,7 @@ class ErlcBot(commands.Bot):
             existing = self.config_store.get(interaction.guild.id)
             wizard = SetupWizardView(self, interaction.guild, interaction.user.id, existing)
             await interaction.response.send_message(
-                "Select your staff roles, live status & session channel, optional ping roles, and click **Enter API Keys & Validate**:",
+                "Select your staff roles, live status & session channel, optional command log channel, optional ping roles, and click **Enter API Keys & Validate**:",
                 view=wizard,
                 ephemeral=True,
             )
@@ -596,6 +688,10 @@ class ErlcBot(commands.Bot):
                     await interaction.edit_original_response(content=err)
                     return
 
+                await self._log_ingame_command(
+                    interaction.guild, config, interaction.user, ":shutdown"
+                )
+
                 server_name = config.resolve_server_name(data)
                 config.vote_voters.clear()
                 config.session_state = "ended"
@@ -674,11 +770,76 @@ class ErlcBot(commands.Bot):
                 config.authorization, config.server_key, normalized
             )
             if ok:
+                await self._log_ingame_command(
+                    interaction.guild, config, interaction.user, normalized
+                )
                 await interaction.edit_original_response(
                     content=f"✅ Ran command: `{normalized}`"
                 )
             else:
                 await interaction.edit_original_response(content=error_message)
+
+        @self.tree.command(
+            name="purge",
+            description="Delete the last N messages in this channel (mods/staff only)",
+        )
+        @app_commands.describe(amount="Number of recent messages to delete (1-100)")
+        @app_commands.guild_only()
+        async def purge_cmd(
+            interaction: discord.Interaction,
+            amount: app_commands.Range[int, 1, 100],
+        ) -> None:
+            assert interaction.guild is not None
+            config = self.config_store.get(interaction.guild.id)
+            is_member = isinstance(interaction.user, discord.Member)
+            authorized = is_member and (
+                config.is_authorized(interaction.user)
+                if config is not None
+                else interaction.user.guild_permissions.manage_guild
+            )
+            if not authorized:
+                await interaction.response.send_message(
+                    "You are not authorized to purge messages.",
+                    ephemeral=True,
+                )
+                return
+
+            channel = interaction.channel
+            if channel is None or not hasattr(channel, "purge"):
+                await interaction.response.send_message(
+                    "Messages cannot be purged in this channel.",
+                    ephemeral=True,
+                )
+                return
+
+            bot_member = getattr(interaction.guild, "me", None)
+            if bot_member is not None and hasattr(channel, "permissions_for"):
+                perms = channel.permissions_for(bot_member)
+                if not (perms.manage_messages and perms.read_message_history):
+                    await interaction.response.send_message(
+                        "I need **Manage Messages** and **Read Message History** permissions to purge messages here.",
+                        ephemeral=True,
+                    )
+                    return
+
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                deleted = await channel.purge(limit=amount)  # type: ignore[union-attr]
+            except discord.Forbidden:
+                await interaction.edit_original_response(
+                    content="I need **Manage Messages** and **Read Message History** permissions to purge messages here."
+                )
+                return
+            except discord.HTTPException:
+                await interaction.edit_original_response(
+                    content="Could not purge messages (Discord does not allow bulk deleting messages older than 14 days)."
+                )
+                return
+
+            count = len(deleted)
+            await interaction.edit_original_response(
+                content=f"🗑️ Purged **{count}** message{'s' if count != 1 else ''}."
+            )
 
         async def _require_same_vc(
             interaction: discord.Interaction,
@@ -963,7 +1124,7 @@ def main() -> None:
     if not token:
         raise RuntimeError("DISCORD_TOKEN must be set in .env.")
     bot = ErlcBot()
-    bot.run(token)
+    bot.run(token, log_handler=None)
 
 
 if __name__ == "__main__":

@@ -453,6 +453,9 @@ class SetupWizardView(ui.View):
         self.selected_channel_id: int | None = (
             existing.status_channel_id if existing else None
         )
+        self.selected_log_channel_id: int | None = (
+            existing.log_channel_id if existing else None
+        )
         self.selected_ping_role_ids: list[int] = (
             list(existing.ping_role_ids) if existing else []
         )
@@ -494,11 +497,25 @@ class SetupWizardView(ui.View):
         await interaction.response.defer()
 
     @ui.select(
+        cls=ui.ChannelSelect,
+        channel_types=[discord.ChannelType.text],
+        placeholder="3. (Optional) Select the in-game command log channel",
+        min_values=0,
+        max_values=1,
+        row=2,
+    )
+    async def select_log_channel(
+        self, interaction: discord.Interaction, select: ui.ChannelSelect
+    ) -> None:
+        self.selected_log_channel_id = select.values[0].id if select.values else None
+        await interaction.response.defer()
+
+    @ui.select(
         cls=ui.RoleSelect,
-        placeholder="3. (Optional) Select roles to ping on /ssv & /ss",
+        placeholder="4. (Optional) Select roles to ping on /ssv & /ss",
         min_values=0,
         max_values=10,
-        row=2,
+        row=3,
     )
     async def select_ping_roles(
         self, interaction: discord.Interaction, select: ui.RoleSelect
@@ -510,7 +527,7 @@ class SetupWizardView(ui.View):
         label="Enter API Keys & Validate",
         style=discord.ButtonStyle.primary,
         emoji="🔑",
-        row=3,
+        row=4,
     )
     async def open_credentials_modal(
         self, interaction: discord.Interaction, button: ui.Button
@@ -571,6 +588,26 @@ class SetupWizardView(ui.View):
             )
             return
 
+        log_channel: discord.TextChannel | None = None
+        if self.selected_log_channel_id is not None:
+            resolved_log = self.guild.get_channel(self.selected_log_channel_id)
+            if not isinstance(resolved_log, discord.TextChannel):
+                await interaction.response.send_message(
+                    "Selected command log channel is not a valid text channel in this server.",
+                    ephemeral=True,
+                )
+                return
+            log_perms = resolved_log.permissions_for(bot_member) if bot_member else None
+            if not log_perms or not (
+                log_perms.view_channel and log_perms.send_messages and log_perms.embed_links
+            ):
+                await interaction.response.send_message(
+                    f"I need **View Channel**, **Send Messages**, and **Embed Links** in {resolved_log.mention}.",
+                    ephemeral=True,
+                )
+                return
+            log_channel = resolved_log
+
         await interaction.response.defer(ephemeral=True, thinking=True)
 
         ok, result = await self.bot.erlc.validate_credentials(authorization, server_key)
@@ -589,6 +626,7 @@ class SetupWizardView(ui.View):
             config.status_message_id = None
         config.status_channel_id = channel.id
         config.session_channel_id = channel.id
+        config.log_channel_id = log_channel.id if log_channel is not None else None
         config.server_key = server_key
         config.authorization = authorization
         if isinstance(data.get("Name"), str):
@@ -604,8 +642,13 @@ class SetupWizardView(ui.View):
         )
 
         server_name = config.resolve_server_name(data)
+        log_note = (
+            f" and {log_channel.mention} for in-game command logs"
+            if log_channel is not None
+            else ""
+        )
         await interaction.followup.send(
-            f"✅ Verified connection to **{server_name}** and configured {channel.mention} for live status and session announcements!",
+            f"✅ Verified connection to **{server_name}** and configured {channel.mention} for live status and session announcements{log_note}!",
             ephemeral=True,
         )
 
