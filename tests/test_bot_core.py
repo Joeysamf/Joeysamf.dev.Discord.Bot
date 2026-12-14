@@ -165,3 +165,49 @@ def test_slash_and_prefix_commands_both_work(tmp_path: Path) -> None:
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_on_message_handles_missing_reply_permissions(tmp_path: Path) -> None:
+    def _forbidden() -> discord.Forbidden:
+        resp = SimpleNamespace(status=403, reason="Forbidden")
+        return discord.Forbidden(resp, {"code": 50013, "message": "Missing Permissions"})  # type: ignore[arg-type]
+
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json")
+        bot.config_store.set(
+            42,
+            GuildConfig(
+                allowed_role_ids=[10],
+                server_key="srv-key",
+                authorization="auth-key",
+            ),
+        )
+        bot.erlc.run_command = AsyncMock(return_value=(False, "ER:LC server is offline."))  # type: ignore[method-assign]
+
+        # 1. Reply fails with Forbidden -> falls back to channel.send
+        msg = MagicMock(spec=discord.Message)
+        msg.author = _make_member([10])
+        msg.guild = SimpleNamespace(id=42)
+        msg.channel = SimpleNamespace(id=555, send=AsyncMock())
+        msg.content = ";h Test"
+        msg.reply = AsyncMock(side_effect=_forbidden())
+
+        await bot.on_message(msg)
+        msg.reply.assert_awaited_once_with("ER:LC server is offline.", delete_after=10)
+        msg.channel.send.assert_awaited_once_with("ER:LC server is offline.", delete_after=10)
+
+        # 2. Both reply and channel.send fail with Forbidden -> swallowed cleanly without raising
+        msg2 = MagicMock(spec=discord.Message)
+        msg2.author = _make_member([10])
+        msg2.guild = SimpleNamespace(id=42)
+        msg2.channel = SimpleNamespace(id=555, send=AsyncMock(side_effect=_forbidden()))
+        msg2.content = ";h Test"
+        msg2.reply = AsyncMock(side_effect=_forbidden())
+
+        await bot.on_message(msg2)
+        msg2.reply.assert_awaited_once()
+        msg2.channel.send.assert_awaited_once()
+
+        await bot.close()
+
+    asyncio.run(_run())

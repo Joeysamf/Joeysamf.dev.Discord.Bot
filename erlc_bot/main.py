@@ -93,6 +93,40 @@ class ErlcBot(commands.Bot):
     ) -> None:
         await self.music.handle_voice_state_update(member, before, after)
 
+    async def _safe_reply(
+        self,
+        message: discord.Message,
+        content: str,
+        *,
+        delete_after: float | None = None,
+    ) -> None:
+        try:
+            await message.reply(content, delete_after=delete_after)
+            return
+        except discord.Forbidden:
+            pass
+        except discord.HTTPException as exc:
+            logger.warning(
+                "Failed to reply in channel %s (guild %s): %s (message=%r)",
+                getattr(message.channel, "id", None),
+                getattr(message.guild, "id", None),
+                exc,
+                content,
+            )
+            return
+
+        # Replying requires Read Message History; fall back to a normal channel send.
+        try:
+            await message.channel.send(content, delete_after=delete_after)
+        except discord.HTTPException as exc:
+            logger.warning(
+                "Could not send message in channel %s (guild %s): %s (message=%r)",
+                getattr(message.channel, "id", None),
+                getattr(message.guild, "id", None),
+                exc,
+                content,
+            )
+
     async def on_message(self, message: discord.Message) -> None:
         if message.author.bot or message.guild is None:
             return
@@ -101,7 +135,8 @@ class ErlcBot(commands.Bot):
 
         raw_command = message.content[1:].strip()
         if raw_command == "setup":
-            await message.reply(
+            await self._safe_reply(
+                message,
                 "DM setup has been replaced! Run `/setup` right in this server.",
                 delete_after=15,
             )
@@ -109,12 +144,15 @@ class ErlcBot(commands.Bot):
 
         command = normalize_erlc_command(raw_command)
         if command is None:
-            await message.reply("Usage: `;h Your announcement here`", delete_after=10)
+            await self._safe_reply(
+                message, "Usage: `;h Your announcement here`", delete_after=10
+            )
             return
 
         config = self.config_store.get(message.guild.id)
         if not config or not config.has_credentials():
-            await message.reply(
+            await self._safe_reply(
+                message,
                 "This server is not configured yet. An admin can run `/setup`.",
                 delete_after=10,
             )
@@ -126,7 +164,8 @@ class ErlcBot(commands.Bot):
         if not isinstance(message.author, discord.Member) or not config.is_authorized(
             message.author
         ):
-            await message.reply(
+            await self._safe_reply(
+                message,
                 "You are not authorized to run ER:LC commands.",
                 delete_after=10,
             )
@@ -141,7 +180,7 @@ class ErlcBot(commands.Bot):
             except discord.HTTPException:
                 pass
         else:
-            await message.reply(error_message, delete_after=10)
+            await self._safe_reply(message, error_message, delete_after=10)
 
     def _resolve_status_channel(
         self, guild: discord.Guild, config: GuildConfig
