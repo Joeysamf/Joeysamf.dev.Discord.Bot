@@ -1,0 +1,777 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+from collections import deque
+from typing import TYPE_CHECKING
+
+import discord
+from discord import ui
+
+from erlc_bot.music_sources import (
+    MusicSourceError,
+    MusicSourceResolver,
+    ResolvedPlaylist,
+    Track,
+    find_ffmpeg_executable,
+)
+
+if TYPE_CHECKING:
+    from erlc_bot.main import ErlcBot
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_VOLUME = 0.75
+MIN_VOLUME_PERCENT = 0
+MAX_VOLUME_PERCENT = 200
+VOLUME_STEP_PERCENT = 10
+IDLE_DISCONNECT_SECONDS = 180
+
+SOURCE_COLOURS: dict[str, discord.Colour] = {
+    "Spotify": discord.Colour.from_rgb(29, 185, 84),
+    "Apple Music": discord.Colour.from_rgb(250, 36, 60),
+    "YouTube": discord.Colour.from_rgb(255, 0, 0),
+}
+PAUSED_COLOUR = discord.Colour.from_rgb(241, 196, 15)
+
+
+def _has_human_listeners(
+    channel: discord.VoiceChannel | discord.StageChannel | None,
+    bot_user: discord.abc.User | None,
+) -> bool:
+    """Return True if at least one non-bot user is currently in the voice channel."""
+    if channel is None:
+        return False
+
+    guild = getattr(channel, "guild", None)
+    fresh = guild.get_channel(channel.id) if guild is not None else None
+    if isinstance(fresh, (discord.VoiceChannel, discord.StageChannel)):
+        channel = fresh
+
+    bot_id = bot_user.id if bot_user is not None else None
+    voice_states = getattr(channel, "voice_states", None)
+    if isinstance(voice_states, dict) and voice_states:
+        for user_id in voice_states:
+            if bot_id is not None and user_id == bot_id:
+                continue
+            member = guild.get_member(user_id) if guild is not None else None
+            if member is None or not member.bot:
+                return True
+        return False
+
+    members = getattr(channel, "members", None)
+    if isinstance(members, list):
+        return any(not m.bot and (bot_id is None or m.id != bot_id) for m in members)
+    return False
+
+
+def build_now_playing_embed(player: GuildMusicPlayer) -> discord.Embed:
+    """Build a compact Now Playing embed for the voice channel chat."""
+    track = player.current
+    if track is None:
+        return discord.Embed(
+            title="🎵 Music Player",
+            description="Nothing is currently playing.",
+            colour=discord.Colour.dark_grey(),
+        )
+
+    is_paused = player.is_paused()
+    colour = PAUSED_COLOUR if is_paused else SOURCE_COLOURS.get(
+        track.source, discord.Colour.blurple()
+    )
+    status_title = "⏸️ Paused" if is_paused else "🎵 Now Playing"
+
+    if track.webpage_url and track.webpage_url.startswith(("http://", "https://")):
+        title_line = f"**[{track.display_title}]({track.webpage_url})**"
+    else:
+        title_line = f"**{track.display_title}**"
+
+    embed = discord.Embed(
+        title=status_title,
+        description=title_line,
+        colour=colour,
+    )
+
+    if track.thumbnail_url and track.thumbnail_url.startswith(("http://", "https://")):
+        embed.set_thumbnail(url=track.thumbnail_url)
+
+    embed.add_field(name="Duration", value=track.formatted_duration, inline=True)
+    embed.add_field(name="Volume", value=f"{player.volume_percent}%", inline=True)
+    embed.add_field(name="Source", value=track.source, inline=True)
+
+    requester = (
+        f"<@{track.requester_id}>"
+        if track.requester_id
+        else (track.requester_name or "Unknown")
+    )
+    embed.add_field(name="Requested By", value=requester, inline=True)
+
+    up_next_count = len(player.queue)
+    if up_next_count > 0:
+        next_track = player.queue[0]
+        next_label = next_track.display_title
+        if len(next_label) > 60:
+            next_label = f"{next_label[:57]}..."
+        queue_value = f"{up_next_count} remaining\nNext: {next_label}"
+    else:
+        queue_value = "Empty"
+    embed.add_field(name="Up Next", value=queue_value, inline=True)
+
+    footer_parts: list[str] = []
+    if track.playlist_title:
+        footer_parts.append(f"Playlist: {track.playlist_title}")
+    if player.voice_client and player.voice_client.channel:
+        footer_parts.append(f"Voice: #{player.voice_client.channel.name}")
+    if footer_parts:
+        embed.set_footer(text=" • ".join(footer_parts))
+
+    return embed
+
+
+class VolumeModal(ui.Modal, title="Set Playback Volume"):
+    """Modal allowing users to type an exact volume percentage (0-200%)."""
+
+    def __init__(self, player: GuildMusicPlayer) -> None:
+        super().__init__(timeout=120)
+        self.player = player
+        self.volume_input = ui.TextInput(
+            label=f"Volume ({MIN_VOLUME_PERCENT} - {MAX_VOLUME_PERCENT}%)",
+            default=str(player.volume_percent),
+            placeholder="75",
+            required=True,
+            max_length=3,
+        )
+        self.add_item(self.volume_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        try:
+            level = int(self.volume_input.value.strip().rstrip("%"))
+            if not MIN_VOLUME_PERCENT <= level <= MAX_VOLUME_PERCENT:
+                raise ValueError
+        except ValueError:
+            await interaction.response.send_message(
+                f"Enter a whole number between **{MIN_VOLUME_PERCENT}** and **{MAX_VOLUME_PERCENT}**.",
+                ephemeral=True,
+            )
+            return
+
+        actual = await self.player.set_volume(level)
+        await interaction.response.send_message(
+            f"🔊 Volume set to **{actual}%**.",
+            ephemeral=True,
+            delete_after=6,
+        )
+
+
+class NowPlayingView(ui.View):
+    """Interactive controls attached to the voice channel chat Now Playing embed."""
+
+    def __init__(self, player: GuildMusicPlayer) -> None:
+        super().__init__(timeout=None)
+        self.player = player
+        self.sync_button_states()
+
+    def sync_button_states(self) -> None:
+        paused = self.player.is_paused()
+        playing = self.player.is_playing()
+        vol = self.player.volume_percent
+
+        self.pause_button.disabled = paused or not playing
+        self.play_button.disabled = not paused
+        self.shuffle_button.disabled = len(self.player.queue) < 2
+        self.vol_down_button.disabled = vol <= MIN_VOLUME_PERCENT
+        self.vol_up_button.disabled = vol >= MAX_VOLUME_PERCENT
+        self.volume_modal_button.label = f"Volume ({vol}%)"
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        vc = self.player.voice_client
+        if vc is None or not vc.is_connected():
+            await interaction.response.send_message(
+                "The bot is no longer connected to a voice channel.",
+                ephemeral=True,
+            )
+            return False
+
+        if (
+            not isinstance(interaction.user, discord.Member)
+            or interaction.user.voice is None
+            or interaction.user.voice.channel != vc.channel
+        ):
+            await interaction.response.send_message(
+                f"Join **{vc.channel.name}** to control playback.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    @ui.button(label="Pause", emoji="⏸️", style=discord.ButtonStyle.secondary, row=0)
+    async def pause_button(
+        self, interaction: discord.Interaction, button: ui.Button[NowPlayingView]
+    ) -> None:
+        self.player.pause()
+        self.sync_button_states()
+        await interaction.response.edit_message(
+            embed=build_now_playing_embed(self.player),
+            view=self,
+        )
+
+    @ui.button(label="Play", emoji="▶️", style=discord.ButtonStyle.success, row=0)
+    async def play_button(
+        self, interaction: discord.Interaction, button: ui.Button[NowPlayingView]
+    ) -> None:
+        self.player.resume()
+        self.sync_button_states()
+        await interaction.response.edit_message(
+            embed=build_now_playing_embed(self.player),
+            view=self,
+        )
+
+    @ui.button(label="Skip", emoji="⏭️", style=discord.ButtonStyle.primary, row=0)
+    async def skip_button(
+        self, interaction: discord.Interaction, button: ui.Button[NowPlayingView]
+    ) -> None:
+        skipped = self.player.skip()
+        if skipped:
+            await interaction.response.send_message(
+                f"⏭️ Skipped **{skipped.display_title}**.",
+                ephemeral=True,
+                delete_after=4,
+            )
+        else:
+            await interaction.response.send_message(
+                "Nothing is currently playing to skip.",
+                ephemeral=True,
+                delete_after=4,
+            )
+
+    @ui.button(label="Shuffle", emoji="🔀", style=discord.ButtonStyle.secondary, row=0)
+    async def shuffle_button(
+        self, interaction: discord.Interaction, button: ui.Button[NowPlayingView]
+    ) -> None:
+        count = await self.player.shuffle_queue(refresh_message=False)
+        if count < 2:
+            await interaction.response.send_message(
+                "Need at least 2 upcoming tracks in the queue to shuffle.",
+                ephemeral=True,
+                delete_after=5,
+            )
+            return
+        self.sync_button_states()
+        await interaction.response.edit_message(
+            embed=build_now_playing_embed(self.player),
+            view=self,
+        )
+        await interaction.followup.send(
+            f"🔀 Shuffled **{count}** upcoming tracks!",
+            ephemeral=True,
+        )
+
+    @ui.button(label="Stop", emoji="⏹️", style=discord.ButtonStyle.danger, row=0)
+    async def stop_button(
+        self, interaction: discord.Interaction, button: ui.Button[NowPlayingView]
+    ) -> None:
+        await interaction.response.send_message(
+            "⏹️ Stopped playback and cleared the queue.",
+            ephemeral=True,
+            delete_after=6,
+        )
+        await self.player.stop_and_disconnect()
+
+    @ui.button(label="-10%", emoji="🔉", style=discord.ButtonStyle.secondary, row=1)
+    async def vol_down_button(
+        self, interaction: discord.Interaction, button: ui.Button[NowPlayingView]
+    ) -> None:
+        await self.player.adjust_volume(-VOLUME_STEP_PERCENT, refresh_message=False)
+        self.sync_button_states()
+        await interaction.response.edit_message(
+            embed=build_now_playing_embed(self.player),
+            view=self,
+        )
+
+    @ui.button(label="+10%", emoji="🔊", style=discord.ButtonStyle.secondary, row=1)
+    async def vol_up_button(
+        self, interaction: discord.Interaction, button: ui.Button[NowPlayingView]
+    ) -> None:
+        await self.player.adjust_volume(VOLUME_STEP_PERCENT, refresh_message=False)
+        self.sync_button_states()
+        await interaction.response.edit_message(
+            embed=build_now_playing_embed(self.player),
+            view=self,
+        )
+
+    @ui.button(label="Volume (75%)", emoji="🎚️", style=discord.ButtonStyle.secondary, row=1)
+    async def volume_modal_button(
+        self, interaction: discord.Interaction, button: ui.Button[NowPlayingView]
+    ) -> None:
+        await interaction.response.send_modal(VolumeModal(self.player))
+
+
+class GuildMusicPlayer:
+    """Manages audio playback, queue, volume, and VC chat embed for a single guild."""
+
+    def __init__(
+        self,
+        bot: ErlcBot,
+        guild_id: int,
+        resolver: MusicSourceResolver,
+    ) -> None:
+        self.bot = bot
+        self.guild_id = guild_id
+        self.resolver = resolver
+
+        self.queue: deque[Track] = deque()
+        self.current: Track | None = None
+        self.volume: float = DEFAULT_VOLUME
+        self.voice_client: discord.VoiceClient | None = None
+        self.fallback_channel: discord.abc.Messageable | None = None
+        self.now_playing_message: discord.Message | None = None
+        self.now_playing_view: NowPlayingView | None = None
+
+        self._queue_event = asyncio.Event()
+        self._track_done = asyncio.Event()
+        self._worker_task: asyncio.Task[None] | None = None
+        self._connect_lock = asyncio.Lock()
+
+    @property
+    def volume_percent(self) -> int:
+        return round(self.volume * 100)
+
+    def is_connected(self) -> bool:
+        return self.voice_client is not None and self.voice_client.is_connected()
+
+    def is_playing(self) -> bool:
+        return self.voice_client is not None and self.voice_client.is_playing()
+
+    def is_paused(self) -> bool:
+        return self.voice_client is not None and self.voice_client.is_paused()
+
+    def _ensure_worker(self) -> None:
+        if self._worker_task is None or self._worker_task.done():
+            self._worker_task = asyncio.create_task(
+                self._player_loop(), name=f"music-player-{self.guild_id}"
+            )
+
+    async def ensure_connected(
+        self,
+        voice_channel: discord.VoiceChannel | discord.StageChannel,
+        *,
+        fallback_channel: discord.abc.Messageable | None = None,
+    ) -> discord.VoiceClient:
+        if fallback_channel is not None:
+            self.fallback_channel = fallback_channel
+
+        async with self._connect_lock:
+            vc = self.voice_client
+            if vc is not None and vc.is_connected():
+                if vc.channel != voice_channel:
+                    if vc.is_playing() or vc.is_paused():
+                        raise MusicSourceError(
+                            f"I'm already playing music in **{vc.channel.name}**. Join that channel or stop playback first."
+                        )
+                    await vc.move_to(voice_channel)
+                return vc
+
+            guild = voice_channel.guild
+            existing_vc = guild.voice_client
+            if isinstance(existing_vc, discord.VoiceClient) and existing_vc.is_connected():
+                self.voice_client = existing_vc
+                if existing_vc.channel != voice_channel:
+                    await existing_vc.move_to(voice_channel)
+                return existing_vc
+
+            try:
+                vc = await voice_channel.connect(self_deaf=True)
+            except discord.ClientException as exc:
+                raise MusicSourceError(f"Could not connect to voice channel: {exc}") from exc
+            except RuntimeError as exc:
+                raise MusicSourceError(
+                    f"Voice dependency missing ({exc}). Make sure `PyNaCl` and `davey` are installed."
+                ) from exc
+
+            self.voice_client = vc
+            return vc
+
+    async def enqueue(
+        self,
+        tracks: list[Track],
+        *,
+        shuffle: bool = False,
+    ) -> int:
+        items = list(tracks)
+        if shuffle and len(items) > 1:
+            random.shuffle(items)
+        self.queue.extend(items)
+        self._ensure_worker()
+        self._queue_event.set()
+        if self.current is not None:
+            await self.refresh_now_playing()
+        return len(items)
+
+    def pause(self) -> bool:
+        if self.voice_client and self.voice_client.is_playing():
+            self.voice_client.pause()
+            return True
+        return False
+
+    def resume(self) -> bool:
+        if self.voice_client and self.voice_client.is_paused():
+            self.voice_client.resume()
+            return True
+        return False
+
+    def skip(self) -> Track | None:
+        skipped = self.current
+        if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
+            self.voice_client.stop()
+            return skipped
+        return None
+
+    async def shuffle_queue(self, *, refresh_message: bool = True) -> int:
+        if len(self.queue) < 2:
+            return 0
+        items = list(self.queue)
+        random.shuffle(items)
+        self.queue = deque(items)
+        if refresh_message and self.current is not None:
+            await self.refresh_now_playing()
+        return len(items)
+
+    async def set_volume(self, percent: int, *, refresh_message: bool = True) -> int:
+        clamped = max(MIN_VOLUME_PERCENT, min(MAX_VOLUME_PERCENT, percent))
+        self.volume = clamped / 100.0
+        if self.voice_client and isinstance(
+            self.voice_client.source, discord.PCMVolumeTransformer
+        ):
+            self.voice_client.source.volume = self.volume
+        if refresh_message and self.current is not None:
+            await self.refresh_now_playing()
+        return clamped
+
+    async def adjust_volume(self, delta_percent: int, *, refresh_message: bool = True) -> int:
+        return await self.set_volume(
+            self.volume_percent + delta_percent, refresh_message=refresh_message
+        )
+
+    async def refresh_now_playing(self) -> None:
+        if self.now_playing_message is None or self.current is None:
+            return
+        view = self.now_playing_view or NowPlayingView(self)
+        view.sync_button_states()
+        self.now_playing_view = view
+        try:
+            await self.now_playing_message.edit(
+                embed=build_now_playing_embed(self),
+                view=view,
+            )
+        except discord.HTTPException:
+            pass
+
+    async def _clear_now_playing(
+        self, *, finished_note: str | None = None, keep_message: bool = False
+    ) -> None:
+        msg = self.now_playing_message
+        if not keep_message:
+            self.now_playing_message = None
+        self.now_playing_view = None
+        if msg is None:
+            return
+
+        if finished_note:
+            try:
+                await msg.edit(
+                    embed=discord.Embed(
+                        title="🎵 Playback Ended",
+                        description=finished_note,
+                        colour=discord.Colour.dark_grey(),
+                    ),
+                    view=None,
+                )
+                return
+            except discord.HTTPException:
+                self.now_playing_message = None
+                pass
+
+        if not keep_message:
+            try:
+                await msg.delete()
+            except discord.HTTPException:
+                pass
+
+    async def _post_now_playing(self) -> None:
+        if self.current is None:
+            await self._clear_now_playing()
+            return
+
+        embed = build_now_playing_embed(self)
+        view = self.now_playing_view or NowPlayingView(self)
+        view.sync_button_states()
+        self.now_playing_view = view
+
+        channels: list[discord.abc.Messageable] = []
+        if self.voice_client and isinstance(
+            self.voice_client.channel, (discord.VoiceChannel, discord.StageChannel)
+        ):
+            channels.append(self.voice_client.channel)
+        if self.fallback_channel is not None and self.fallback_channel not in channels:
+            channels.append(self.fallback_channel)
+
+        # Update the existing embed in-place when still in the same channel
+        if self.now_playing_message is not None:
+            target_channel_id = getattr(channels[0], "id", None) if channels else None
+            msg_channel_id = getattr(self.now_playing_message.channel, "id", None)
+            if target_channel_id is None or msg_channel_id == target_channel_id:
+                try:
+                    await self.now_playing_message.edit(embed=embed, view=view)
+                    return
+                except discord.HTTPException:
+                    self.now_playing_message = None
+            else:
+                await self._clear_now_playing()
+
+        for channel in channels:
+            try:
+                self.now_playing_message = await channel.send(embed=embed, view=view)
+                return
+            except discord.HTTPException:
+                logger.warning(
+                    "Could not send Now Playing embed in channel %r (guild %s); trying fallback",
+                    getattr(channel, "name", channel),
+                    self.guild_id,
+                )
+
+    async def _send_vc_notice(self, text: str) -> None:
+        target: discord.abc.Messageable | None = None
+        if self.voice_client and isinstance(
+            self.voice_client.channel, (discord.VoiceChannel, discord.StageChannel)
+        ):
+            target = self.voice_client.channel
+        elif self.fallback_channel is not None:
+            target = self.fallback_channel
+
+        if target is None:
+            return
+        try:
+            await target.send(text, delete_after=15)
+        except discord.HTTPException:
+            pass
+
+    async def _player_loop(self) -> None:
+        try:
+            while True:
+                if not self.queue:
+                    self._queue_event.clear()
+                    try:
+                        await asyncio.wait_for(
+                            self._queue_event.wait(), timeout=IDLE_DISCONNECT_SECONDS
+                        )
+                    except asyncio.TimeoutError:
+                        await self.stop_and_disconnect(
+                            finished_note="Left the voice channel after being idle."
+                        )
+                        return
+                    if not self.queue:
+                        continue
+
+                if self.voice_client is None or not self.voice_client.is_connected():
+                    self.queue.clear()
+                    self.current = None
+                    await self._clear_now_playing()
+                    return
+
+                if not _has_human_listeners(self.voice_client.channel, self.bot.user):
+                    await self.stop_and_disconnect(
+                        finished_note="Everyone left the voice channel, so playback stopped."
+                    )
+                    return
+
+                track = self.queue.popleft()
+                self.current = track
+
+                try:
+                    ffmpeg_exe = find_ffmpeg_executable()
+                    stream_url, headers = await self.resolver.resolve_stream(track)
+                except MusicSourceError as exc:
+                    logger.warning("Skipping track %s: %s", track.display_title, exc)
+                    await self._send_vc_notice(f"⚠️ Skipped **{track.display_title}**: {exc}")
+                    self.current = None
+                    continue
+
+                if self.voice_client is None or not self.voice_client.is_connected():
+                    self.current = None
+                    return
+
+                # Wait briefly for Discord's DAVE E2EE handshake to finish if still negotiating
+                conn = getattr(self.voice_client, "_connection", None)
+                if conn is not None and getattr(conn, "dave_protocol_version", 0) > 0:
+                    for _ in range(30):
+                        if getattr(conn, "can_encrypt", False):
+                            break
+                        await asyncio.sleep(0.05)
+
+                before_opts = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+                user_agent = headers.get("User-Agent", "").replace("\r", "").replace("\n", "").replace('"', "")
+                if user_agent:
+                    before_opts = f'{before_opts} -user_agent "{user_agent}"'
+
+                audio_source = discord.FFmpegPCMAudio(
+                    stream_url,
+                    executable=ffmpeg_exe,
+                    before_options=before_opts,
+                    options="-vn",
+                )
+                transformed = discord.PCMVolumeTransformer(audio_source, volume=self.volume)
+
+                self._track_done.clear()
+
+                def _after_playback(error: Exception | None) -> None:
+                    if error:
+                        logger.error(
+                            "Audio playback error in guild %s: %s",
+                            self.guild_id,
+                            error,
+                        )
+                    self.bot.loop.call_soon_threadsafe(self._track_done.set)
+
+                try:
+                    self.voice_client.play(transformed, after=_after_playback)
+                except discord.ClientException:
+                    logger.exception("Failed to start playback in guild %s", self.guild_id)
+                    self.current = None
+                    continue
+
+                await self._post_now_playing()
+                await self._track_done.wait()
+                self.current = None
+
+                if not self.queue:
+                    await self._clear_now_playing(
+                        finished_note="Queue finished! Use `/play` or `/playlist` to queue more tracks.",
+                        keep_message=True,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Unexpected error in music player loop for guild %s", self.guild_id)
+            self.current = None
+            await self._clear_now_playing()
+
+    async def stop_and_disconnect(self, *, finished_note: str | None = None) -> None:
+        self.queue.clear()
+        self.current = None
+
+        current_task = asyncio.current_task()
+        if (
+            self._worker_task is not None
+            and not self._worker_task.done()
+            and self._worker_task is not current_task
+        ):
+            self._worker_task.cancel()
+
+        vc = self.voice_client
+        self.voice_client = None
+        if vc is not None:
+            try:
+                if vc.is_playing() or vc.is_paused():
+                    vc.stop()
+                await vc.disconnect(force=True)
+            except Exception:
+                logger.debug("Ignoring error disconnecting voice client in guild %s", self.guild_id, exc_info=True)
+
+        await self._clear_now_playing(
+            finished_note=finished_note or "Stopped playback and disconnected from voice."
+        )
+
+
+class MusicManager:
+    """Coordinates per-guild music players and shared source resolution."""
+
+    def __init__(self, bot: ErlcBot) -> None:
+        self.bot = bot
+        self.resolver = MusicSourceResolver()
+        self.players: dict[int, GuildMusicPlayer] = {}
+
+    def get_player(self, guild_id: int) -> GuildMusicPlayer:
+        player = self.players.get(guild_id)
+        if player is None:
+            player = GuildMusicPlayer(self.bot, guild_id, self.resolver)
+            self.players[guild_id] = player
+        return player
+
+    async def resolve_query(
+        self,
+        query: str,
+        *,
+        requester: discord.abc.User,
+    ) -> ResolvedPlaylist:
+        return await self.resolver.resolve(
+            query,
+            requester_id=requester.id,
+            requester_name=getattr(requester, "display_name", str(requester)),
+        )
+
+    async def handle_voice_state_update(
+        self,
+        member: discord.Member,
+        before: discord.VoiceState,
+        after: discord.VoiceState,
+    ) -> None:
+        player = self.players.get(member.guild.id)
+        guild_vc = member.guild.voice_client
+        if player is None:
+            if (
+                isinstance(guild_vc, discord.VoiceClient)
+                and guild_vc.channel is not None
+                and not _has_human_listeners(guild_vc.channel, self.bot.user)
+            ):
+                try:
+                    await guild_vc.disconnect(force=True)
+                except Exception:
+                    pass
+            return
+
+        # Bot itself was disconnected or moved to an empty VC
+        if self.bot.user is not None and member.id == self.bot.user.id:
+            if before.channel is not None and after.channel is None:
+                await player.stop_and_disconnect(
+                    finished_note="Disconnected from the voice channel."
+                )
+            elif (
+                after.channel is not None
+                and (before.channel is None or before.channel.id != after.channel.id)
+                and not _has_human_listeners(after.channel, self.bot.user)
+            ):
+                await player.stop_and_disconnect(
+                    finished_note="No one is in the voice channel, so playback stopped."
+                )
+            return
+
+        vc = player.voice_client or (
+            guild_vc if isinstance(guild_vc, discord.VoiceClient) else None
+        )
+        if vc is None or vc.channel is None:
+            return
+
+        # Only trigger when someone actually left or moved out of the bot's voice channel
+        left_bot_channel = (
+            before.channel is not None
+            and before.channel.id == vc.channel.id
+            and (after.channel is None or after.channel.id != vc.channel.id)
+        )
+        if not left_bot_channel:
+            return
+
+        if not _has_human_listeners(vc.channel, self.bot.user):
+            player.voice_client = vc
+            await player.stop_and_disconnect(
+                finished_note="Everyone left the voice channel, so playback stopped."
+            )
+
+    async def close(self) -> None:
+        for player in list(self.players.values()):
+            try:
+                await player.stop_and_disconnect()
+            except Exception:
+                logger.exception("Error stopping music player for guild %s", player.guild_id)
+        self.players.clear()
+        await self.resolver.close()

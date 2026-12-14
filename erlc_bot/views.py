@@ -1,0 +1,789 @@
+from __future__ import annotations
+
+import logging
+import re
+import time
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
+
+import discord
+from discord import ui
+
+from erlc_bot.config import DEFAULT_STATUS_FOOTER, GuildConfig
+from erlc_bot.erlc_api import ERLC_GAME_ICON_URL, STAFF_PERMISSIONS, build_join_url
+
+if TYPE_CHECKING:
+    from erlc_bot.main import ErlcBot
+
+logger = logging.getLogger(__name__)
+
+# Sleek dark-orange & slate palette matching modern ER:LC Components V2 status panels
+STATUS_ACCENT_COLOUR = discord.Colour.from_rgb(235, 88, 22)
+SESSION_OPEN_COLOUR = discord.Colour.from_rgb(43, 45, 49)
+SESSION_VOTE_COLOUR = discord.Colour.from_rgb(241, 196, 15)
+SESSION_ENDED_COLOUR = discord.Colour.from_rgb(43, 45, 49)
+
+# Match common time patterns like "3:00 PM" or "15:00" and wrap in inline code pills
+_TIME_TOKEN_RE = re.compile(r"(?<!`)(\b\d{1,2}:\d{2}(?:\s?[AP]M)?\b)(?!`)", re.IGNORECASE)
+
+
+def is_valid_http_url(url: str | None) -> bool:
+    if not url:
+        return False
+    parsed = urlparse(url.strip())
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _format_schedule_line(line: str) -> str:
+    cleaned = line.strip()
+    if cleaned.startswith(">"):
+        cleaned = cleaned[1:].strip()
+    if ":" in cleaned:
+        label, rest = cleaned.split(":", 1)
+        if not label.startswith("**"):
+            label = f"**{label.strip()}:**"
+        else:
+            label = f"{label.strip()}:"
+        rest_formatted = _TIME_TOKEN_RE.sub(r"`\1`", rest.strip())
+        return f"> {label} {rest_formatted}"
+    formatted = _TIME_TOKEN_RE.sub(r'`\1`', cleaned)
+    return f"> {formatted}"
+
+
+def _progress_bar(current: int, total: int, width: int = 10) -> str:
+    if total <= 0:
+        return "░" * width
+    ratio = min(max(current / total, 0.0), 1.0)
+    filled = round(ratio * width)
+    return "█" * filled + "░" * (width - filled)
+
+
+def count_staff_players(data: dict[str, Any]) -> int:
+    players = data.get("Players", [])
+    if not isinstance(players, list):
+        return 0
+    return sum(
+        1
+        for player in players
+        if isinstance(player, dict) and player.get("Permission") in STAFF_PERMISSIONS
+    )
+
+
+class ServerStatusView(ui.LayoutView):
+    """Discord Components V2 live status card styled after modern ER:LC session panels."""
+
+    def __init__(
+        self,
+        data: dict[str, Any],
+        owner_name: str,
+        config: GuildConfig,
+        refresh_interval: int = 30,
+    ) -> None:
+        super().__init__(timeout=None)
+
+        server_name = str(data.get("Name") or config.server_name or "ER:LC Server")
+        current_players = data.get("CurrentPlayers", 0)
+        max_players = data.get("MaxPlayers", 0)
+        queue = data.get("Queue", [])
+        queue_count = len(queue) if isinstance(queue, list) else 0
+        join_key = data.get("JoinKey")
+        valid_join = (
+            isinstance(join_key, str)
+            and bool(join_key.strip())
+            and join_key != "Unavailable"
+        )
+        staff_count = count_staff_players(data)
+        next_refresh_ts = int(time.time()) + refresh_interval
+        icon_url = (
+            str(config.game_icon_url)
+            if is_valid_http_url(config.game_icon_url)
+            else ERLC_GAME_ICON_URL
+        )
+
+        children: list[ui.Item[Any]] = []
+
+        # 1. Top Banner (MediaGallery) or compact header fallback
+        if is_valid_http_url(config.status_banner_url):
+            children.append(
+                ui.MediaGallery(
+                    discord.MediaGalleryItem(str(config.status_banner_url))
+                )
+            )
+        else:
+            children.append(
+                ui.Section(
+                    ui.TextDisplay(
+                        f"## {server_name}\n"
+                        "-# Live ER:LC Private Server Status"
+                    ),
+                    accessory=ui.Thumbnail(icon_url),
+                )
+            )
+
+        # 2. Optional SSU Start Times block with quoted schedule lines & inline time badges
+        if config.schedule_text:
+            schedule_lines = "\n".join(
+                _format_schedule_line(line)
+                for line in config.schedule_text.splitlines()
+                if line.strip()
+            )
+            if schedule_lines:
+                children.append(
+                    ui.TextDisplay(f"🔔 **SSU Start Times:**\n{schedule_lines}")
+                )
+                children.append(
+                    ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small)
+                )
+
+        # 3. Server Information block with quoted metadata rows
+        code_display = f"{join_key}" if valid_join else "Unavailable"
+        children.append(
+            ui.TextDisplay(
+                "🌐 **Server Information:**\n"
+                f"> **Server Name:** {server_name}\n"
+                f"> **Server Owner:** {owner_name}\n"
+                f"> **Server Code:** {code_display}"
+            )
+        )
+
+        children.append(
+            ui.Separator(visible=True, spacing=discord.SeparatorSpacing.large)
+        )
+
+        # 4. Interactive / Pill-Badge Metric Sections
+        children.append(
+            ui.Section(
+                ui.TextDisplay(
+                    "👥 **Player Count:**\n"
+                    f"-# Refreshes in: <t:{next_refresh_ts}:R>"
+                ),
+                accessory=ui.Button(
+                    label=f"{current_players} / {max_players} Players"[:80],
+                    emoji="👥",
+                    style=discord.ButtonStyle.secondary,
+                    disabled=True,
+                    custom_id="erlc:status:players",
+                ),
+            )
+        )
+
+        children.append(
+            ui.Section(
+                ui.TextDisplay(
+                    "🛡️ **Staff In-Game:**\n"
+                    "-# Mods, Admins, and other Staff."
+                ),
+                accessory=ui.Button(
+                    label=f"{staff_count} Staff Online"[:80],
+                    emoji="🛡️",
+                    style=discord.ButtonStyle.secondary,
+                    disabled=True,
+                    custom_id="erlc:status:staff",
+                ),
+            )
+        )
+
+        if valid_join:
+            join_button = ui.Button(
+                label="Join In-Game",
+                emoji="➡️",
+                style=discord.ButtonStyle.link,
+                url=build_join_url(str(join_key)),
+            )
+        else:
+            join_button = ui.Button(
+                label="Join Unavailable",
+                style=discord.ButtonStyle.secondary,
+                disabled=True,
+                custom_id="erlc:status:join_unavailable",
+            )
+
+        children.append(
+            ui.Section(
+                ui.TextDisplay(
+                    "🟢 **Join In-Game:**\n"
+                    f"-# Current Queue: {queue_count} Players"
+                ),
+                accessory=join_button,
+            )
+        )
+
+        # 5. Footer Disclaimer Notice
+        children.append(
+            ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small)
+        )
+        footer_text = config.status_footer_text or DEFAULT_STATUS_FOOTER
+        children.append(ui.TextDisplay(f"-# 🛡️ {footer_text}"))
+
+        self.add_item(
+            ui.Container(*children, accent_colour=STATUS_ACCENT_COLOUR)
+        )
+
+
+class VoteButton(
+    ui.DynamicItem[ui.Button],
+    template=r"erlc:vote:(?P<guild_id>\d+)",
+):
+    """Persistent button for session startup votes inside Components V2 cards."""
+
+    def __init__(self, guild_id: int, votes: int = 0, threshold: int = 15) -> None:
+        super().__init__(
+            ui.Button(
+                label=f"Vote ({votes} / {threshold})"[:80],
+                emoji="✅",
+                style=discord.ButtonStyle.success,
+                custom_id=f"erlc:vote:{guild_id}",
+            )
+        )
+        self.guild_id = guild_id
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: ui.Button,
+        match: re.Match[str],
+    ) -> VoteButton:
+        return cls(guild_id=int(match["guild_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot: ErlcBot = interaction.client  # type: ignore[assignment]
+        await bot.handle_vote_interaction(interaction, self.guild_id)
+
+
+class SessionView(ui.LayoutView):
+    """Discord Components V2 session announcement card (vote / open / ended)."""
+
+    def __init__(
+        self,
+        *,
+        guild_id: int,
+        state: str,
+        server_name: str,
+        config: GuildConfig,
+        data: dict[str, Any] | None = None,
+        votes: int = 0,
+        threshold: int | None = None,
+        actor_id: int | None = None,
+    ) -> None:
+        super().__init__(timeout=None)
+
+        effective_threshold = threshold or config.vote_threshold
+        join_key = config.resolve_join_key(data)
+        valid_join = bool(join_key)
+        icon_url = (
+            str(config.game_icon_url)
+            if is_valid_http_url(config.game_icon_url)
+            else ERLC_GAME_ICON_URL
+        )
+
+        if state == "up":
+            accent = SESSION_OPEN_COLOUR
+            header_title = "🟢 Server Startup"
+            banner_url = config.session_banner_url
+            body = (
+                "> A server startup has been initiated!\n"
+                "> Be sure to read the rules and server rules before joining the in-game server to prevent being moderated!"
+            )
+        elif state == "vote":
+            accent = SESSION_VOTE_COLOUR
+            header_title = "🟡 Session Startup Vote"
+            banner_url = config.session_banner_url
+            bar = _progress_bar(votes, effective_threshold)
+            body = (
+                "> A session startup vote has been opened!\n"
+                "> Click **Vote** below if you are ready to join the server.\n"
+                f"> **Progress:** `{bar}` **{votes} / {effective_threshold}**"
+            )
+        else:
+            accent = SESSION_ENDED_COLOUR
+            header_title = "🔴 Server Shutdown"
+            banner_url = config.shutdown_banner_url or config.session_banner_url
+            actor_mention = f"<@{actor_id}>" if actor_id else "staff"
+            body = (
+                f"> Our server has currently been shutdown by {actor_mention}. Be sure to join us later for another\n"
+                "> Session. You are not allowed to join our in-game server while the server is down, doing so\n"
+                "> will get you punished accordingly."
+            )
+
+        children: list[ui.Item[Any]] = []
+        if is_valid_http_url(banner_url):
+            children.append(
+                ui.MediaGallery(
+                    discord.MediaGalleryItem(str(banner_url))
+                )
+            )
+        else:
+            children.append(
+                ui.Section(
+                    ui.TextDisplay(f"## {header_title}"),
+                    accessory=ui.Thumbnail(icon_url),
+                )
+            )
+
+        children.append(ui.TextDisplay(body))
+        children.append(
+            ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small)
+        )
+
+        # Bottom Server + Code subline paired with Join Game / Vote button
+        if state in {"up", "ended"}:
+            code_label = f"Code: {join_key}" if valid_join else "Code: Unavailable"
+            subline = f"🎮 {code_label}"
+        else:
+            parts = [f"Target: {effective_threshold} votes"]
+            if actor_id:
+                parts.append(f"Host: <@{actor_id}>")
+            subline = " • ".join(parts)
+
+        info_text = f"**{server_name}**\n-# {subline}"
+
+        if state == "up":
+            if valid_join:
+                accessory: ui.Item[Any] = ui.Button(
+                    label="Join Game",
+                    style=discord.ButtonStyle.link,
+                    url=build_join_url(str(join_key)),
+                )
+            else:
+                accessory = ui.Button(
+                    label="Join Unavailable",
+                    style=discord.ButtonStyle.secondary,
+                    disabled=True,
+                    custom_id=f"erlc:session:unavailable:{guild_id}",
+                )
+        elif state == "vote":
+            accessory = VoteButton(
+                guild_id=guild_id,
+                votes=votes,
+                threshold=effective_threshold,
+            )
+        else:
+            accessory = ui.Button(
+                label="Join Game",
+                emoji="↗️",
+                style=discord.ButtonStyle.secondary,
+                disabled=True,
+                custom_id=f"erlc:session:ended:{guild_id}",
+            )
+
+        children.append(
+            ui.Section(
+                ui.TextDisplay(info_text),
+                accessory=accessory,
+            )
+        )
+
+        self.add_item(ui.Container(*children, accent_colour=accent))
+
+        # Separate compact Pings container underneath on /ssv and /ss
+        if state in {"vote", "up"} and config.ping_role_ids:
+            ping_mentions = " ".join(f"<@&{role_id}>" for role_id in config.ping_role_ids)
+            self.add_item(
+                ui.Container(
+                    ui.TextDisplay(f"-# Pings: {ping_mentions}"),
+                )
+            )
+        elif state in {"vote", "up"} and actor_id:
+            self.add_item(
+                ui.Container(
+                    ui.TextDisplay(f"-# Hosted by: <@{actor_id}>"),
+                )
+            )
+
+
+class CredentialsModal(ui.Modal, title="ER:LC Server Credentials"):
+    """Modal for entering private ER:LC keys safely inside Discord."""
+
+    def __init__(self, wizard: SetupWizardView, existing: GuildConfig | None) -> None:
+        super().__init__(timeout=300)
+        self.wizard = wizard
+        has_existing = bool(existing and existing.has_credentials())
+
+        self.server_key = ui.TextInput(
+            label="ER:LC Server API Key",
+            placeholder=(
+                "Leave blank to keep existing key"
+                if has_existing
+                else "Paste your ER:LC Private Server Key"
+            ),
+            required=not has_existing,
+            max_length=256,
+        )
+        self.authorization = ui.TextInput(
+            label="ER:LC Bot Authorization Key",
+            placeholder=(
+                "Leave blank to keep existing key"
+                if has_existing
+                else "Paste your ER:LC Bot Authorization key"
+            ),
+            required=not has_existing,
+            max_length=256,
+        )
+        self.add_item(self.server_key)
+        self.add_item(self.authorization)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self.wizard.finish_setup(
+            interaction,
+            self.server_key.value.strip(),
+            self.authorization.value.strip(),
+        )
+
+
+class SetupWizardView(ui.View):
+    """Ephemeral in-server setup wizard replacing DM-only setup."""
+
+    def __init__(
+        self,
+        bot: ErlcBot,
+        guild: discord.Guild,
+        author_id: int,
+        existing: GuildConfig | None,
+    ) -> None:
+        super().__init__(timeout=600)
+        self.bot = bot
+        self.guild = guild
+        self.author_id = author_id
+        self.existing = existing
+
+        self.selected_role_ids: list[int] = (
+            list(existing.allowed_role_ids) if existing else []
+        )
+        self.selected_channel_id: int | None = (
+            existing.status_channel_id if existing else None
+        )
+        self.selected_ping_role_ids: list[int] = (
+            list(existing.ping_role_ids) if existing else []
+        )
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Only the administrator who started `/setup` can use these controls.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    @ui.select(
+        cls=ui.RoleSelect,
+        placeholder="1. Select staff roles allowed to manage ER:LC",
+        min_values=1,
+        max_values=10,
+        row=0,
+    )
+    async def select_staff_roles(
+        self, interaction: discord.Interaction, select: ui.RoleSelect
+    ) -> None:
+        self.selected_role_ids = [role.id for role in select.values]
+        await interaction.response.defer()
+
+    @ui.select(
+        cls=ui.ChannelSelect,
+        channel_types=[discord.ChannelType.text],
+        placeholder="2. Select the status & session announcements channel",
+        min_values=1,
+        max_values=1,
+        row=1,
+    )
+    async def select_status_channel(
+        self, interaction: discord.Interaction, select: ui.ChannelSelect
+    ) -> None:
+        self.selected_channel_id = select.values[0].id
+        await interaction.response.defer()
+
+    @ui.select(
+        cls=ui.RoleSelect,
+        placeholder="3. (Optional) Select roles to ping on /ssv & /ss",
+        min_values=0,
+        max_values=10,
+        row=2,
+    )
+    async def select_ping_roles(
+        self, interaction: discord.Interaction, select: ui.RoleSelect
+    ) -> None:
+        self.selected_ping_role_ids = [role.id for role in select.values]
+        await interaction.response.defer()
+
+    @ui.button(
+        label="Enter API Keys & Validate",
+        style=discord.ButtonStyle.primary,
+        emoji="🔑",
+        row=3,
+    )
+    async def open_credentials_modal(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        if not self.selected_role_ids:
+            await interaction.response.send_message(
+                "Please select at least one allowed staff role first.",
+                ephemeral=True,
+            )
+            return
+        if self.selected_channel_id is None:
+            await interaction.response.send_message(
+                "Please select a status/session channel first.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_modal(
+            CredentialsModal(self, self.existing)
+        )
+
+    async def finish_setup(
+        self,
+        interaction: discord.Interaction,
+        server_key_input: str,
+        authorization_input: str,
+    ) -> None:
+        server_key = server_key_input or (self.existing.server_key if self.existing else "")
+        authorization = authorization_input or (
+            self.existing.authorization if self.existing else ""
+        )
+
+        if not server_key or not authorization:
+            await interaction.response.send_message(
+                "Both the ER:LC Server API Key and Bot Authorization Key are required.",
+                ephemeral=True,
+            )
+            return
+
+        channel = (
+            self.guild.get_channel(self.selected_channel_id)
+            if self.selected_channel_id is not None
+            else None
+        )
+        if not isinstance(channel, discord.TextChannel):
+            await interaction.response.send_message(
+                "Selected status channel is not a valid text channel in this server.",
+                ephemeral=True,
+            )
+            return
+
+        bot_member = self.guild.me
+        perms = channel.permissions_for(bot_member) if bot_member else None
+        if not perms or not (perms.view_channel and perms.send_messages and perms.embed_links):
+            await interaction.response.send_message(
+                f"I need **View Channel**, **Send Messages**, and **Embed Links** in {channel.mention}.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        ok, result = await self.bot.erlc.validate_credentials(authorization, server_key)
+        if not ok:
+            await interaction.followup.send(
+                f"❌ Credential check failed: {result}",
+                ephemeral=True,
+            )
+            return
+
+        data = result if isinstance(result, dict) else {}
+        config = self.existing or GuildConfig()
+        config.allowed_role_ids = list(dict.fromkeys(self.selected_role_ids))
+        config.ping_role_ids = list(dict.fromkeys(self.selected_ping_role_ids))
+        if config.status_channel_id != channel.id:
+            config.status_message_id = None
+        config.status_channel_id = channel.id
+        config.session_channel_id = channel.id
+        config.server_key = server_key
+        config.authorization = authorization
+        if isinstance(data.get("Name"), str):
+            config.server_name = data["Name"]
+        join_key = config.resolve_join_key(data)
+        if join_key:
+            config.session_join_key = join_key
+
+        await self.bot.config_store.set_async(self.guild.id, config)
+
+        await self.bot.update_guild_status(
+            str(self.guild.id), config, prefetched_data=data
+        )
+
+        server_name = config.resolve_server_name(data)
+        await interaction.followup.send(
+            f"✅ Verified connection to **{server_name}** and configured {channel.mention} for live status and session announcements!",
+            ephemeral=True,
+        )
+
+
+class CustomizeBannersModal(ui.Modal, title="Customize ER:LC Banners"):
+    """Modal for customizing all three 1200x250 banner image URLs."""
+
+    def __init__(self, bot: ErlcBot, guild_id: int, config: GuildConfig) -> None:
+        super().__init__(timeout=300)
+        self.bot = bot
+        self.guild_id = guild_id
+        self.config = config
+
+        self.status_banner_url = ui.TextInput(
+            label="Session Status Banner URL (1200x250)",
+            default=config.status_banner_url or "",
+            placeholder="https://example.com/session-status-banner.png",
+            required=False,
+            max_length=500,
+        )
+        self.session_banner_url = ui.TextInput(
+            label="Server Startup Banner URL (1200x250)",
+            default=config.session_banner_url or "",
+            placeholder="https://example.com/server-startup-banner.png",
+            required=False,
+            max_length=500,
+        )
+        self.shutdown_banner_url = ui.TextInput(
+            label="Server Shutdown Banner URL (1200x250)",
+            default=config.shutdown_banner_url or "",
+            placeholder="https://example.com/server-shutdown-banner.png",
+            required=False,
+            max_length=500,
+        )
+
+        self.add_item(self.status_banner_url)
+        self.add_item(self.session_banner_url)
+        self.add_item(self.shutdown_banner_url)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        status_banner = self.status_banner_url.value.strip() or None
+        session_banner = self.session_banner_url.value.strip() or None
+        shutdown_banner = self.shutdown_banner_url.value.strip() or None
+
+        for label, url in (
+            ("Session Status Banner URL", status_banner),
+            ("Server Startup Banner URL", session_banner),
+            ("Server Shutdown Banner URL", shutdown_banner),
+        ):
+            if url is not None and not is_valid_http_url(url):
+                await interaction.response.send_message(
+                    f"{label} must be a valid `http://` or `https://` URL.",
+                    ephemeral=True,
+                )
+                return
+
+        self.config.status_banner_url = status_banner
+        self.config.session_banner_url = session_banner
+        self.config.shutdown_banner_url = shutdown_banner
+        await self.bot.config_store.save_async()
+
+        await interaction.response.send_message(
+            "✅ Banners updated! Refreshing the live status panel now.",
+            ephemeral=True,
+        )
+
+        if self.config.status_channel_id:
+            await self.bot.update_guild_status(str(self.guild_id), self.config)
+
+
+class CustomizeSettingsModal(ui.Modal, title="Customize Vote, Schedule & Footer"):
+    """Modal for customizing /ssv vote threshold, SSU start times, and footer text."""
+
+    def __init__(self, bot: ErlcBot, guild_id: int, config: GuildConfig) -> None:
+        super().__init__(timeout=300)
+        self.bot = bot
+        self.guild_id = guild_id
+        self.config = config
+
+        self.vote_threshold = ui.TextInput(
+            label="Session Vote Threshold for /ssv (1-100)",
+            default=str(config.vote_threshold),
+            placeholder="15",
+            required=True,
+            max_length=3,
+        )
+        self.schedule_text = ui.TextInput(
+            label="SSU Start Times (optional)",
+            style=discord.TextStyle.paragraph,
+            default=config.schedule_text or "",
+            placeholder="Monday - Friday: 3:00 PM ~ 4:00 PM\nSaturday - Sunday: 1:00 PM ~ 2:00 PM",
+            required=False,
+            max_length=500,
+        )
+        self.status_footer_text = ui.TextInput(
+            label="Status Card Footer Notice (optional)",
+            style=discord.TextStyle.paragraph,
+            default=config.status_footer_text or "",
+            placeholder=DEFAULT_STATUS_FOOTER[:100],
+            required=False,
+            max_length=500,
+        )
+
+        self.add_item(self.vote_threshold)
+        self.add_item(self.schedule_text)
+        self.add_item(self.status_footer_text)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        try:
+            threshold = int(self.vote_threshold.value.strip())
+            if not 1 <= threshold <= 100:
+                raise ValueError
+        except ValueError:
+            await interaction.response.send_message(
+                "Vote threshold must be a whole number between 1 and 100.",
+                ephemeral=True,
+            )
+            return
+
+        self.config.vote_threshold = threshold
+        self.config.schedule_text = self.schedule_text.value.strip() or None
+        self.config.status_footer_text = self.status_footer_text.value.strip() or None
+        await self.bot.config_store.save_async()
+
+        await interaction.response.send_message(
+            f"✅ Settings saved (vote threshold: **{threshold}**)! Updating the live status panel now.",
+            ephemeral=True,
+        )
+
+        if self.config.status_channel_id:
+            await self.bot.update_guild_status(str(self.guild_id), self.config)
+
+
+class CustomizeHubView(ui.View):
+    """Ephemeral launcher for /customize so all 6 settings fit cleanly without Discord's 5-input modal limit."""
+
+    def __init__(
+        self,
+        bot: ErlcBot,
+        guild_id: int,
+        author_id: int,
+        config: GuildConfig,
+    ) -> None:
+        super().__init__(timeout=300)
+        self.bot = bot
+        self.guild_id = guild_id
+        self.author_id = author_id
+        self.config = config
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Only the staff member who ran `/customize` can use these buttons.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    @ui.button(
+        label="Vote Threshold, Schedule & Footer",
+        style=discord.ButtonStyle.primary,
+        emoji="⚙️",
+    )
+    async def edit_settings(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        await interaction.response.send_modal(
+            CustomizeSettingsModal(self.bot, self.guild_id, self.config)
+        )
+
+    @ui.button(
+        label="Banner URLs (Status / Startup / Shutdown)",
+        style=discord.ButtonStyle.secondary,
+        emoji="🖼️",
+    )
+    async def edit_banners(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        await interaction.response.send_modal(
+            CustomizeBannersModal(self.bot, self.guild_id, self.config)
+        )
