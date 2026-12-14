@@ -201,7 +201,7 @@ class ErlcClient:
                     data = {}
 
                 if response.status == 200:
-                    logger.info("Ran ER:LC command: %s", command)
+                    logger.debug("Ran ER:LC command: %s", command)
                     return True, ""
 
                 if response.status == 429:
