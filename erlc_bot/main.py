@@ -15,8 +15,11 @@ from dotenv import load_dotenv
 
 from erlc_bot.config import ConfigStore, GuildConfig
 from erlc_bot.erlc_api import ErlcClient
+from erlc_bot.feedback import SpamReportButton, build_staff_group
+from erlc_bot.mod_scenes import ModSceneManager
 from erlc_bot.music import MAX_VOLUME_PERCENT, MIN_VOLUME_PERCENT, MusicManager
 from erlc_bot.music_sources import MusicSourceError, detect_source
+from erlc_bot.tickets import TICKET_DYNAMIC_ITEMS, build_ticket_group
 from erlc_bot.views import (
     CustomizeHubView,
     ServerStatusView,
@@ -64,12 +67,13 @@ class ErlcBot(commands.Bot):
         self.config_store = ConfigStore(config_path)
         self.erlc = ErlcClient()
         self.music = MusicManager(self)
+        self.mod_scenes = ModSceneManager(self)
         self.session_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.command_delete_delay: float = COMMAND_DELETE_DELAY_SECONDS
         self._background_tasks: set[asyncio.Task[Any]] = set()
 
     async def setup_hook(self) -> None:
-        self.add_dynamic_items(VoteButton)
+        self.add_dynamic_items(VoteButton, SpamReportButton, *TICKET_DYNAMIC_ITEMS)
         self._register_app_commands()
         if not self.status_loop.is_running():
             self.status_loop.start()
@@ -88,6 +92,7 @@ class ErlcBot(commands.Bot):
     async def on_ready(self) -> None:
         assert self.user is not None
         logger.info("Logged in as %s (%s)", self.user, self.user.id)
+        await self.mod_scenes.cleanup_empty_scenes()
 
     async def on_guild_remove(self, guild: discord.Guild) -> None:
         await self.config_store.remove_async(guild.id)
@@ -100,6 +105,7 @@ class ErlcBot(commands.Bot):
         after: discord.VoiceState,
     ) -> None:
         await self.music.handle_voice_state_update(member, before, after)
+        await self.mod_scenes.handle_voice_state_update(member, before, after)
 
     async def _safe_reply(
         self,
@@ -448,7 +454,7 @@ class ErlcBot(commands.Bot):
     def _register_app_commands(self) -> None:
         @self.tree.command(
             name="setup",
-            description="Configure ER:LC API keys, staff roles, status channel, command logs, and ping roles",
+            description="Configure ER:LC keys, staff roles, channels (status, logs, feedback, mod scenes, tickets)",
         )
         @app_commands.guild_only()
         @app_commands.default_permissions(manage_guild=True)
@@ -464,14 +470,14 @@ class ErlcBot(commands.Bot):
             existing = self.config_store.get(interaction.guild.id)
             wizard = SetupWizardView(self, interaction.guild, interaction.user.id, existing)
             await interaction.response.send_message(
-                "Select your staff roles, live status & session channel, optional command log channel, optional ping roles, and click **Enter API Keys & Validate**:",
+                wizard.main_prompt(),
                 view=wizard,
                 ephemeral=True,
             )
 
         @self.tree.command(
             name="customize",
-            description="Customize vote threshold, banner URLs, SSU schedule times, and footer",
+            description="Customize vote threshold, banners, ticket branding, SSU schedule, and footer",
         )
         @app_commands.guild_only()
         @app_commands.default_permissions(manage_guild=True)
@@ -1117,6 +1123,9 @@ class ErlcBot(commands.Bot):
             await interaction.edit_original_response(
                 content="⏹️ Stopped playback, cleared the queue, and disconnected."
             )
+
+        self.tree.add_command(build_staff_group(self))
+        self.tree.add_command(build_ticket_group(self))
 
 
 def main() -> None:

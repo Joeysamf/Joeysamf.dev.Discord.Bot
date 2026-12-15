@@ -115,6 +115,12 @@ class GuildConfig:
     status_footer_text: str | None = None
     server_name: str | None = None
     game_icon_url: str | None = None
+    feedback_channel_id: int | None = None
+    ticket_category_id: int | None = None
+    ticket_banner_url: str | None = None
+    ticket_logo_url: str | None = None
+    mod_scene_lobby_vc_id: int | None = None
+    active_mod_scene_vc_ids: list[int] = field(default_factory=list)
 
     @classmethod
     def from_dict(
@@ -154,6 +160,12 @@ class GuildConfig:
             status_footer_text=_as_optional_str(data.get("status_footer_text")),
             server_name=_as_optional_str(data.get("server_name")),
             game_icon_url=_as_optional_str(data.get("game_icon_url")),
+            feedback_channel_id=_as_optional_int(data.get("feedback_channel_id")),
+            ticket_category_id=_as_optional_int(data.get("ticket_category_id")),
+            ticket_banner_url=_as_optional_str(data.get("ticket_banner_url")),
+            ticket_logo_url=_as_optional_str(data.get("ticket_logo_url")),
+            mod_scene_lobby_vc_id=_as_optional_int(data.get("mod_scene_lobby_vc_id")),
+            active_mod_scene_vc_ids=_as_int_list(data.get("active_mod_scene_vc_ids")),
         )
 
     def to_dict(self, cipher: SecretCipher | None = None) -> dict[str, Any]:
@@ -187,6 +199,11 @@ class GuildConfig:
             "schedule_text": self.schedule_text,
             "status_footer_text": self.status_footer_text,
             "game_icon_url": self.game_icon_url,
+            "feedback_channel_id": self.feedback_channel_id,
+            "ticket_category_id": self.ticket_category_id,
+            "ticket_banner_url": self.ticket_banner_url,
+            "ticket_logo_url": self.ticket_logo_url,
+            "mod_scene_lobby_vc_id": self.mod_scene_lobby_vc_id,
         }
         for key, value in optional_fields.items():
             if value is not None:
@@ -200,6 +217,8 @@ class GuildConfig:
             payload["ping_role_ids"] = self.ping_role_ids
         if self.command_channel_ids:
             payload["command_channel_ids"] = self.command_channel_ids
+        if self.active_mod_scene_vc_ids:
+            payload["active_mod_scene_vc_ids"] = self.active_mod_scene_vc_ids
         return payload
 
     def has_credentials(self) -> bool:

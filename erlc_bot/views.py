@@ -467,6 +467,41 @@ class SetupWizardView(ui.View):
         self.selected_ping_role_ids: list[int] = (
             list(existing.ping_role_ids) if existing else []
         )
+        self.selected_feedback_channel_id: int | None = (
+            existing.feedback_channel_id if existing else None
+        )
+        self.selected_mod_scene_lobby_vc_id: int | None = (
+            existing.mod_scene_lobby_vc_id if existing else None
+        )
+        self.selected_ticket_category_id: int | None = (
+            existing.ticket_category_id if existing else None
+        )
+
+    def main_prompt(self, note: str | None = None) -> str:
+        base = (
+            "Select your staff roles, live status & session channel, optional command log channel, "
+            "optional ping roles, and click **Enter API Keys & Validate** "
+            "(or click **Extra Channels** for Staff Feedback, Mod Scene Lobby VC, and Ticket Category):"
+        )
+        if note:
+            return f"{note}\n\n{base}"
+        return base
+
+    def format_extra_channels_summary(self) -> list[str]:
+        parts: list[str] = []
+        if self.selected_feedback_channel_id is not None:
+            parts.append(f"Staff Feedback: <#{self.selected_feedback_channel_id}>")
+        if self.selected_mod_scene_lobby_vc_id is not None:
+            parts.append(f"Mod Scene Lobby VC: <#{self.selected_mod_scene_lobby_vc_id}>")
+        if self.selected_ticket_category_id is not None:
+            cat = self.guild.get_channel(self.selected_ticket_category_id)
+            cat_label = (
+                f"**{cat.name}** (<#{self.selected_ticket_category_id}>)"
+                if cat is not None and hasattr(cat, "name")
+                else f"<#{self.selected_ticket_category_id}>"
+            )
+            parts.append(f"Ticket Category: {cat_label}")
+        return parts
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
@@ -557,6 +592,21 @@ class SetupWizardView(ui.View):
             CredentialsModal(self, self.existing)
         )
 
+    @ui.button(
+        label="Extra Channels (Feedback / Mod Scene / Tickets)",
+        style=discord.ButtonStyle.secondary,
+        emoji="🛠️",
+        row=4,
+    )
+    async def open_extra_channels(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        extra_view = SetupExtraChannelsView(self)
+        await interaction.response.edit_message(
+            content=extra_view.build_prompt(),
+            view=extra_view,
+        )
+
     async def finish_setup(
         self,
         interaction: discord.Interaction,
@@ -635,6 +685,9 @@ class SetupWizardView(ui.View):
         config.status_channel_id = channel.id
         config.session_channel_id = channel.id
         config.log_channel_id = log_channel.id if log_channel is not None else None
+        config.feedback_channel_id = self.selected_feedback_channel_id
+        config.mod_scene_lobby_vc_id = self.selected_mod_scene_lobby_vc_id
+        config.ticket_category_id = self.selected_ticket_category_id
         config.server_key = server_key
         config.authorization = authorization
         if isinstance(data.get("Name"), str):
@@ -655,9 +708,146 @@ class SetupWizardView(ui.View):
             if log_channel is not None
             else ""
         )
+        extra_parts = self.format_extra_channels_summary()
+        extra_note = (
+            "\n**Extra Channels:** " + " • ".join(extra_parts)
+            if extra_parts
+            else ""
+        )
         await interaction.followup.send(
-            f"✅ Verified connection to **{server_name}** and configured {channel.mention} for live status and session announcements{log_note}!",
+            f"✅ Verified connection to **{server_name}** and configured {channel.mention} "
+            f"for live status and session announcements{log_note}!{extra_note}",
             ephemeral=True,
+        )
+
+
+class SetupExtraChannelsView(ui.View):
+    """Second page of /setup for optional Staff Feedback, Mod Scene Lobby VC, and Ticket Category."""
+
+    def __init__(self, wizard: SetupWizardView) -> None:
+        super().__init__(timeout=600)
+        self.wizard = wizard
+
+    def build_prompt(self) -> str:
+        summary = self.wizard.format_extra_channels_summary()
+        current_line = (
+            "\n**Current selections:** " + " • ".join(summary)
+            if summary
+            else "\n**Current selections:** None configured yet"
+        )
+        return (
+            "🛠️ **Extra Channels Setup (Optional)**\n"
+            "Select optional channels for **Staff Feedback**, **Create Mod Scene** lobby VC, "
+            "and **Ticket Support** category, then click **Save Extra Channels**:"
+            f"{current_line}"
+        )
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.wizard.author_id:
+            await interaction.response.send_message(
+                "Only the administrator who started `/setup` can use these controls.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    @ui.select(
+        cls=ui.ChannelSelect,
+        channel_types=[discord.ChannelType.text],
+        placeholder="(Optional) Select Staff Feedback channel",
+        min_values=0,
+        max_values=1,
+        row=0,
+    )
+    async def select_feedback_channel(
+        self, interaction: discord.Interaction, select: ui.ChannelSelect
+    ) -> None:
+        self.wizard.selected_feedback_channel_id = (
+            select.values[0].id if select.values else None
+        )
+        await interaction.response.defer()
+
+    @ui.select(
+        cls=ui.ChannelSelect,
+        channel_types=[discord.ChannelType.voice],
+        placeholder='(Optional) Select "Create Mod Scene" lobby VC',
+        min_values=0,
+        max_values=1,
+        row=1,
+    )
+    async def select_mod_scene_lobby(
+        self, interaction: discord.Interaction, select: ui.ChannelSelect
+    ) -> None:
+        self.wizard.selected_mod_scene_lobby_vc_id = (
+            select.values[0].id if select.values else None
+        )
+        await interaction.response.defer()
+
+    @ui.select(
+        cls=ui.ChannelSelect,
+        channel_types=[discord.ChannelType.category],
+        placeholder="(Optional) Select Ticket Support category",
+        min_values=0,
+        max_values=1,
+        row=2,
+    )
+    async def select_ticket_category(
+        self, interaction: discord.Interaction, select: ui.ChannelSelect
+    ) -> None:
+        self.wizard.selected_ticket_category_id = (
+            select.values[0].id if select.values else None
+        )
+        await interaction.response.defer()
+
+    @ui.button(
+        label="Back to Main Setup",
+        style=discord.ButtonStyle.secondary,
+        emoji="⬅️",
+        row=3,
+    )
+    async def back_to_main(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        await interaction.response.edit_message(
+            content=self.wizard.main_prompt(),
+            view=self.wizard,
+        )
+
+    @ui.button(
+        label="Save Extra Channels",
+        style=discord.ButtonStyle.success,
+        emoji="💾",
+        row=3,
+    )
+    async def save_extra_channels(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        summary = self.wizard.format_extra_channels_summary()
+        detail = " • ".join(summary) if summary else "Cleared all optional extra channels"
+
+        if self.wizard.existing is not None:
+            self.wizard.existing.feedback_channel_id = (
+                self.wizard.selected_feedback_channel_id
+            )
+            self.wizard.existing.mod_scene_lobby_vc_id = (
+                self.wizard.selected_mod_scene_lobby_vc_id
+            )
+            self.wizard.existing.ticket_category_id = (
+                self.wizard.selected_ticket_category_id
+            )
+            await self.wizard.bot.config_store.set_async(
+                self.wizard.guild.id, self.wizard.existing
+            )
+            note = f"✅ Saved extra channels: {detail}."
+        else:
+            note = (
+                f"✅ Stored extra channel selections ({detail}). "
+                "Finish by clicking **Enter API Keys & Validate** below."
+            )
+
+        await interaction.response.edit_message(
+            content=self.wizard.main_prompt(note=note),
+            view=self.wizard,
         )
 
 
@@ -790,8 +980,60 @@ class CustomizeSettingsModal(ui.Modal, title="Customize Vote, Schedule & Footer"
             await self.bot.update_guild_status(str(self.guild_id), self.config)
 
 
+class CustomizeTicketsModal(ui.Modal, title="Customize Ticket Support Panel"):
+    """Modal for customizing the Ticket Support top banner and bottom logo URLs."""
+
+    def __init__(self, bot: ErlcBot, guild_id: int, config: GuildConfig) -> None:
+        super().__init__(timeout=300)
+        self.bot = bot
+        self.guild_id = guild_id
+        self.config = config
+
+        self.ticket_banner_url = ui.TextInput(
+            label="Ticket Support Banner URL",
+            default=config.ticket_banner_url or "",
+            placeholder="https://example.com/ticket-support-banner.png",
+            required=False,
+            max_length=500,
+        )
+        self.ticket_logo_url = ui.TextInput(
+            label="Ticket Bottom Logo URL",
+            default=config.ticket_logo_url or "",
+            placeholder="https://example.com/server-logo.png",
+            required=False,
+            max_length=500,
+        )
+
+        self.add_item(self.ticket_banner_url)
+        self.add_item(self.ticket_logo_url)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        ticket_banner = self.ticket_banner_url.value.strip() or None
+        ticket_logo = self.ticket_logo_url.value.strip() or None
+
+        for label, url in (
+            ("Ticket Support Banner URL", ticket_banner),
+            ("Ticket Bottom Logo URL", ticket_logo),
+        ):
+            if url is not None and not is_valid_http_url(url):
+                await interaction.response.send_message(
+                    f"{label} must be a valid `http://` or `https://` URL.",
+                    ephemeral=True,
+                )
+                return
+
+        self.config.ticket_banner_url = ticket_banner
+        self.config.ticket_logo_url = ticket_logo
+        await self.bot.config_store.save_async()
+
+        await interaction.response.send_message(
+            "✅ Ticket Support banner & bottom logo updated! Run `/ticket panel` to post or refresh the panel.",
+            ephemeral=True,
+        )
+
+
 class CustomizeHubView(ui.View):
-    """Ephemeral launcher for /customize so all 6 settings fit cleanly without Discord's 5-input modal limit."""
+    """Ephemeral launcher for /customize so all settings fit cleanly without Discord's 5-input modal limit."""
 
     def __init__(
         self,
@@ -837,4 +1079,16 @@ class CustomizeHubView(ui.View):
     ) -> None:
         await interaction.response.send_modal(
             CustomizeBannersModal(self.bot, self.guild_id, self.config)
+        )
+
+    @ui.button(
+        label="Ticket Banner & Bottom Logo",
+        style=discord.ButtonStyle.secondary,
+        emoji="🎫",
+    )
+    async def edit_tickets(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        await interaction.response.send_modal(
+            CustomizeTicketsModal(self.bot, self.guild_id, self.config)
         )

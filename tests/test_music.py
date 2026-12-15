@@ -1,8 +1,9 @@
 import asyncio
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
@@ -13,6 +14,7 @@ from erlc_bot.music import (
     build_now_playing_embed,
 )
 from erlc_bot.music_sources import (
+    MusicSourceResolver,
     ResolvedPlaylist,
     Track,
     _extract_apple_music_html,
@@ -389,5 +391,442 @@ def test_temp_audio_file_cleaned_up_on_disconnect(tmp_path: Path) -> None:
         assert player._current_temp_file is None
 
         await bot.close()
+
+    asyncio.run(_run())
+
+
+def _make_player_harness(tmp_path: Path):
+    """Build a GuildMusicPlayer with mocked VC/FFmpeg suitable for prefetch tests."""
+    loop = asyncio.get_running_loop()
+    bot = SimpleNamespace(loop=loop, user=SimpleNamespace(id=9999, bot=True))
+    resolver = MagicMock()
+    player = GuildMusicPlayer(bot, 303, resolver)
+
+    vc_channel = MagicMock(spec=discord.VoiceChannel)
+    vc_channel.id = 6060
+    vc_channel.name = "Music VC"
+    vc_channel.guild = None
+    vc_channel.members = [SimpleNamespace(id=123, bot=False)]
+    vc_channel.voice_states = {}
+    vc_channel.edit = AsyncMock()
+    sent_msg = MagicMock(spec=discord.Message)
+    sent_msg.channel = vc_channel
+    sent_msg.edit = AsyncMock()
+    sent_msg.delete = AsyncMock()
+    vc_channel.send = AsyncMock(return_value=sent_msg)
+
+    vc = MagicMock(spec=discord.VoiceClient)
+    vc.channel = vc_channel
+    vc.is_connected.return_value = True
+    vc.is_playing.return_value = False
+    vc.is_paused.return_value = False
+    vc.disconnect = AsyncMock()
+
+    state: dict[str, object] = {
+        "after": None,
+        "started": [],
+        "play_times": [],
+        "ffmpeg_calls": [],
+    }
+
+    def _play(source, after=None) -> None:
+        state["after"] = after
+        vc.is_playing.return_value = True
+        vc.source = source
+        state["started"].append(player.current)
+        state["play_times"].append(time.perf_counter())
+
+    def _stop() -> None:
+        vc.is_playing.return_value = False
+        cb = state["after"]
+        state["after"] = None
+        if cb is not None:
+            cb(None)
+
+    vc.play.side_effect = _play
+    vc.stop.side_effect = _stop
+    player.voice_client = vc
+
+    def _fake_ffmpeg(source_target, **kwargs):
+        state["ffmpeg_calls"].append((source_target, kwargs))
+        src = MagicMock()
+        src.is_opus.return_value = False
+        src.read.return_value = b""
+        return src
+
+    return player, resolver, vc, vc_channel, sent_msg, state, _fake_ffmpeg
+
+
+def test_prefetch_and_instant_skip_transition(tmp_path: Path) -> None:
+    async def _run() -> None:
+        player, resolver, _vc, vc_channel, sent_msg, state, fake_ffmpeg = _make_player_harness(
+            tmp_path
+        )
+
+        t1 = Track(title="Song One", artist="Artist 1", source="YouTube")
+        t2 = Track(title="Song Two", artist="Artist 2", source="Spotify")
+        t3 = Track(title="Song Three", artist="Artist 3", source="Spotify")
+
+        prepare_calls: list[str] = []
+        created_files: dict[str, Path] = {}
+
+        async def _fake_prepare(track: Track):
+            prepare_calls.append(track.title)
+            await asyncio.sleep(0.05)
+            audio_file = tmp_path / f"{track.title.replace(' ', '_').lower()}.webm"
+            audio_file.write_bytes(b"fake-opus-data")
+            created_files[track.title] = audio_file
+            return str(audio_file), {}, audio_file
+
+        resolver.prepare_audio = AsyncMock(side_effect=_fake_prepare)
+
+        with (
+            patch("erlc_bot.music.find_ffmpeg_executable", return_value="/usr/bin/ffmpeg"),
+            patch("erlc_bot.music.discord.FFmpegPCMAudio", side_effect=fake_ffmpeg),
+            patch("erlc_bot.music.discord.PCMVolumeTransformer", side_effect=lambda src, volume: src),
+        ):
+            await player.enqueue([t1, t2, t3])
+
+            # Wait for Track 1 to start AND Track 2 to finish prefetching in the background
+            for _ in range(100):
+                if (
+                    len(state["started"]) >= 1
+                    and player._prefetched_audio is not None
+                    and player._prefetched_audio.track is t2
+                ):
+                    break
+                await asyncio.sleep(0.01)
+
+            assert player.current is t1
+            assert player._prefetched_audio is not None
+            assert player._prefetched_audio.track is t2
+            assert created_files["Song Two"].exists()
+            assert prepare_calls == ["Song One", "Song Two"]
+
+            # Skip Track 1 -> Track 2 should start nearly instantaneously from prefetched cache
+            t_skip = time.perf_counter()
+            skipped = player.skip()
+            assert skipped is t1
+
+            for _ in range(100):
+                if len(state["started"]) >= 2:
+                    break
+                await asyncio.sleep(0.005)
+
+            transition_elapsed = state["play_times"][1] - t_skip
+            assert player.current is t2
+            assert transition_elapsed < 0.5
+            # Track 2 must NOT have been prepared a second time
+            assert prepare_calls.count("Song Two") == 1
+            # Track 1's temp file must be unlinked after playback ended
+            assert not created_files["Song One"].exists()
+            # Voice status & Now Playing embed were updated in-place for Track 2
+            vc_channel.edit.assert_awaited_with(status="🎵 Song Two — Artist 2")
+            assert sent_msg.edit.await_count >= 1
+
+            # Wait for Track 3 prefetch to complete, then stop_and_disconnect
+            for _ in range(100):
+                if player._prefetched_audio is not None and player._prefetched_audio.track is t3:
+                    break
+                await asyncio.sleep(0.01)
+
+            assert created_files["Song Three"].exists()
+            await player.stop_and_disconnect()
+
+            # Zero leaked temp files after stop/disconnect
+            assert not created_files["Song Two"].exists()
+            assert not created_files["Song Three"].exists()
+            assert player._prefetched_audio is None
+            assert player._prefetch_task is None
+            assert player._current_temp_file is None
+
+    asyncio.run(_run())
+
+
+def test_skip_reuses_inflight_prefetch_without_duplicate_prepare(tmp_path: Path) -> None:
+    async def _run() -> None:
+        player, resolver, _vc, _vc_channel, _sent_msg, state, fake_ffmpeg = _make_player_harness(
+            tmp_path
+        )
+
+        t1 = Track(title="First", source="YouTube")
+        t2 = Track(title="Second", source="Spotify")
+
+        t2_started = asyncio.Event()
+        t2_release = asyncio.Event()
+        prepare_calls: list[str] = []
+
+        async def _fake_prepare(track: Track):
+            prepare_calls.append(track.title)
+            audio_file = tmp_path / f"{track.title.lower()}.webm"
+            if track is t2:
+                t2_started.set()
+                await t2_release.wait()
+            audio_file.write_bytes(b"audio")
+            return str(audio_file), {}, audio_file
+
+        resolver.prepare_audio = AsyncMock(side_effect=_fake_prepare)
+
+        with (
+            patch("erlc_bot.music.find_ffmpeg_executable", return_value="/usr/bin/ffmpeg"),
+            patch("erlc_bot.music.discord.FFmpegPCMAudio", side_effect=fake_ffmpeg),
+            patch("erlc_bot.music.discord.PCMVolumeTransformer", side_effect=lambda src, volume: src),
+        ):
+            await player.enqueue([t1, t2])
+            await asyncio.wait_for(t2_started.wait(), timeout=2.0)
+
+            # Skip while t2 prefetch is STILL in-flight
+            player.skip()
+            await asyncio.sleep(0.02)
+            t2_release.set()
+
+            for _ in range(100):
+                if len(state["started"]) >= 2:
+                    break
+                await asyncio.sleep(0.01)
+
+            assert player.current is t2
+            assert prepare_calls == ["First", "Second"]
+            await player.stop_and_disconnect()
+
+    asyncio.run(_run())
+
+
+def test_prefetch_temp_files_cleaned_up_on_shuffle_removal_and_clear(tmp_path: Path) -> None:
+    async def _run() -> None:
+        player, resolver, _vc, _vc_channel, _sent_msg, state, fake_ffmpeg = _make_player_harness(
+            tmp_path
+        )
+
+        t1 = Track(title="NowPlaying", source="YouTube")
+        t2 = Track(title="UpNextA", source="Spotify")
+        t3 = Track(title="UpNextB", source="Spotify")
+        t4 = Track(title="UpNextC", source="Spotify")
+
+        created: dict[str, Path] = {}
+
+        async def _fake_prepare(track: Track):
+            path = tmp_path / f"{track.title.lower()}.webm"
+            path.write_bytes(b"bytes")
+            created[track.title] = path
+            return str(path), {}, path
+
+        resolver.prepare_audio = AsyncMock(side_effect=_fake_prepare)
+
+        with (
+            patch("erlc_bot.music.find_ffmpeg_executable", return_value="/usr/bin/ffmpeg"),
+            patch("erlc_bot.music.discord.FFmpegPCMAudio", side_effect=fake_ffmpeg),
+            patch("erlc_bot.music.discord.PCMVolumeTransformer", side_effect=lambda src, volume: src),
+        ):
+            await player.enqueue([t1, t2, t3, t4])
+
+            for _ in range(100):
+                if player._prefetched_audio is not None and player._prefetched_audio.track is t2:
+                    break
+                await asyncio.sleep(0.01)
+
+            assert created["UpNextA"].exists()
+
+            # 1. Deterministic shuffle that moves UpNextA away from index 0
+            with patch("erlc_bot.music.random.shuffle", side_effect=lambda items: items.reverse()):
+                await player.shuffle_queue(refresh_message=False)
+
+            assert not created["UpNextA"].exists(), "Old prefetched file must be unlinked on shuffle"
+            assert player.queue[0] is t4
+
+            # New queue head (UpNextC) should be prefetched automatically
+            for _ in range(100):
+                if player._prefetched_audio is not None and player._prefetched_audio.track is t4:
+                    break
+                await asyncio.sleep(0.01)
+            assert created["UpNextC"].exists()
+
+            # 2. Removing queue[0] (UpNextC) must unlink its prefetched file and prefetch UpNextB
+            removed = await player.remove_track(0, refresh_message=False)
+            assert removed is t4
+            assert not created["UpNextC"].exists(), "Removed head track's prefetched file must be unlinked"
+            assert player.queue[0] is t3
+
+            for _ in range(100):
+                if player._prefetched_audio is not None and player._prefetched_audio.track is t3:
+                    break
+                await asyncio.sleep(0.01)
+            assert created["UpNextB"].exists()
+
+            # 3. Clearing the queue must unlink the prefetched file
+            cleared = await player.clear_queue(refresh_message=False)
+            assert cleared == 2
+            assert not created["UpNextB"].exists(), "Prefetched file must be unlinked on queue clear"
+            assert player._prefetched_audio is None
+
+            await player.stop_and_disconnect()
+            assert not created["NowPlaying"].exists()
+
+    asyncio.run(_run())
+
+
+def test_livestream_fallback_works_with_prefetch(tmp_path: Path) -> None:
+    async def _run() -> None:
+        player, resolver, _vc, _vc_channel, _sent_msg, state, fake_ffmpeg = _make_player_harness(
+            tmp_path
+        )
+
+        t1 = Track(title="Normal Song", source="YouTube")
+        t_live = Track(
+            title="Lofi Radio Live",
+            webpage_url="https://www.youtube.com/watch?v=live123",
+            source="YouTube",
+        )
+
+        song_file = tmp_path / "normal.webm"
+
+        async def _fake_prepare(track: Track):
+            if track is t1:
+                song_file.write_bytes(b"opus")
+                return str(song_file), {}, song_file
+            return (
+                "https://manifest.googlevideo.com/api/manifest/hls_playlist/live",
+                {"User-Agent": "TestAgent/1.0"},
+                None,
+            )
+
+        resolver.prepare_audio = AsyncMock(side_effect=_fake_prepare)
+
+        with (
+            patch("erlc_bot.music.find_ffmpeg_executable", return_value="/usr/bin/ffmpeg"),
+            patch("erlc_bot.music.discord.FFmpegPCMAudio", side_effect=fake_ffmpeg),
+            patch("erlc_bot.music.discord.PCMVolumeTransformer", side_effect=lambda src, volume: src),
+        ):
+            await player.enqueue([t1, t_live])
+
+            for _ in range(100):
+                if (
+                    player._prefetched_audio is not None
+                    and player._prefetched_audio.track is t_live
+                ):
+                    break
+                await asyncio.sleep(0.01)
+
+            assert player._prefetched_audio is not None
+            assert player._prefetched_audio.temp_path is None
+
+            player.skip()
+            for _ in range(100):
+                if len(state["started"]) >= 2:
+                    break
+                await asyncio.sleep(0.01)
+
+            assert player.current is t_live
+            # Verify livestream was launched with reconnect before_options
+            live_target, live_kwargs = state["ffmpeg_calls"][1]
+            assert live_target.startswith("https://manifest.googlevideo.com/")
+            assert "-reconnect 1" in live_kwargs["before_options"]
+            assert '-user_agent "TestAgent/1.0"' in live_kwargs["before_options"]
+
+            await player.stop_and_disconnect()
+            assert not song_file.exists()
+
+    asyncio.run(_run())
+
+
+def test_prepare_audio_single_pass_and_fallback(tmp_path: Path) -> None:
+    async def _run() -> None:
+        resolver = MusicSourceResolver()
+        extract_calls: list[tuple[bool, dict | None]] = []
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.params = dict(opts)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, target, download=False):
+                ext_args = self.params.get("extractor_args")
+                extract_calls.append((download, ext_args))
+                # Simulate transient 403 on first fast attempt, success on second attempt
+                if len(extract_calls) == 1:
+                    raise RuntimeError("HTTP Error 403: Forbidden")
+                outtmpl = self.params["outtmpl"]
+                filepath = Path(outtmpl.replace("%(ext)s", "webm"))
+                filepath.write_bytes(b"opus-bytes")
+                return {
+                    "title": "Test Song",
+                    "duration": 180,
+                    "webpage_url": "https://www.youtube.com/watch?v=abc123",
+                    "requested_downloads": [{"filepath": str(filepath)}],
+                }
+
+            def prepare_filename(self, entry):
+                return entry["requested_downloads"][0]["filepath"]
+
+        fake_yt_dlp = SimpleNamespace(YoutubeDL=FakeYDL)
+        track = Track(title="Test Song", webpage_url="https://www.youtube.com/watch?v=abc123")
+
+        with (
+            patch("erlc_bot.music_sources.AUDIO_CACHE_DIR", tmp_path),
+            patch.dict("sys.modules", {"yt_dlp": fake_yt_dlp}),
+        ):
+            src, headers, temp_path = await resolver.prepare_audio(track)
+
+        assert temp_path is not None and temp_path.exists()
+        assert src == str(temp_path)
+        assert headers == {}
+        assert track.duration == 180
+        # Every attempt is single-pass download=True (never redundant 2-pass extract_info(False)+process_ie_result)
+        assert all(download is True for download, _ in extract_calls)
+        assert len(extract_calls) == 2
+        temp_path.unlink(missing_ok=True)
+
+        # Now verify livestream match_filter skips download and selects stream URL
+        live_calls: list[bool] = []
+
+        class FakeLiveYDL:
+            def __init__(self, opts):
+                self.params = dict(opts)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, target, download=False):
+                live_calls.append(download)
+                info = {
+                    "title": "24/7 Radio",
+                    "is_live": True,
+                    "formats": [{"url": "https://manifest.googlevideo.com/live.m3u8"}],
+                }
+                mf = self.params.get("match_filter")
+                if mf is not None:
+                    reason = mf(info, incomplete=False)
+                    if reason:
+                        return info
+                return info
+
+            def process_video_result(self, entry, download=False):
+                assert download is False
+                return {
+                    **entry,
+                    "url": "https://manifest.googlevideo.com/live.m3u8",
+                    "http_headers": {"User-Agent": "LiveUA/1.0"},
+                }
+
+        live_track = Track(title="24/7 Radio", webpage_url="https://www.youtube.com/watch?v=live1")
+        with (
+            patch("erlc_bot.music_sources.AUDIO_CACHE_DIR", tmp_path),
+            patch.dict("sys.modules", {"yt_dlp": SimpleNamespace(YoutubeDL=FakeLiveYDL)}),
+        ):
+            live_src, live_headers, live_path = await resolver.prepare_audio(live_track)
+
+        assert live_path is None
+        assert live_src == "https://manifest.googlevideo.com/live.m3u8"
+        assert live_headers == {"User-Agent": "LiveUA/1.0"}
+        assert list(tmp_path.glob("*")) == []
+        await resolver.close()
 
     asyncio.run(_run())

@@ -12,8 +12,19 @@ except ImportError:  # pragma: no cover
 
 from erlc_bot.config import ConfigStore, GuildConfig, SecretCipher
 from erlc_bot.erlc_api import ErlcClient
+from erlc_bot.feedback import SpamReportButton
 from erlc_bot.main import ErlcBot, normalize_erlc_command
-from erlc_bot.views import ServerStatusView, _format_schedule_line
+from erlc_bot.mod_scenes import ModSceneManager
+from erlc_bot.tickets import TICKET_DYNAMIC_ITEMS
+from erlc_bot.views import (
+    CustomizeHubView,
+    CustomizeTicketsModal,
+    ServerStatusView,
+    SetupExtraChannelsView,
+    SetupWizardView,
+    VoteButton,
+    _format_schedule_line,
+)
 
 
 def test_secret_cipher_roundtrip(tmp_path: Path) -> None:
@@ -349,6 +360,220 @@ def test_command_log_channel_and_purge(tmp_path: Path) -> None:
         mod_purge.edit_original_response.assert_awaited_once_with(
             content="🗑️ Purged **10** messages."
         )
+
+        await bot.close()
+
+    asyncio.run(_run())
+
+
+def test_guild_config_new_fields_roundtrip_and_backward_compat(tmp_path: Path) -> None:
+    # 1. Backward compatibility with legacy guilds.json lacking new fields
+    legacy_data = {
+        "allowed_role_ids": [10],
+        "server_key": "k",
+        "authorization": "a",
+        "status_channel_id": 100,
+    }
+    legacy_cfg = GuildConfig.from_dict(legacy_data)
+    assert legacy_cfg.feedback_channel_id is None
+    assert legacy_cfg.ticket_category_id is None
+    assert legacy_cfg.ticket_banner_url is None
+    assert legacy_cfg.ticket_logo_url is None
+    assert legacy_cfg.mod_scene_lobby_vc_id is None
+    assert legacy_cfg.active_mod_scene_vc_ids == []
+    serialized_legacy = legacy_cfg.to_dict()
+    assert "feedback_channel_id" not in serialized_legacy
+    assert "active_mod_scene_vc_ids" not in serialized_legacy
+
+    # 2. Full round-trip via ConfigStore with all new fields populated
+    store = ConfigStore(tmp_path / "guilds.json")
+    cfg = GuildConfig(
+        allowed_role_ids=[10, 20],
+        server_key="srv-key",
+        authorization="auth-key",
+        feedback_channel_id=101,
+        ticket_category_id=202,
+        ticket_banner_url="https://example.com/banner.png",
+        ticket_logo_url="https://example.com/logo.png",
+        mod_scene_lobby_vc_id=303,
+        active_mod_scene_vc_ids=[401, 402],
+    )
+    store.set(42, cfg)
+
+    reloaded = ConfigStore(tmp_path / "guilds.json").get(42)
+    assert reloaded is not None
+    assert reloaded.feedback_channel_id == 101
+    assert reloaded.ticket_category_id == 202
+    assert reloaded.ticket_banner_url == "https://example.com/banner.png"
+    assert reloaded.ticket_logo_url == "https://example.com/logo.png"
+    assert reloaded.mod_scene_lobby_vc_id == 303
+    assert reloaded.active_mod_scene_vc_ids == [401, 402]
+
+
+def test_setup_extra_channels_and_customize_tickets(tmp_path: Path) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json")
+        bot.erlc.validate_credentials = AsyncMock(  # type: ignore[method-assign]
+            return_value=(True, {"Name": "Test RP", "JoinKey": "TEST1"})
+        )
+        bot.update_guild_status = AsyncMock()  # type: ignore[method-assign]
+
+        status_ch = MagicMock(spec=discord.TextChannel)
+        status_ch.id = 100
+        status_ch.mention = "<#100>"
+        status_ch.permissions_for = MagicMock(
+            return_value=SimpleNamespace(
+                view_channel=True, send_messages=True, embed_links=True
+            )
+        )
+        cat_ch = SimpleNamespace(id=202, name="Support Tickets")
+        channels = {100: status_ch, 202: cat_ch}
+
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 42
+        guild.me = MagicMock(spec=discord.Member)
+        guild.get_channel = MagicMock(side_effect=lambda cid: channels.get(cid))
+
+        # 1. First-time setup: open extra channels, select values, save to wizard, finish_setup
+        wizard = SetupWizardView(bot, guild, author_id=7, existing=None)
+        wizard.selected_role_ids = [10]
+        wizard.selected_channel_id = 100
+
+        open_extra_ix = MagicMock(spec=discord.Interaction)
+        open_extra_ix.response = SimpleNamespace(edit_message=AsyncMock())
+        await wizard.open_extra_channels.callback(open_extra_ix)
+        open_extra_ix.response.edit_message.assert_awaited_once()
+        extra_view = open_extra_ix.response.edit_message.call_args.kwargs["view"]
+        assert isinstance(extra_view, SetupExtraChannelsView)
+
+        # Simulate selecting feedback channel, mod scene lobby VC, and ticket category
+        wizard.selected_feedback_channel_id = 101
+        wizard.selected_mod_scene_lobby_vc_id = 303
+        wizard.selected_ticket_category_id = 202
+
+        save_extra_ix = MagicMock(spec=discord.Interaction)
+        save_extra_ix.response = SimpleNamespace(edit_message=AsyncMock())
+        await extra_view.save_extra_channels.callback(save_extra_ix)
+        save_extra_ix.response.edit_message.assert_awaited_once()
+        assert save_extra_ix.response.edit_message.call_args.kwargs["view"] is wizard
+
+        finish_ix = MagicMock(spec=discord.Interaction)
+        finish_ix.response = SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock())
+        finish_ix.followup = SimpleNamespace(send=AsyncMock())
+        await wizard.finish_setup(finish_ix, "srv-key", "auth-key")
+
+        saved_cfg = bot.config_store.get(42)
+        assert saved_cfg is not None
+        assert saved_cfg.feedback_channel_id == 101
+        assert saved_cfg.mod_scene_lobby_vc_id == 303
+        assert saved_cfg.ticket_category_id == 202
+        confirm_msg = finish_ix.followup.send.call_args.args[0]
+        assert "<#101>" in confirm_msg
+        assert "<#303>" in confirm_msg
+        assert "<#202>" in confirm_msg
+
+        # 2. Existing config: Save Extra Channels persists immediately without finish_setup
+        wizard2 = SetupWizardView(bot, guild, author_id=7, existing=saved_cfg)
+        extra_view2 = SetupExtraChannelsView(wizard2)
+        wizard2.selected_feedback_channel_id = 555
+        wizard2.selected_mod_scene_lobby_vc_id = 666
+        wizard2.selected_ticket_category_id = 777
+
+        save_existing_ix = MagicMock(spec=discord.Interaction)
+        save_existing_ix.response = SimpleNamespace(edit_message=AsyncMock())
+        await extra_view2.save_extra_channels.callback(save_existing_ix)
+        reloaded = ConfigStore(tmp_path / "guilds.json").get(42)
+        assert reloaded is not None
+        assert reloaded.feedback_channel_id == 555
+        assert reloaded.mod_scene_lobby_vc_id == 666
+        assert reloaded.ticket_category_id == 777
+
+        # 3. CustomizeHubView has Ticket Banner & Bottom Logo button opening CustomizeTicketsModal
+        hub = CustomizeHubView(bot, 42, author_id=7, config=saved_cfg)
+        btn_ix = MagicMock(spec=discord.Interaction)
+        btn_ix.response = SimpleNamespace(send_modal=AsyncMock())
+        await hub.edit_tickets.callback(btn_ix)
+        btn_ix.response.send_modal.assert_awaited_once()
+        modal = btn_ix.response.send_modal.call_args.args[0]
+        assert isinstance(modal, CustomizeTicketsModal)
+
+        # Invalid URL rejected
+        modal.ticket_banner_url._value = "ftp://not-http.example/img.png"
+        modal.ticket_logo_url._value = "https://example.com/logo.png"
+        bad_ix = MagicMock(spec=discord.Interaction)
+        bad_ix.response = SimpleNamespace(send_message=AsyncMock())
+        await modal.on_submit(bad_ix)
+        bad_ix.response.send_message.assert_awaited_once()
+        assert "valid `http://` or `https://` URL" in bad_ix.response.send_message.call_args.args[0]
+
+        # Valid URLs saved to config and disk
+        modal.ticket_banner_url._value = "https://example.com/ticket-banner.png"
+        modal.ticket_logo_url._value = "https://example.com/ticket-logo.png"
+        ok_ix = MagicMock(spec=discord.Interaction)
+        ok_ix.response = SimpleNamespace(send_message=AsyncMock())
+        await modal.on_submit(ok_ix)
+        ok_ix.response.send_message.assert_awaited_once()
+        assert "/ticket panel" in ok_ix.response.send_message.call_args.args[0]
+        reloaded2 = ConfigStore(tmp_path / "guilds.json").get(42)
+        assert reloaded2 is not None
+        assert reloaded2.ticket_banner_url == "https://example.com/ticket-banner.png"
+        assert reloaded2.ticket_logo_url == "https://example.com/ticket-logo.png"
+
+        await bot.close()
+
+    asyncio.run(_run())
+
+
+def test_bot_registers_staff_ticket_mod_scenes_and_hooks(tmp_path: Path) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json")
+        assert isinstance(bot.mod_scenes, ModSceneManager)
+
+        # Verify setup_hook registers all persistent DynamicItems and command groups
+        registered_items: list[type] = []
+        orig_add_dynamic_items = bot.add_dynamic_items
+
+        def _capture_dynamic_items(*items: type) -> None:
+            registered_items.extend(items)
+            orig_add_dynamic_items(*items)
+
+        bot.add_dynamic_items = _capture_dynamic_items  # type: ignore[method-assign]
+        bot.tree.sync = AsyncMock(return_value=[])  # type: ignore[method-assign]
+        bot.status_loop.start = MagicMock()  # type: ignore[method-assign]
+
+        await bot.setup_hook()
+
+        assert VoteButton in registered_items
+        assert SpamReportButton in registered_items
+        for item_cls in TICKET_DYNAMIC_ITEMS:
+            assert item_cls in registered_items
+
+        staff_group = bot.tree.get_command("staff")
+        assert isinstance(staff_group, discord.app_commands.Group)
+        assert staff_group.get_command("feedback") is not None
+        assert staff_group.get_command("panel") is not None
+
+        ticket_group = bot.tree.get_command("ticket")
+        assert isinstance(ticket_group, discord.app_commands.Group)
+        assert ticket_group.get_command("panel") is not None
+        assert ticket_group.get_command("close") is not None
+
+        # Verify on_ready calls mod_scenes.cleanup_empty_scenes
+        bot.mod_scenes.cleanup_empty_scenes = AsyncMock()  # type: ignore[method-assign]
+        bot._connection.user = SimpleNamespace(id=1, __str__=lambda self: "Bot#0001")  # type: ignore[assignment]
+        await bot.on_ready()
+        bot.mod_scenes.cleanup_empty_scenes.assert_awaited_once()
+
+        # Verify on_voice_state_update routes to both music and mod_scenes
+        bot.music.handle_voice_state_update = AsyncMock()  # type: ignore[method-assign]
+        bot.mod_scenes.handle_voice_state_update = AsyncMock()  # type: ignore[method-assign]
+        member = _make_member([10])
+        before = MagicMock(spec=discord.VoiceState)
+        after = MagicMock(spec=discord.VoiceState)
+        await bot.on_voice_state_update(member, before, after)
+
+        bot.music.handle_voice_state_update.assert_awaited_once_with(member, before, after)
+        bot.mod_scenes.handle_voice_state_update.assert_awaited_once_with(member, before, after)
 
         await bot.close()
 

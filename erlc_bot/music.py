@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import time
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -28,6 +30,18 @@ MIN_VOLUME_PERCENT = 0
 MAX_VOLUME_PERCENT = 200
 VOLUME_STEP_PERCENT = 10
 IDLE_DISCONNECT_SECONDS = 180
+PREFETCH_STREAM_MAX_AGE_SECONDS = 3600
+
+
+@dataclass(slots=True)
+class _PrefetchedAudio:
+    """Cached audio preparation result for the next track in the queue."""
+
+    track: Track
+    source_target: str
+    headers: dict[str, str]
+    temp_path: Path | None
+    prepared_at: float
 
 SOURCE_COLOURS: dict[str, discord.Colour] = {
     "Spotify": discord.Colour.from_rgb(29, 185, 84),
@@ -335,6 +349,9 @@ class GuildMusicPlayer:
         self._worker_task: asyncio.Task[None] | None = None
         self._connect_lock = asyncio.Lock()
         self._current_temp_file: Path | None = None
+        self._prefetch_track: Track | None = None
+        self._prefetch_task: asyncio.Task[None] | None = None
+        self._prefetched_audio: _PrefetchedAudio | None = None
         self._last_voice_channel: discord.VoiceChannel | None = None
         self._last_voice_status: str | None = None
 
@@ -390,6 +407,144 @@ class GuildMusicPlayer:
             path.unlink(missing_ok=True)
         except OSError:
             pass
+
+    @staticmethod
+    def _is_prefetched_valid(prepared: _PrefetchedAudio) -> bool:
+        if prepared.temp_path is not None:
+            return prepared.temp_path.is_file() and prepared.temp_path.stat().st_size > 0
+        return (time.monotonic() - prepared.prepared_at) < PREFETCH_STREAM_MAX_AGE_SECONDS
+
+    def _is_worker_active(self) -> bool:
+        return self._worker_task is not None and not self._worker_task.done()
+
+    def _clear_prefetched_audio(self) -> None:
+        prepared = self._prefetched_audio
+        self._prefetched_audio = None
+        if prepared is not None:
+            self._cleanup_temp_file(prepared.temp_path)
+
+    def _cancel_prefetch(self) -> asyncio.Task[None] | None:
+        task = self._prefetch_task
+        self._prefetch_task = None
+        self._prefetch_track = None
+        if task is not None and not task.done():
+            task.cancel()
+        self._clear_prefetched_audio()
+        return task
+
+    async def _cancel_prefetch_and_wait(self) -> None:
+        task = self._cancel_prefetch()
+        if task is not None and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=1.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                pass
+        self._clear_prefetched_audio()
+
+    def _schedule_prefetch(self) -> None:
+        if not self.queue:
+            self._cancel_prefetch()
+            return
+
+        next_track = self.queue[0]
+        if (
+            self._prefetched_audio is not None
+            and self._prefetched_audio.track is next_track
+            and self._is_prefetched_valid(self._prefetched_audio)
+        ):
+            return
+
+        if (
+            self._prefetch_task is not None
+            and not self._prefetch_task.done()
+            and self._prefetch_track is next_track
+        ):
+            return
+
+        self._cancel_prefetch()
+        self._prefetch_track = next_track
+        self._prefetch_task = asyncio.create_task(
+            self._run_prefetch(next_track),
+            name=f"music-prefetch-{self.guild_id}",
+        )
+
+    async def _run_prefetch(self, track: Track) -> None:
+        temp_path: Path | None = None
+        try:
+            source_target, headers, temp_path = await self.resolver.prepare_audio(track)
+            still_needed = self._prefetch_track is track and (
+                self.current is track
+                or (bool(self.queue) and self.queue[0] is track)
+            )
+            if not still_needed:
+                self._cleanup_temp_file(temp_path)
+                return
+
+            self._clear_prefetched_audio()
+            self._prefetched_audio = _PrefetchedAudio(
+                track=track,
+                source_target=source_target,
+                headers=headers,
+                temp_path=temp_path,
+                prepared_at=time.monotonic(),
+            )
+            logger.debug(
+                "Prefetched next track in guild %s: %s (buffered=%s)",
+                self.guild_id,
+                track.display_title,
+                temp_path is not None,
+            )
+        except asyncio.CancelledError:
+            self._cleanup_temp_file(temp_path)
+            raise
+        except Exception as exc:
+            self._cleanup_temp_file(temp_path)
+            logger.debug(
+                "Background prefetch failed for %s in guild %s: %s",
+                track.display_title,
+                self.guild_id,
+                exc,
+            )
+        finally:
+            if self._prefetch_task is asyncio.current_task():
+                self._prefetch_task = None
+                if self._prefetch_track is track and (
+                    self._prefetched_audio is None
+                    or self._prefetched_audio.track is not track
+                ):
+                    self._prefetch_track = None
+
+    async def _consume_or_prepare_audio(
+        self, track: Track
+    ) -> tuple[str, dict[str, str], Path | None]:
+        # 1. If this exact track is currently prefetching in the background, wait for it
+        if (
+            self._prefetch_task is not None
+            and not self._prefetch_task.done()
+            and self._prefetch_track is track
+        ):
+            task = self._prefetch_task
+            try:
+                await task
+            except asyncio.CancelledError:
+                self._cancel_prefetch()
+                raise
+            except Exception:
+                pass
+
+        # 2. Consume ready prefetched audio if it matches this exact track and is valid
+        prepared = self._prefetched_audio
+        if prepared is not None and prepared.track is track:
+            self._prefetched_audio = None
+            if self._prefetch_track is track:
+                self._prefetch_track = None
+            if self._is_prefetched_valid(prepared):
+                return prepared.source_target, prepared.headers, prepared.temp_path
+            self._cleanup_temp_file(prepared.temp_path)
+
+        # 3. Clean up any stale prefetch for a different track and prepare fresh
+        self._cancel_prefetch()
+        return await self.resolver.prepare_audio(track)
 
     @property
     def volume_percent(self) -> int:
@@ -463,6 +618,8 @@ class GuildMusicPlayer:
         self._ensure_worker()
         self._queue_event.set()
         if self.current is not None:
+            if self._is_worker_active():
+                self._schedule_prefetch()
             await self.refresh_now_playing()
         return len(items)
 
@@ -491,9 +648,55 @@ class GuildMusicPlayer:
         items = list(self.queue)
         random.shuffle(items)
         self.queue = deque(items)
+        next_track = self.queue[0] if self.queue else None
+        if (
+            self._prefetch_track is not None and self._prefetch_track is not next_track
+        ) or (
+            self._prefetched_audio is not None
+            and self._prefetched_audio.track is not next_track
+        ):
+            self._cancel_prefetch()
+        if self.current is not None and self._is_worker_active():
+            self._schedule_prefetch()
         if refresh_message and self.current is not None:
             await self.refresh_now_playing()
         return len(items)
+
+    async def remove_track(
+        self, index: int, *, refresh_message: bool = True
+    ) -> Track | None:
+        """Remove a queued track by 0-based index, cleaning up its prefetch if needed."""
+        if index < 0 or index >= len(self.queue):
+            return None
+        items = list(self.queue)
+        removed = items.pop(index)
+        self.queue = deque(items)
+        if (
+            self._prefetch_track is removed
+            or (
+                self._prefetched_audio is not None
+                and self._prefetched_audio.track is removed
+            )
+            or (
+                self._prefetch_track is not None
+                and (not self.queue or self.queue[0] is not self._prefetch_track)
+            )
+        ):
+            self._cancel_prefetch()
+        if self.current is not None and self._is_worker_active():
+            self._schedule_prefetch()
+        if refresh_message and self.current is not None:
+            await self.refresh_now_playing()
+        return removed
+
+    async def clear_queue(self, *, refresh_message: bool = True) -> int:
+        """Clear all upcoming tracks and cancel/unlink any prefetched audio."""
+        count = len(self.queue)
+        self.queue.clear()
+        self._cancel_prefetch()
+        if refresh_message and self.current is not None:
+            await self.refresh_now_playing()
+        return count
 
     async def set_volume(self, percent: int, *, refresh_message: bool = True) -> int:
         clamped = max(MIN_VOLUME_PERCENT, min(MAX_VOLUME_PERCENT, percent))
@@ -659,7 +862,7 @@ class GuildMusicPlayer:
                 temp_path: Path | None = None
                 try:
                     ffmpeg_exe = find_ffmpeg_executable()
-                    source_target, headers, temp_path = await self.resolver.prepare_audio(track)
+                    source_target, headers, temp_path = await self._consume_or_prepare_audio(track)
                 except MusicSourceError as exc:
                     logger.warning("Skipping track %s: %s", track.display_title, exc)
                     await self._send_vc_notice(f"⚠️ Skipped **{track.display_title}**: {exc}")
@@ -741,6 +944,7 @@ class GuildMusicPlayer:
                         track.display_title,
                         temp_path is not None,
                     )
+                    self._schedule_prefetch()
                     await self._post_now_playing()
                     await track_done.wait()
                     self.current = None
@@ -760,10 +964,13 @@ class GuildMusicPlayer:
             logger.exception("Unexpected error in music player loop for guild %s", self.guild_id)
             self.current = None
             await self._clear_now_playing()
+        finally:
+            self._cancel_prefetch()
 
     async def stop_and_disconnect(self, *, finished_note: str | None = None) -> None:
         self.queue.clear()
         self.current = None
+        await self._cancel_prefetch_and_wait()
 
         current_task = asyncio.current_task()
         worker = self._worker_task
@@ -791,6 +998,7 @@ class GuildMusicPlayer:
 
         self._cleanup_temp_file(self._current_temp_file)
         self._current_temp_file = None
+        self._clear_prefetched_audio()
 
         await self._clear_now_playing(
             finished_note=finished_note or "Stopped playback and disconnected from voice."
