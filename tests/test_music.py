@@ -361,3 +361,20 @@ def test_now_playing_embed_controls_and_commands(tmp_path: Path) -> None:
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_temp_audio_file_cleaned_up_on_disconnect(tmp_path: Path) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json")
+        player = bot.music.get_player(202)
+        fake_audio = tmp_path / "cached_track.webm"
+        fake_audio.write_bytes(b"audio-bytes")
+        player._current_temp_file = fake_audio
+
+        await player.stop_and_disconnect()
+        assert not fake_audio.exists()
+        assert player._current_temp_file is None
+
+        await bot.close()
+
+    asyncio.run(_run())

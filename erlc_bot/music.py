@@ -4,6 +4,7 @@ import asyncio
 import logging
 import random
 from collections import deque
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import discord
@@ -332,6 +333,16 @@ class GuildMusicPlayer:
         self._track_done = asyncio.Event()
         self._worker_task: asyncio.Task[None] | None = None
         self._connect_lock = asyncio.Lock()
+        self._current_temp_file: Path | None = None
+
+    @staticmethod
+    def _cleanup_temp_file(path: Path | None) -> None:
+        if path is None:
+            return
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     @property
     def volume_percent(self) -> int:
@@ -588,61 +599,80 @@ class GuildMusicPlayer:
                 track = self.queue.popleft()
                 self.current = track
 
+                temp_path: Path | None = None
                 try:
                     ffmpeg_exe = find_ffmpeg_executable()
-                    stream_url, headers = await self.resolver.resolve_stream(track)
+                    source_target, headers, temp_path = await self.resolver.prepare_audio(track)
                 except MusicSourceError as exc:
                     logger.warning("Skipping track %s: %s", track.display_title, exc)
                     await self._send_vc_notice(f"⚠️ Skipped **{track.display_title}**: {exc}")
                     self.current = None
                     continue
 
-                if self.voice_client is None or not self.voice_client.is_connected():
-                    self.current = None
-                    return
-
-                # Wait briefly for Discord's DAVE E2EE handshake to finish if still negotiating
-                conn = getattr(self.voice_client, "_connection", None)
-                if conn is not None and getattr(conn, "dave_protocol_version", 0) > 0:
-                    for _ in range(30):
-                        if getattr(conn, "can_encrypt", False):
-                            break
-                        await asyncio.sleep(0.05)
-
-                before_opts = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
-                user_agent = headers.get("User-Agent", "").replace("\r", "").replace("\n", "").replace('"', "")
-                if user_agent:
-                    before_opts = f'{before_opts} -user_agent "{user_agent}"'
-
-                audio_source = discord.FFmpegPCMAudio(
-                    stream_url,
-                    executable=ffmpeg_exe,
-                    before_options=before_opts,
-                    options="-vn",
-                )
-                transformed = discord.PCMVolumeTransformer(audio_source, volume=self.volume)
-
-                self._track_done.clear()
-
-                def _after_playback(error: Exception | None) -> None:
-                    if error:
-                        logger.error(
-                            "Audio playback error in guild %s: %s",
-                            self.guild_id,
-                            error,
-                        )
-                    self.bot.loop.call_soon_threadsafe(self._track_done.set)
-
+                self._current_temp_file = temp_path
                 try:
-                    self.voice_client.play(transformed, after=_after_playback)
-                except discord.ClientException:
-                    logger.exception("Failed to start playback in guild %s", self.guild_id)
-                    self.current = None
-                    continue
+                    if self.voice_client is None or not self.voice_client.is_connected():
+                        self.current = None
+                        return
 
-                await self._post_now_playing()
-                await self._track_done.wait()
-                self.current = None
+                    # Wait briefly for Discord's DAVE E2EE handshake to finish if still negotiating
+                    conn = getattr(self.voice_client, "_connection", None)
+                    if conn is not None and getattr(conn, "dave_protocol_version", 0) > 0:
+                        for _ in range(30):
+                            if getattr(conn, "can_encrypt", False):
+                                break
+                            await asyncio.sleep(0.05)
+
+                    if temp_path is not None:
+                        audio_source = discord.FFmpegPCMAudio(
+                            source_target,
+                            executable=ffmpeg_exe,
+                            options="-vn",
+                        )
+                    else:
+                        before_opts = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+                        user_agent = (
+                            headers.get("User-Agent", "")
+                            .replace("\r", "")
+                            .replace("\n", "")
+                            .replace('"', "")
+                        )
+                        if user_agent:
+                            before_opts = f'{before_opts} -user_agent "{user_agent}"'
+
+                        audio_source = discord.FFmpegPCMAudio(
+                            source_target,
+                            executable=ffmpeg_exe,
+                            before_options=before_opts,
+                            options="-vn",
+                        )
+                    transformed = discord.PCMVolumeTransformer(audio_source, volume=self.volume)
+
+                    self._track_done.clear()
+
+                    def _after_playback(error: Exception | None) -> None:
+                        if error:
+                            logger.error(
+                                "Audio playback error in guild %s: %s",
+                                self.guild_id,
+                                error,
+                            )
+                        self.bot.loop.call_soon_threadsafe(self._track_done.set)
+
+                    try:
+                        self.voice_client.play(transformed, after=_after_playback)
+                    except discord.ClientException:
+                        logger.exception("Failed to start playback in guild %s", self.guild_id)
+                        self.current = None
+                        continue
+
+                    await self._post_now_playing()
+                    await self._track_done.wait()
+                    self.current = None
+                finally:
+                    self._cleanup_temp_file(temp_path)
+                    if self._current_temp_file == temp_path:
+                        self._current_temp_file = None
 
                 if not self.queue:
                     await self._clear_now_playing(
@@ -677,6 +707,9 @@ class GuildMusicPlayer:
                 await vc.disconnect(force=True)
             except Exception:
                 logger.debug("Ignoring error disconnecting voice client in guild %s", self.guild_id, exc_info=True)
+
+        self._cleanup_temp_file(self._current_temp_file)
+        self._current_temp_file = None
 
         await self._clear_now_playing(
             finished_note=finished_note or "Stopped playback and disconnected from voice."

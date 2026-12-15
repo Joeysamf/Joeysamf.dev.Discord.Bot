@@ -7,8 +7,11 @@ import logging
 import os
 import re
 import shutil
+import tempfile
 import time
+import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -18,6 +21,8 @@ from bs4 import BeautifulSoup
 logger = logging.getLogger(__name__)
 
 MAX_PLAYLIST_TRACKS = 100
+MAX_LOCAL_CACHE_DURATION_SECONDS = 3600
+AUDIO_CACHE_DIR = Path(tempfile.gettempdir()) / "erlc_audio_cache"
 BROWSER_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -1019,3 +1024,115 @@ class MusicSourceResolver:
             else {}
         )
         return stream_url, clean_headers
+
+    async def prepare_audio(
+        self, track: Track
+    ) -> tuple[str, dict[str, str], Path | None]:
+        """Prepare a Track for stutter-free playback.
+
+        For standard tracks (non-live and <= 60 min), downloads the audio file
+        locally via yt-dlp so playback from disk is immune to YouTube throttling
+        and network stalls. Falls back to direct URL streaming for livestreams.
+        Returns ``(ffmpeg_input, http_headers, temp_file_path)``.
+        """
+        target = track.youtube_target()
+        file_stem = uuid.uuid4().hex
+
+        def _extract_and_buffer() -> tuple[dict[str, Any], Path | None]:
+            import yt_dlp
+
+            AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            outtmpl = str(AUDIO_CACHE_DIR / f"{file_stem}.%(ext)s")
+            opts: dict[str, Any] = {
+                "format": "bestaudio/best",
+                "quiet": True,
+                "no_warnings": True,
+                "noprogress": True,
+                "noplaylist": True,
+                "default_search": "ytsearch1",
+                "source_address": "0.0.0.0",
+                "outtmpl": outtmpl,
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(target, download=False)
+                if not isinstance(info, dict):
+                    raise MusicSourceError(
+                        f"Could not find audio stream for '{track.display_title}'."
+                    )
+                if "entries" in info and isinstance(info["entries"], list):
+                    entries = [e for e in info["entries"] if isinstance(e, dict)]
+                    if not entries:
+                        raise MusicSourceError(
+                            f"Could not find a playable match for '{track.display_title}'."
+                        )
+                    entry = entries[0]
+                else:
+                    entry = info
+
+                is_live = bool(entry.get("is_live"))
+                dur = entry.get("duration")
+                should_download = not is_live and (
+                    not isinstance(dur, (int, float))
+                    or dur <= MAX_LOCAL_CACHE_DURATION_SECONDS
+                )
+
+                local_path: Path | None = None
+                if should_download:
+                    entry = ydl.process_ie_result(entry, download=True)
+                    requested = entry.get("requested_downloads")
+                    candidate: str | None = None
+                    if (
+                        isinstance(requested, list)
+                        and requested
+                        and isinstance(requested[0], dict)
+                    ):
+                        fp = requested[0].get("filepath")
+                        if isinstance(fp, str) and fp:
+                            candidate = fp
+                    if not candidate:
+                        candidate = ydl.prepare_filename(entry)
+                    if candidate:
+                        resolved_path = Path(candidate)
+                        if resolved_path.is_file() and resolved_path.stat().st_size > 0:
+                            local_path = resolved_path
+
+                return entry, local_path
+
+        try:
+            info, local_path = await asyncio.to_thread(_extract_and_buffer)
+        except MusicSourceError:
+            for leftover in AUDIO_CACHE_DIR.glob(f"{file_stem}.*"):
+                leftover.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            for leftover in AUDIO_CACHE_DIR.glob(f"{file_stem}.*"):
+                leftover.unlink(missing_ok=True)
+            logger.exception("Failed preparing audio for %s", track.display_title)
+            raise MusicSourceError(
+                f"Failed to stream '{track.display_title}'."
+            ) from exc
+
+        if track.duration is None:
+            dur = info.get("duration")
+            if isinstance(dur, (int, float)) and dur > 0:
+                track.duration = int(dur)
+        if not track.thumbnail_url and isinstance(info.get("thumbnail"), str):
+            track.thumbnail_url = info["thumbnail"]
+        if not track.webpage_url and isinstance(info.get("webpage_url"), str):
+            track.webpage_url = info["webpage_url"]
+
+        if local_path is not None:
+            return str(local_path), {}, local_path
+
+        stream_url = info.get("url")
+        if not isinstance(stream_url, str) or not stream_url:
+            raise MusicSourceError(
+                f"No audio stream URL available for '{track.display_title}'."
+            )
+        headers = info.get("http_headers")
+        clean_headers = (
+            {str(k): str(v) for k, v in headers.items()}
+            if isinstance(headers, dict)
+            else {}
+        )
+        return stream_url, clean_headers, None
