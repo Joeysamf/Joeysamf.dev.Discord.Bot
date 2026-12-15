@@ -180,6 +180,7 @@ def test_now_playing_embed_controls_and_commands(tmp_path: Path) -> None:
         vc_channel = MagicMock(spec=discord.VoiceChannel)
         vc_channel.id = 5050
         vc_channel.name = "Lounge VC"
+        vc_channel.edit = AsyncMock()
         sent_msg = MagicMock(spec=discord.Message)
         sent_msg.channel = vc_channel
         sent_msg.edit = AsyncMock()
@@ -220,9 +221,12 @@ def test_now_playing_embed_controls_and_commands(tmp_path: Path) -> None:
         )
         player.queue.append(Track(title="Take On Me", artist="a-ha", duration=225, source="Spotify"))
 
-        # Post Now Playing embed directly to the voice channel's chat
+        # Post Now Playing embed directly to the voice channel's chat & set voice status
         await player._post_now_playing()
         vc_channel.send.assert_awaited_once()
+        vc_channel.edit.assert_awaited_once_with(
+            status="🎵 Never Gonna Give You Up — Rick Astley"
+        )
         sent_kwargs = vc_channel.send.call_args.kwargs
         embed: discord.Embed = sent_kwargs["embed"]
         view: NowPlayingView = sent_kwargs["view"]
@@ -234,6 +238,10 @@ def test_now_playing_embed_controls_and_commands(tmp_path: Path) -> None:
 
         # Test Pause -> Play -> Volume adjustments via commands & player methods
         assert player.pause() is True
+        await player.sync_voice_status()
+        vc_channel.edit.assert_awaited_with(
+            status="⏸️ Never Gonna Give You Up — Rick Astley"
+        )
         view.sync_button_states()
         assert view.pause_button.disabled is True
         assert view.play_button.disabled is False
@@ -241,6 +249,10 @@ def test_now_playing_embed_controls_and_commands(tmp_path: Path) -> None:
         assert paused_embed.title == "⏸️ Paused"
 
         assert player.resume() is True
+        await player.sync_voice_status()
+        vc_channel.edit.assert_awaited_with(
+            status="🎵 Never Gonna Give You Up — Rick Astley"
+        )
         view.sync_button_states()
         assert view.pause_button.disabled is False
         assert view.play_button.disabled is True
@@ -355,6 +367,7 @@ def test_now_playing_embed_controls_and_commands(tmp_path: Path) -> None:
             SimpleNamespace(channel=None),
         )
         vc.disconnect.assert_awaited_once_with(force=True)
+        vc_channel.edit.assert_awaited_with(status=None)
         assert player.voice_client is None
         assert len(player.queue) == 0
 

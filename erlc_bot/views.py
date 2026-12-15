@@ -22,6 +22,7 @@ STATUS_ACCENT_COLOUR = discord.Colour.from_rgb(235, 88, 22)
 SESSION_OPEN_COLOUR = discord.Colour.from_rgb(43, 45, 49)
 SESSION_VOTE_COLOUR = discord.Colour.from_rgb(241, 196, 15)
 SESSION_ENDED_COLOUR = discord.Colour.from_rgb(43, 45, 49)
+MIN_SERVER_MAX_PLAYERS = 60
 
 # Match common time patterns like "3:00 PM" or "15:00" and wrap in inline code pills
 _TIME_TOKEN_RE = re.compile(r"(?<!`)(\b\d{1,2}:\d{2}(?:\s?[AP]M)?\b)(?!`)", re.IGNORECASE)
@@ -83,7 +84,14 @@ class ServerStatusView(ui.LayoutView):
 
         server_name = str(data.get("Name") or config.server_name or "ER:LC Server")
         current_players = data.get("CurrentPlayers", 0)
-        max_players = data.get("MaxPlayers", 0)
+        raw_max_players = data.get("MaxPlayers")
+        max_players = (
+            raw_max_players
+            if isinstance(raw_max_players, int)
+            and not isinstance(raw_max_players, bool)
+            and raw_max_players >= MIN_SERVER_MAX_PLAYERS
+            else MIN_SERVER_MAX_PLAYERS
+        )
         queue = data.get("Queue", [])
         queue_count = len(queue) if isinstance(queue, list) else 0
         join_key = data.get("JoinKey")

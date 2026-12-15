@@ -13,7 +13,7 @@ except ImportError:  # pragma: no cover
 from erlc_bot.config import ConfigStore, GuildConfig, SecretCipher
 from erlc_bot.erlc_api import ErlcClient
 from erlc_bot.main import ErlcBot, normalize_erlc_command
-from erlc_bot.views import _format_schedule_line
+from erlc_bot.views import ServerStatusView, _format_schedule_line
 
 
 def test_secret_cipher_roundtrip(tmp_path: Path) -> None:
@@ -45,6 +45,38 @@ def test_secret_cipher_roundtrip(tmp_path: Path) -> None:
 def test_schedule_line_formatting() -> None:
     formatted = _format_schedule_line("Monday - Friday: 3:00 PM ~ 4:00 PM")
     assert formatted == "> **Monday - Friday:** `3:00 PM` ~ `4:00 PM`"
+
+
+def test_server_status_view_uses_60_player_cap() -> None:
+    async def _run() -> None:
+        cfg = GuildConfig()
+        view_40 = ServerStatusView(
+            {"Name": "Test Server", "CurrentPlayers": 0, "MaxPlayers": 40},
+            "Owner",
+            cfg,
+        )
+        labels_40 = [
+            item.accessory.label
+            for item in view_40.walk_children()
+            if isinstance(item, discord.ui.Section)
+            and isinstance(item.accessory, discord.ui.Button)
+        ]
+        assert "0 / 60 Players" in labels_40
+
+        view_80 = ServerStatusView(
+            {"Name": "Test Server", "CurrentPlayers": 12, "MaxPlayers": 80},
+            "Owner",
+            cfg,
+        )
+        labels_80 = [
+            item.accessory.label
+            for item in view_80.walk_children()
+            if isinstance(item, discord.ui.Section)
+            and isinstance(item.accessory, discord.ui.Button)
+        ]
+        assert "12 / 80 Players" in labels_80
+
+    asyncio.run(_run())
 
 
 def test_rate_limit_cooldown() -> None:

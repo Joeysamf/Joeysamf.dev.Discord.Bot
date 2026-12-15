@@ -216,6 +216,7 @@ class NowPlayingView(ui.View):
             embed=build_now_playing_embed(self.player),
             view=self,
         )
+        await self.player.sync_voice_status()
 
     @ui.button(label="Play", emoji="▶️", style=discord.ButtonStyle.success, row=0)
     async def play_button(
@@ -227,6 +228,7 @@ class NowPlayingView(ui.View):
             embed=build_now_playing_embed(self.player),
             view=self,
         )
+        await self.player.sync_voice_status()
 
     @ui.button(label="Skip", emoji="⏭️", style=discord.ButtonStyle.primary, row=0)
     async def skip_button(
@@ -333,6 +335,52 @@ class GuildMusicPlayer:
         self._worker_task: asyncio.Task[None] | None = None
         self._connect_lock = asyncio.Lock()
         self._current_temp_file: Path | None = None
+        self._last_voice_channel: discord.VoiceChannel | None = None
+        self._last_voice_status: str | None = None
+
+    @staticmethod
+    def _format_voice_status(track: Track, *, paused: bool = False) -> str:
+        prefix = "⏸️" if paused else "🎵"
+        if track.artist and track.artist.lower() not in track.title.lower():
+            label = f"{track.title} — {track.artist}"
+        else:
+            label = track.title
+        return f"{prefix} {label}"[:500]
+
+    async def _set_voice_status(
+        self,
+        status: str | None,
+        *,
+        channel: discord.VoiceChannel | discord.StageChannel | None = None,
+    ) -> None:
+        target = channel
+        if target is None and self.voice_client is not None:
+            target = self.voice_client.channel
+        if target is None:
+            target = self._last_voice_channel
+        if not isinstance(target, discord.VoiceChannel):
+            return
+
+        if status == self._last_voice_status and target == self._last_voice_channel:
+            return
+
+        try:
+            await target.edit(status=status)
+            self._last_voice_channel = target
+            self._last_voice_status = status
+        except discord.HTTPException as exc:
+            logger.debug(
+                "Could not update voice channel status in guild %s: %s",
+                self.guild_id,
+                exc,
+            )
+
+    async def sync_voice_status(self) -> None:
+        if self.current is None:
+            await self._set_voice_status(None)
+            return
+        status = self._format_voice_status(self.current, paused=self.is_paused())
+        await self._set_voice_status(status)
 
     @staticmethod
     def _cleanup_temp_file(path: Path | None) -> None:
@@ -466,6 +514,7 @@ class GuildMusicPlayer:
     async def refresh_now_playing(self) -> None:
         if self.now_playing_message is None or self.current is None:
             return
+        await self.sync_voice_status()
         view = self.now_playing_view or NowPlayingView(self)
         view.sync_button_states()
         self.now_playing_view = view
@@ -480,6 +529,7 @@ class GuildMusicPlayer:
     async def _clear_now_playing(
         self, *, finished_note: str | None = None, keep_message: bool = False
     ) -> None:
+        await self._set_voice_status(None)
         msg = self.now_playing_message
         if not keep_message:
             self.now_playing_message = None
@@ -518,6 +568,7 @@ class GuildMusicPlayer:
             await self._clear_now_playing()
             return
 
+        await self.sync_voice_status()
         embed = build_now_playing_embed(self)
         view = self.now_playing_view or NowPlayingView(self)
         view.sync_button_states()
@@ -729,6 +780,8 @@ class GuildMusicPlayer:
             vc = self.voice_client
             self.voice_client = None
             if vc is not None:
+                if isinstance(vc.channel, discord.VoiceChannel):
+                    self._last_voice_channel = vc.channel
                 try:
                     if vc.is_playing() or vc.is_paused():
                         vc.stop()
