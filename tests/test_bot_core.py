@@ -578,3 +578,92 @@ def test_bot_registers_staff_ticket_mod_scenes_and_hooks(tmp_path: Path) -> None
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_customize_bot_profile_modal_and_ssrf_guard(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from erlc_bot import views as views_mod
+
+    async def _run() -> None:
+        # SSRF guard rejects loopback / private URLs
+        assert await views_mod._is_safe_public_url("http://127.0.0.1/avatar.png") is False
+        assert await views_mod._is_safe_public_url("http://192.168.1.5/avatar.png") is False
+        assert await views_mod._is_safe_public_url("http://localhost:8096/img.png") is False
+
+        bot = ErlcBot(config_path=tmp_path / "guilds.json")
+        cfg = GuildConfig(
+            allowed_role_ids=[10],
+            server_key="srv-key",
+            authorization="auth-key",
+        )
+        bot.config_store.set(42, cfg)
+
+        # Hub button opens CustomizeBotProfileModal
+        hub = CustomizeHubView(bot, 42, author_id=7, config=cfg)
+        btn_ix = MagicMock(spec=discord.Interaction)
+        btn_ix.response = SimpleNamespace(send_modal=AsyncMock())
+        await hub.edit_bot_profile.callback(btn_ix)
+        btn_ix.response.send_modal.assert_awaited_once()
+        modal = btn_ix.response.send_modal.call_args.args[0]
+        assert isinstance(modal, views_mod.CustomizeBotProfileModal)
+
+        fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        monkeypatch.setattr(
+            views_mod, "fetch_avatar_image_bytes", AsyncMock(return_value=fake_png)
+        )
+
+        bot_member = MagicMock(spec=discord.Member)
+        bot_member.guild_avatar = None
+        bot_member.edit = AsyncMock()
+        guild = SimpleNamespace(id=42, me=bot_member)
+
+        # 1. Set per-server name + avatar
+        modal.bot_nickname._value = "Pinal County RP"
+        modal.bot_avatar_url._value = "https://cdn.example.com/pcrp.png"
+        ix = MagicMock(spec=discord.Interaction)
+        ix.guild = guild
+        ix.user = _make_member([10])
+        ix.response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
+        ix.edit_original_response = AsyncMock()
+
+        await modal.on_submit(ix)
+        ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        bot_member.edit.assert_awaited_once()
+        edit_kwargs = bot_member.edit.call_args.kwargs
+        assert edit_kwargs["nick"] == "Pinal County RP"
+        assert edit_kwargs["avatar"] == fake_png
+
+        reloaded = ConfigStore(tmp_path / "guilds.json").get(42)
+        assert reloaded is not None
+        assert reloaded.bot_nickname == "Pinal County RP"
+        assert reloaded.bot_avatar_url == "https://cdn.example.com/pcrp.png"
+
+        # 2. Clearing both resets nick=None and avatar=None
+        bot_member.edit.reset_mock()
+        bot_member.guild_avatar = object()
+        modal2 = views_mod.CustomizeBotProfileModal(bot, 42, cfg)
+        assert modal2.bot_nickname.default == "Pinal County RP"
+        assert modal2.bot_avatar_url.default == "https://cdn.example.com/pcrp.png"
+        modal2.bot_nickname._value = ""
+        modal2.bot_avatar_url._value = ""
+        ix2 = MagicMock(spec=discord.Interaction)
+        ix2.guild = guild
+        ix2.user = _make_member([10])
+        ix2.response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
+        ix2.edit_original_response = AsyncMock()
+
+        await modal2.on_submit(ix2)
+        bot_member.edit.assert_awaited_once()
+        reset_kwargs = bot_member.edit.call_args.kwargs
+        assert reset_kwargs["nick"] is None
+        assert reset_kwargs["avatar"] is None
+
+        reloaded2 = ConfigStore(tmp_path / "guilds.json").get(42)
+        assert reloaded2 is not None
+        assert reloaded2.bot_nickname is None
+        assert reloaded2.bot_avatar_url is None
+
+        await bot.close()
+
+    asyncio.run(_run())

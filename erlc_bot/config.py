@@ -121,6 +121,8 @@ class GuildConfig:
     ticket_logo_url: str | None = None
     mod_scene_lobby_vc_id: int | None = None
     active_mod_scene_vc_ids: list[int] = field(default_factory=list)
+    bot_nickname: str | None = None
+    bot_avatar_url: str | None = None
 
     @classmethod
     def from_dict(
@@ -166,6 +168,8 @@ class GuildConfig:
             ticket_logo_url=_as_optional_str(data.get("ticket_logo_url")),
             mod_scene_lobby_vc_id=_as_optional_int(data.get("mod_scene_lobby_vc_id")),
             active_mod_scene_vc_ids=_as_int_list(data.get("active_mod_scene_vc_ids")),
+            bot_nickname=_as_optional_str(data.get("bot_nickname")),
+            bot_avatar_url=_as_optional_str(data.get("bot_avatar_url")),
         )
 
     def to_dict(self, cipher: SecretCipher | None = None) -> dict[str, Any]:
@@ -204,6 +208,8 @@ class GuildConfig:
             "ticket_banner_url": self.ticket_banner_url,
             "ticket_logo_url": self.ticket_logo_url,
             "mod_scene_lobby_vc_id": self.mod_scene_lobby_vc_id,
+            "bot_nickname": self.bot_nickname,
+            "bot_avatar_url": self.bot_avatar_url,
         }
         for key, value in optional_fields.items():
             if value is not None:

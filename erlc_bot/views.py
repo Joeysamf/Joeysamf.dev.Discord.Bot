@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import logging
 import re
+import socket
 import time
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
+import aiohttp
 import discord
 from discord import ui
 
@@ -23,6 +27,7 @@ SESSION_OPEN_COLOUR = discord.Colour.from_rgb(43, 45, 49)
 SESSION_VOTE_COLOUR = discord.Colour.from_rgb(241, 196, 15)
 SESSION_ENDED_COLOUR = discord.Colour.from_rgb(43, 45, 49)
 MIN_SERVER_MAX_PLAYERS = 60
+MAX_BOT_AVATAR_BYTES = 8 * 1024 * 1024
 
 # Match common time patterns like "3:00 PM" or "15:00" and wrap in inline code pills
 _TIME_TOKEN_RE = re.compile(r"(?<!`)(\b\d{1,2}:\d{2}(?:\s?[AP]M)?\b)(?!`)", re.IGNORECASE)
@@ -33,6 +38,101 @@ def is_valid_http_url(url: str | None) -> bool:
         return False
     parsed = urlparse(url.strip())
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+async def _is_safe_public_url(url: str) -> bool:
+    """Validate that a URL uses http(s) and resolves only to public IP addresses."""
+    if not is_valid_http_url(url):
+        return False
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+        return False
+
+    try:
+        ip = ipaddress.ip_address(host)
+        return _is_public_ip(ip)
+    except ValueError:
+        pass
+
+    try:
+        infos = await asyncio.to_thread(socket.getaddrinfo, host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        raw_ip = info[4][0]
+        try:
+            if not _is_public_ip(ipaddress.ip_address(raw_ip)):
+                return False
+        except ValueError:
+            return False
+    return True
+
+
+def _is_supported_image_bytes(data: bytes) -> bool:
+    return (
+        data.startswith(b"\x89PNG\r\n\x1a\n")
+        or data.startswith(b"\xff\xd8\xff")
+        or data.startswith((b"GIF87a", b"GIF89a"))
+        or (len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+    )
+
+
+async def fetch_avatar_image_bytes(url: str) -> bytes:
+    """Download and validate a public PNG/JPEG/GIF/WebP image up to 8 MB."""
+    current_url = url.strip()
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        for _ in range(4):
+            if not await _is_safe_public_url(current_url):
+                raise ValueError("Avatar URL must be a public `http://` or `https://` image link.")
+            try:
+                async with session.get(current_url, allow_redirects=False) as resp:
+                    if resp.status in {301, 302, 303, 307, 308}:
+                        location = resp.headers.get("Location")
+                        if not location:
+                            raise ValueError("Avatar URL redirected without a target.")
+                        current_url = urljoin(current_url, location)
+                        continue
+                    if resp.status != 200:
+                        raise ValueError(f"Could not download avatar image (HTTP {resp.status}).")
+                    content_length = resp.headers.get("Content-Length")
+                    if content_length and content_length.isdigit() and int(content_length) > MAX_BOT_AVATAR_BYTES:
+                        raise ValueError("Avatar image is too large (max 8 MB).")
+
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in resp.content.iter_chunked(65536):
+                        total += len(chunk)
+                        if total > MAX_BOT_AVATAR_BYTES:
+                            raise ValueError("Avatar image is too large (max 8 MB).")
+                        chunks.append(chunk)
+                    data = b"".join(chunks)
+            except ValueError:
+                raise
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                raise ValueError("Could not reach that avatar image URL. Please try again.") from exc
+
+            if not data or not _is_supported_image_bytes(data):
+                raise ValueError(
+                    "URL did not return a valid PNG, JPG, GIF, or WebP image. Use a direct image link."
+                )
+            return data
+
+    raise ValueError("Avatar URL had too many redirects.")
 
 
 def _format_schedule_line(line: str) -> str:
@@ -1032,6 +1132,115 @@ class CustomizeTicketsModal(ui.Modal, title="Customize Ticket Support Panel"):
         )
 
 
+class CustomizeBotProfileModal(ui.Modal, title="Customize Server Bot Profile"):
+    """Modal for customizing the bot's per-server nickname and profile picture."""
+
+    def __init__(self, bot: ErlcBot, guild_id: int, config: GuildConfig) -> None:
+        super().__init__(timeout=300)
+        self.bot = bot
+        self.guild_id = guild_id
+        self.config = config
+
+        self.bot_nickname = ui.TextInput(
+            label="Bot Name in This Server (blank = default)",
+            default=config.bot_nickname or "",
+            placeholder="e.g. Pinal County Roleplay",
+            required=False,
+            max_length=32,
+        )
+        self.bot_avatar_url = ui.TextInput(
+            label="Bot Profile Picture URL (blank = default)",
+            default=config.bot_avatar_url or "",
+            placeholder="https://example.com/bot-avatar.png (PNG/JPG/GIF/WEBP)",
+            required=False,
+            max_length=500,
+        )
+
+        self.add_item(self.bot_nickname)
+        self.add_item(self.bot_avatar_url)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        bot_member = guild.me if guild is not None else None
+        if guild is None or bot_member is None:
+            await interaction.response.send_message(
+                "Could not find the bot member in this server.",
+                ephemeral=True,
+            )
+            return
+
+        new_nick = self.bot_nickname.value.strip() or None
+        new_avatar_url = self.bot_avatar_url.value.strip() or None
+
+        if new_avatar_url is not None and not is_valid_http_url(new_avatar_url):
+            await interaction.response.send_message(
+                "Bot Profile Picture URL must be a valid `http://` or `https://` image link.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        avatar_arg: Any = discord.utils.MISSING
+        if new_avatar_url is None:
+            if (
+                self.config.bot_avatar_url is not None
+                or getattr(bot_member, "guild_avatar", None) is not None
+            ):
+                avatar_arg = None
+        else:
+            already_applied = (
+                new_avatar_url == self.config.bot_avatar_url
+                and getattr(bot_member, "guild_avatar", None) is not None
+            )
+            if not already_applied:
+                try:
+                    avatar_arg = await fetch_avatar_image_bytes(new_avatar_url)
+                except ValueError as exc:
+                    await interaction.edit_original_response(content=f"❌ {exc}")
+                    return
+
+        edit_kwargs: dict[str, Any] = {
+            "nick": new_nick,
+            "reason": f"Per-server bot profile customized by {interaction.user}",
+        }
+        if avatar_arg is not discord.utils.MISSING:
+            edit_kwargs["avatar"] = avatar_arg
+
+        try:
+            await bot_member.edit(**edit_kwargs)
+        except discord.Forbidden:
+            await interaction.edit_original_response(
+                content=(
+                    "❌ I don't have permission to update my server profile here. "
+                    "Make sure my role has **Change Nickname** permission."
+                )
+            )
+            return
+        except discord.HTTPException as exc:
+            await interaction.edit_original_response(
+                content=(
+                    f"❌ Discord rejected the profile update ({exc.status}): "
+                    "make sure the image is a valid PNG/JPG/GIF/WebP and wait a moment if rate-limited."
+                )
+            )
+            return
+
+        self.config.bot_nickname = new_nick
+        self.config.bot_avatar_url = new_avatar_url
+        await self.bot.config_store.save_async()
+
+        name_summary = f"**{new_nick}**" if new_nick else "**default bot name**"
+        avatar_summary = (
+            "custom server profile picture"
+            if new_avatar_url
+            else "default profile picture"
+        )
+        await interaction.edit_original_response(
+            content=f"✅ Updated this server's bot profile to {name_summary} with {avatar_summary}!"
+        )
+
+
 class CustomizeHubView(ui.View):
     """Ephemeral launcher for /customize so all settings fit cleanly without Discord's 5-input modal limit."""
 
@@ -1091,4 +1300,16 @@ class CustomizeHubView(ui.View):
     ) -> None:
         await interaction.response.send_modal(
             CustomizeTicketsModal(self.bot, self.guild_id, self.config)
+        )
+
+    @ui.button(
+        label="Bot Name & Profile Picture",
+        style=discord.ButtonStyle.secondary,
+        emoji="🤖",
+    )
+    async def edit_bot_profile(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        await interaction.response.send_modal(
+            CustomizeBotProfileModal(self.bot, self.guild_id, self.config)
         )

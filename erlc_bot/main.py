@@ -477,7 +477,7 @@ class ErlcBot(commands.Bot):
 
         @self.tree.command(
             name="customize",
-            description="Customize vote threshold, banners, ticket branding, SSU schedule, and footer",
+            description="Customize bot name/avatar, vote threshold, banners, tickets, schedule, and footer",
         )
         @app_commands.guild_only()
         @app_commands.default_permissions(manage_guild=True)
