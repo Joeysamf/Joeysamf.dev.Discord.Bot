@@ -1112,10 +1112,10 @@ class ErlcBot(commands.Bot):
             ok, player = await _require_same_vc(interaction)
             if not ok:
                 return
+            await interaction.response.defer(ephemeral=True)
             await player.stop_and_disconnect()
-            await interaction.response.send_message(
-                "⏹️ Stopped playback, cleared the queue, and disconnected.",
-                ephemeral=True,
+            await interaction.edit_original_response(
+                content="⏹️ Stopped playback, cleared the queue, and disconnected."
             )
 
 

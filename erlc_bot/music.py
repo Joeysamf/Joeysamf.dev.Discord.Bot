@@ -330,7 +330,6 @@ class GuildMusicPlayer:
         self.now_playing_view: NowPlayingView | None = None
 
         self._queue_event = asyncio.Event()
-        self._track_done = asyncio.Event()
         self._worker_task: asyncio.Task[None] | None = None
         self._connect_lock = asyncio.Lock()
         self._current_temp_file: Path | None = None
@@ -489,6 +488,11 @@ class GuildMusicPlayer:
             return
 
         if finished_note:
+            logger.info(
+                "Updating Now Playing embed to Playback Ended in guild %s: %s",
+                self.guild_id,
+                finished_note,
+            )
             try:
                 await msg.edit(
                     embed=discord.Embed(
@@ -577,6 +581,8 @@ class GuildMusicPlayer:
                             self._queue_event.wait(), timeout=IDLE_DISCONNECT_SECONDS
                         )
                     except asyncio.TimeoutError:
+                        if self.is_playing() or self.is_paused():
+                            continue
                         await self.stop_and_disconnect(
                             finished_note="Left the voice channel after being idle."
                         )
@@ -648,16 +654,28 @@ class GuildMusicPlayer:
                         )
                     transformed = discord.PCMVolumeTransformer(audio_source, volume=self.volume)
 
-                    self._track_done.clear()
+                    track_done = asyncio.Event()
 
-                    def _after_playback(error: Exception | None) -> None:
+                    def _after_playback(
+                        error: Exception | None,
+                        *,
+                        done_event: asyncio.Event = track_done,
+                        track_title: str = track.display_title,
+                    ) -> None:
                         if error:
                             logger.error(
-                                "Audio playback error in guild %s: %s",
+                                "Audio playback error in guild %s (%s): %s",
                                 self.guild_id,
+                                track_title,
                                 error,
                             )
-                        self.bot.loop.call_soon_threadsafe(self._track_done.set)
+                        else:
+                            logger.info(
+                                "Finished track in guild %s: %s",
+                                self.guild_id,
+                                track_title,
+                            )
+                        self.bot.loop.call_soon_threadsafe(done_event.set)
 
                     try:
                         self.voice_client.play(transformed, after=_after_playback)
@@ -666,15 +684,21 @@ class GuildMusicPlayer:
                         self.current = None
                         continue
 
+                    logger.info(
+                        "Started track in guild %s: %s (buffered=%s)",
+                        self.guild_id,
+                        track.display_title,
+                        temp_path is not None,
+                    )
                     await self._post_now_playing()
-                    await self._track_done.wait()
+                    await track_done.wait()
                     self.current = None
                 finally:
                     self._cleanup_temp_file(temp_path)
                     if self._current_temp_file == temp_path:
                         self._current_temp_file = None
 
-                if not self.queue:
+                if not self.queue and not self.is_playing() and not self.is_paused():
                     await self._clear_now_playing(
                         finished_note="Queue finished! Use `/play` or `/playlist` to queue more tracks.",
                         keep_message=True,
@@ -691,22 +715,26 @@ class GuildMusicPlayer:
         self.current = None
 
         current_task = asyncio.current_task()
-        if (
-            self._worker_task is not None
-            and not self._worker_task.done()
-            and self._worker_task is not current_task
-        ):
-            self._worker_task.cancel()
-
-        vc = self.voice_client
-        self.voice_client = None
-        if vc is not None:
+        worker = self._worker_task
+        if worker is not None and not worker.done() and worker is not current_task:
+            worker.cancel()
             try:
-                if vc.is_playing() or vc.is_paused():
-                    vc.stop()
-                await vc.disconnect(force=True)
-            except Exception:
-                logger.debug("Ignoring error disconnecting voice client in guild %s", self.guild_id, exc_info=True)
+                await asyncio.wait_for(asyncio.shield(worker), timeout=1.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                pass
+            if self._worker_task is worker:
+                self._worker_task = None
+
+        async with self._connect_lock:
+            vc = self.voice_client
+            self.voice_client = None
+            if vc is not None:
+                try:
+                    if vc.is_playing() or vc.is_paused():
+                        vc.stop()
+                    await vc.disconnect(force=True)
+                except Exception:
+                    logger.debug("Ignoring error disconnecting voice client in guild %s", self.guild_id, exc_info=True)
 
         self._cleanup_temp_file(self._current_temp_file)
         self._current_temp_file = None

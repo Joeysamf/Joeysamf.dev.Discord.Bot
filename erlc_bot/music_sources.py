@@ -1104,6 +1104,10 @@ class MusicSourceResolver:
             for leftover in AUDIO_CACHE_DIR.glob(f"{file_stem}.*"):
                 leftover.unlink(missing_ok=True)
             raise
+        except asyncio.CancelledError:
+            for leftover in AUDIO_CACHE_DIR.glob(f"{file_stem}.*"):
+                leftover.unlink(missing_ok=True)
+            raise
         except Exception as exc:
             for leftover in AUDIO_CACHE_DIR.glob(f"{file_stem}.*"):
                 leftover.unlink(missing_ok=True)
