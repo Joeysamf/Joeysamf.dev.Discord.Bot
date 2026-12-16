@@ -612,3 +612,127 @@ def test_ticket_panel_slash_command(tmp_path: Path) -> None:
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_category_ticket_roles_visibility_pings_claim_and_setup(tmp_path: Path) -> None:
+    from erlc_bot.config import ConfigStore
+    from erlc_bot.views import SetupTicketRolesView, SetupWizardView
+
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json")
+        cfg = GuildConfig(
+            allowed_role_ids=[100],
+            server_key="srv-key",
+            authorization="auth-key",
+            ticket_general_role_ids=[201],
+            ticket_ia_role_ids=[202],
+            ticket_executive_role_ids=[203],
+        )
+        bot.config_store.set(42, cfg)
+
+        # Verify round-trip persistence in guilds.json
+        reloaded = ConfigStore(tmp_path / "guilds.json").get(42)
+        assert reloaded is not None
+        assert reloaded.ticket_general_role_ids == [201]
+        assert reloaded.ticket_ia_role_ids == [202]
+        assert reloaded.ticket_executive_role_ids == [203]
+
+        default_role = MagicMock(spec=discord.Role)
+        general_staff = MagicMock(spec=discord.Role)
+        general_staff.id = 100
+        gen_ticket_role = MagicMock(spec=discord.Role)
+        gen_ticket_role.id = 201
+        ia_role = MagicMock(spec=discord.Role)
+        ia_role.id = 202
+        exec_role = MagicMock(spec=discord.Role)
+        exec_role.id = 203
+        roles_by_id = {100: general_staff, 201: gen_ticket_role, 202: ia_role, 203: exec_role}
+
+        bot_member = MagicMock(spec=discord.Member)
+        created_channel = SimpleNamespace(
+            id=9100,
+            name="ticket-ia-citizen",
+            mention="<#9100>",
+            topic="ticket_owner:3001 | category:internal_affairs",
+            send=AsyncMock(),
+        )
+        guild = SimpleNamespace(
+            id=42,
+            name="PCRP",
+            icon=None,
+            default_role=default_role,
+            me=bot_member,
+            text_channels=[],
+            get_channel=lambda cid: None,
+            get_role=lambda rid: roles_by_id.get(rid),
+            create_text_channel=AsyncMock(return_value=created_channel),
+        )
+
+        # 1. Opening an Internal Affairs ticket grants access ONLY to IA role (not general staff) and pings it
+        opener = _make_member(3001, "Citizen")
+        ia_inter = _make_interaction(
+            client=bot,
+            guild=guild,
+            channel=SimpleNamespace(id=500, category=None),
+            user=opener,
+            data={"values": ["internal_affairs"]},
+        )
+        await TicketCategorySelect(guild_id=42).callback(ia_inter)
+
+        overwrites = guild.create_text_channel.call_args.kwargs["overwrites"]
+        assert ia_role in overwrites and overwrites[ia_role].view_channel is True
+        assert general_staff not in overwrites
+        assert gen_ticket_role not in overwrites
+        assert exec_role not in overwrites
+
+        send_kwargs = created_channel.send.call_args.kwargs
+        assert "<@&202>" in send_kwargs["content"]
+        assert any(r.id == 202 for r in send_kwargs["allowed_mentions"].roles)
+
+        # 2. Only IA role (or manage_guild) can claim an IA ticket; general staff cannot
+        gen_member = _make_member(4001, "GenStaff", role_ids=[100, 201])
+        ia_member = _make_member(4002, "IAStaff", role_ids=[202])
+        welcome_embed = send_kwargs["embed"]
+        msg = SimpleNamespace(embeds=[welcome_embed])
+
+        denied_claim = _make_interaction(
+            client=bot,
+            guild=guild,
+            channel=created_channel,
+            user=gen_member,
+            message=msg,
+        )
+        await TicketClaimButton(guild_id=42).callback(denied_claim)
+        denied_claim.response.send_message.assert_awaited_once()
+        assert "Only authorized staff" in denied_claim.response.send_message.call_args.args[0]
+
+        allowed_claim = _make_interaction(
+            client=bot,
+            guild=guild,
+            channel=created_channel,
+            user=ia_member,
+            message=msg,
+        )
+        await TicketClaimButton(guild_id=42).callback(allowed_claim)
+        allowed_claim.response.edit_message.assert_awaited_once()
+
+        # 3. /setup SetupTicketRolesView saves new category roles immediately for existing guild
+        wizard = SetupWizardView(bot, guild, author_id=7, existing=cfg)
+        roles_view = SetupTicketRolesView(wizard)
+        wizard.selected_ticket_general_role_ids = [301, 302]
+        wizard.selected_ticket_ia_role_ids = [303]
+        wizard.selected_ticket_executive_role_ids = [304]
+
+        save_ix = MagicMock(spec=discord.Interaction)
+        save_ix.response = SimpleNamespace(edit_message=AsyncMock())
+        await roles_view.save_ticket_roles.callback(save_ix)
+
+        reloaded2 = ConfigStore(tmp_path / "guilds.json").get(42)
+        assert reloaded2 is not None
+        assert reloaded2.ticket_general_role_ids == [301, 302]
+        assert reloaded2.ticket_ia_role_ids == [303]
+        assert reloaded2.ticket_executive_role_ids == [304]
+
+        await bot.close()
+
+    asyncio.run(_run())

@@ -118,14 +118,45 @@ def find_existing_ticket_channel(
     return None
 
 
+def _get_category_ticket_role_ids(
+    config: GuildConfig | None, category_key: str
+) -> list[int]:
+    """Return the configured role IDs specific to ``category_key``, if any."""
+    if config is None:
+        return []
+    getter = getattr(config, "ticket_roles_for_category", None)
+    if callable(getter):
+        roles = getter(category_key)
+        if isinstance(roles, list):
+            return [rid for rid in roles if isinstance(rid, int) and not isinstance(rid, bool)]
+    attr_map = {
+        "general": "ticket_general_role_ids",
+        "internal_affairs": "ticket_ia_role_ids",
+        "executive": "ticket_executive_role_ids",
+    }
+    attr = attr_map.get(category_key)
+    raw = getattr(config, attr, None) if attr else None
+    if isinstance(raw, list):
+        return [rid for rid in raw if isinstance(rid, int) and not isinstance(rid, bool)]
+    return []
+
+
 def _is_staff_authorized(
-    member: discord.abc.User, config: GuildConfig | None
+    member: discord.abc.User,
+    config: GuildConfig | None,
+    category_key: str | None = None,
 ) -> bool:
     if not isinstance(member, discord.Member):
         return False
+    if bool(member.guild_permissions.manage_guild):
+        return True
+    if config is not None and category_key is not None:
+        cat_roles = _get_category_ticket_role_ids(config, category_key)
+        if cat_roles:
+            return any(role.id in cat_roles for role in member.roles)
     if config is not None:
         return config.is_authorized(member)
-    return bool(member.guild_permissions.manage_guild)
+    return False
 
 
 def _resolve_server_name(
@@ -201,6 +232,7 @@ def build_ticket_overwrites(
     guild: discord.Guild,
     creator: discord.abc.User,
     config: GuildConfig | None,
+    category_key: str = "general",
 ) -> dict[discord.Role | discord.Member, discord.PermissionOverwrite]:
     """Build channel permission overwrites for a private support ticket."""
     overwrites: dict[discord.Role | discord.Member, discord.PermissionOverwrite] = {}
@@ -225,9 +257,15 @@ def build_ticket_overwrites(
             manage_messages=True,
         )
 
-    allowed_role_ids = getattr(config, "allowed_role_ids", None) if config is not None else None
-    if allowed_role_ids and hasattr(guild, "get_role"):
-        for role_id in allowed_role_ids:
+    # Use category-specific ticket roles if configured; otherwise fall back to general staff roles
+    category_role_ids = _get_category_ticket_role_ids(config, category_key)
+    staff_role_ids = (
+        category_role_ids
+        if category_role_ids
+        else (getattr(config, "allowed_role_ids", None) if config is not None else None)
+    )
+    if staff_role_ids and hasattr(guild, "get_role"):
+        for role_id in staff_role_ids:
             role = guild.get_role(role_id)
             if role is not None:
                 overwrites[role] = discord.PermissionOverwrite(
@@ -314,7 +352,7 @@ async def create_ticket_for_interaction(
         target_category = _resolve_ticket_category(guild, config, interaction.channel)
         channel_name = build_ticket_channel_name(category.key, user)
         topic = format_ticket_topic(user.id, category.key)
-        overwrites = build_ticket_overwrites(guild, user, config)
+        overwrites = build_ticket_overwrites(guild, user, config, category_key=category.key)
 
         try:
             ticket_channel = await guild.create_text_channel(
@@ -354,11 +392,26 @@ async def create_ticket_for_interaction(
         )
         controls = TicketControlsView(guild_id=guild.id)
 
+        ping_role_ids = _get_category_ticket_role_ids(config, category.key)
+        if ping_role_ids:
+            role_pings = " ".join(f"<@&{rid}>" for rid in ping_role_ids)
+            welcome_content = (
+                f"{user.mention} {role_pings} — your **{category.label}** ticket is now open."
+            )
+            allowed_mentions = discord.AllowedMentions(
+                users=True,
+                roles=[discord.Object(id=rid) for rid in ping_role_ids],
+            )
+        else:
+            welcome_content = f"{user.mention} — your **{category.label}** ticket is now open."
+            allowed_mentions = discord.AllowedMentions(users=True, roles=False)
+
         try:
             await ticket_channel.send(
-                content=f"{user.mention} — your **{category.label}** ticket is now open.",
+                content=welcome_content,
                 embed=welcome_embed,
                 view=controls,
+                allowed_mentions=allowed_mentions,
             )
         except discord.HTTPException as exc:
             logger.warning(
@@ -387,7 +440,9 @@ async def claim_ticket_for_interaction(
         return
 
     config = bot.config_store.get(guild_id)
-    if not _is_staff_authorized(interaction.user, config):
+    parsed_topic = parse_ticket_topic(getattr(interaction.channel, "topic", None))
+    category_key = parsed_topic[1] if parsed_topic is not None else None
+    if not _is_staff_authorized(interaction.user, config, category_key=category_key):
         await interaction.response.send_message(
             "Only authorized staff can claim tickets.",
             ephemeral=True,
@@ -470,7 +525,7 @@ async def close_ticket_for_interaction(
     config = bot.config_store.get(guild.id)
 
     is_owner = interaction.user.id == owner_id
-    is_staff = _is_staff_authorized(interaction.user, config)
+    is_staff = _is_staff_authorized(interaction.user, config, category_key=category_key)
     if not (is_owner or is_staff):
         await interaction.response.send_message(
             "Only authorized staff or the ticket owner can close this ticket.",

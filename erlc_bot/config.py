@@ -119,6 +119,9 @@ class GuildConfig:
     ticket_category_id: int | None = None
     ticket_banner_url: str | None = None
     ticket_logo_url: str | None = None
+    ticket_general_role_ids: list[int] = field(default_factory=list)
+    ticket_ia_role_ids: list[int] = field(default_factory=list)
+    ticket_executive_role_ids: list[int] = field(default_factory=list)
     mod_scene_lobby_vc_id: int | None = None
     active_mod_scene_vc_ids: list[int] = field(default_factory=list)
     bot_nickname: str | None = None
@@ -166,6 +169,9 @@ class GuildConfig:
             ticket_category_id=_as_optional_int(data.get("ticket_category_id")),
             ticket_banner_url=_as_optional_str(data.get("ticket_banner_url")),
             ticket_logo_url=_as_optional_str(data.get("ticket_logo_url")),
+            ticket_general_role_ids=_as_int_list(data.get("ticket_general_role_ids")),
+            ticket_ia_role_ids=_as_int_list(data.get("ticket_ia_role_ids")),
+            ticket_executive_role_ids=_as_int_list(data.get("ticket_executive_role_ids")),
             mod_scene_lobby_vc_id=_as_optional_int(data.get("mod_scene_lobby_vc_id")),
             active_mod_scene_vc_ids=_as_int_list(data.get("active_mod_scene_vc_ids")),
             bot_nickname=_as_optional_str(data.get("bot_nickname")),
@@ -225,6 +231,12 @@ class GuildConfig:
             payload["command_channel_ids"] = self.command_channel_ids
         if self.active_mod_scene_vc_ids:
             payload["active_mod_scene_vc_ids"] = self.active_mod_scene_vc_ids
+        if self.ticket_general_role_ids:
+            payload["ticket_general_role_ids"] = self.ticket_general_role_ids
+        if self.ticket_ia_role_ids:
+            payload["ticket_ia_role_ids"] = self.ticket_ia_role_ids
+        if self.ticket_executive_role_ids:
+            payload["ticket_executive_role_ids"] = self.ticket_executive_role_ids
         return payload
 
     def has_credentials(self) -> bool:
@@ -237,6 +249,15 @@ class GuildConfig:
         if member.guild_permissions.manage_guild:
             return True
         return any(role.id in self.allowed_role_ids for role in member.roles)
+
+    def ticket_roles_for_category(self, category_key: str) -> list[int]:
+        if category_key == "general":
+            return list(self.ticket_general_role_ids)
+        if category_key == "internal_affairs":
+            return list(self.ticket_ia_role_ids)
+        if category_key == "executive":
+            return list(self.ticket_executive_role_ids)
+        return []
 
     def resolve_server_name(self, data: dict[str, Any] | None = None) -> str:
         return str(

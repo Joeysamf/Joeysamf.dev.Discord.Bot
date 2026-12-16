@@ -576,16 +576,38 @@ class SetupWizardView(ui.View):
         self.selected_ticket_category_id: int | None = (
             existing.ticket_category_id if existing else None
         )
+        self.selected_ticket_general_role_ids: list[int] = (
+            list(existing.ticket_general_role_ids) if existing else []
+        )
+        self.selected_ticket_ia_role_ids: list[int] = (
+            list(existing.ticket_ia_role_ids) if existing else []
+        )
+        self.selected_ticket_executive_role_ids: list[int] = (
+            list(existing.ticket_executive_role_ids) if existing else []
+        )
 
     def main_prompt(self, note: str | None = None) -> str:
         base = (
             "Select your staff roles, live status & session channel, optional command log channel, "
             "optional ping roles, and click **Enter API Keys & Validate** "
-            "(or click **Extra Channels** for Staff Feedback, Mod Scene Lobby VC, and Ticket Category):"
+            "(or click **Extra Channels** / **Ticket Roles** to configure Feedback, Mod Scene VC, and Ticket access/pings):"
         )
         if note:
             return f"{note}\n\n{base}"
         return base
+
+    def format_ticket_roles_summary(self) -> list[str]:
+        parts: list[str] = []
+        if self.selected_ticket_general_role_ids:
+            mentions = " ".join(f"<@&{rid}>" for rid in self.selected_ticket_general_role_ids)
+            parts.append(f"General: {mentions}")
+        if self.selected_ticket_ia_role_ids:
+            mentions = " ".join(f"<@&{rid}>" for rid in self.selected_ticket_ia_role_ids)
+            parts.append(f"Internal Affairs: {mentions}")
+        if self.selected_ticket_executive_role_ids:
+            mentions = " ".join(f"<@&{rid}>" for rid in self.selected_ticket_executive_role_ids)
+            parts.append(f"Executive: {mentions}")
+        return parts
 
     def format_extra_channels_summary(self) -> list[str]:
         parts: list[str] = []
@@ -693,7 +715,7 @@ class SetupWizardView(ui.View):
         )
 
     @ui.button(
-        label="Extra Channels (Feedback / Mod Scene / Tickets)",
+        label="Extra Channels",
         style=discord.ButtonStyle.secondary,
         emoji="🛠️",
         row=4,
@@ -705,6 +727,21 @@ class SetupWizardView(ui.View):
         await interaction.response.edit_message(
             content=extra_view.build_prompt(),
             view=extra_view,
+        )
+
+    @ui.button(
+        label="Ticket Roles",
+        style=discord.ButtonStyle.secondary,
+        emoji="🎫",
+        row=4,
+    )
+    async def open_ticket_roles(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        roles_view = SetupTicketRolesView(self)
+        await interaction.response.edit_message(
+            content=roles_view.build_prompt(),
+            view=roles_view,
         )
 
     async def finish_setup(
@@ -788,6 +825,15 @@ class SetupWizardView(ui.View):
         config.feedback_channel_id = self.selected_feedback_channel_id
         config.mod_scene_lobby_vc_id = self.selected_mod_scene_lobby_vc_id
         config.ticket_category_id = self.selected_ticket_category_id
+        config.ticket_general_role_ids = list(
+            dict.fromkeys(self.selected_ticket_general_role_ids)
+        )
+        config.ticket_ia_role_ids = list(
+            dict.fromkeys(self.selected_ticket_ia_role_ids)
+        )
+        config.ticket_executive_role_ids = list(
+            dict.fromkeys(self.selected_ticket_executive_role_ids)
+        )
         config.server_key = server_key
         config.authorization = authorization
         if isinstance(data.get("Name"), str):
@@ -814,9 +860,15 @@ class SetupWizardView(ui.View):
             if extra_parts
             else ""
         )
+        ticket_role_parts = self.format_ticket_roles_summary()
+        ticket_roles_note = (
+            "\n**Ticket Roles:** " + " • ".join(ticket_role_parts)
+            if ticket_role_parts
+            else ""
+        )
         await interaction.followup.send(
             f"✅ Verified connection to **{server_name}** and configured {channel.mention} "
-            f"for live status and session announcements{log_note}!{extra_note}",
+            f"for live status and session announcements{log_note}!{extra_note}{ticket_roles_note}",
             ephemeral=True,
         )
 
@@ -942,6 +994,127 @@ class SetupExtraChannelsView(ui.View):
         else:
             note = (
                 f"✅ Stored extra channel selections ({detail}). "
+                "Finish by clicking **Enter API Keys & Validate** below."
+            )
+
+        await interaction.response.edit_message(
+            content=self.wizard.main_prompt(note=note),
+            view=self.wizard,
+        )
+
+
+class SetupTicketRolesView(ui.View):
+    """Page of /setup for configuring per-category Ticket Support roles (view + ping)."""
+
+    def __init__(self, wizard: SetupWizardView) -> None:
+        super().__init__(timeout=600)
+        self.wizard = wizard
+
+    def build_prompt(self) -> str:
+        summary = self.wizard.format_ticket_roles_summary()
+        current_line = (
+            "\n**Current roles:** " + " • ".join(summary)
+            if summary
+            else "\n**Current roles:** None configured (falls back to Staff Roles without pinging)"
+        )
+        return (
+            "🎫 **Ticket Support Roles (View + Ping)**\n"
+            "Choose which roles can **view** and get **pinged** when each ticket type is opened, "
+            "then click **Save Ticket Roles**:"
+            f"{current_line}"
+        )
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.wizard.author_id:
+            await interaction.response.send_message(
+                "Only the administrator who started `/setup` can use these controls.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    @ui.select(
+        cls=ui.RoleSelect,
+        placeholder="🏠 General Support roles (view + ping)",
+        min_values=0,
+        max_values=10,
+        row=0,
+    )
+    async def select_general_roles(
+        self, interaction: discord.Interaction, select: ui.RoleSelect
+    ) -> None:
+        self.wizard.selected_ticket_general_role_ids = [r.id for r in select.values]
+        await interaction.response.defer()
+
+    @ui.select(
+        cls=ui.RoleSelect,
+        placeholder="🔨 Internal Affairs roles (view + ping)",
+        min_values=0,
+        max_values=10,
+        row=1,
+    )
+    async def select_ia_roles(
+        self, interaction: discord.Interaction, select: ui.RoleSelect
+    ) -> None:
+        self.wizard.selected_ticket_ia_role_ids = [r.id for r in select.values]
+        await interaction.response.defer()
+
+    @ui.select(
+        cls=ui.RoleSelect,
+        placeholder="🛒 Executive Support roles (view + ping)",
+        min_values=0,
+        max_values=10,
+        row=2,
+    )
+    async def select_executive_roles(
+        self, interaction: discord.Interaction, select: ui.RoleSelect
+    ) -> None:
+        self.wizard.selected_ticket_executive_role_ids = [r.id for r in select.values]
+        await interaction.response.defer()
+
+    @ui.button(
+        label="Back to Main Setup",
+        style=discord.ButtonStyle.secondary,
+        emoji="⬅️",
+        row=3,
+    )
+    async def back_to_main(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        await interaction.response.edit_message(
+            content=self.wizard.main_prompt(),
+            view=self.wizard,
+        )
+
+    @ui.button(
+        label="Save Ticket Roles",
+        style=discord.ButtonStyle.success,
+        emoji="💾",
+        row=3,
+    )
+    async def save_ticket_roles(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        summary = self.wizard.format_ticket_roles_summary()
+        detail = " • ".join(summary) if summary else "Cleared all category ticket roles"
+
+        if self.wizard.existing is not None:
+            self.wizard.existing.ticket_general_role_ids = list(
+                dict.fromkeys(self.wizard.selected_ticket_general_role_ids)
+            )
+            self.wizard.existing.ticket_ia_role_ids = list(
+                dict.fromkeys(self.wizard.selected_ticket_ia_role_ids)
+            )
+            self.wizard.existing.ticket_executive_role_ids = list(
+                dict.fromkeys(self.wizard.selected_ticket_executive_role_ids)
+            )
+            await self.wizard.bot.config_store.set_async(
+                self.wizard.guild.id, self.wizard.existing
+            )
+            note = f"✅ Saved ticket roles: {detail}."
+        else:
+            note = (
+                f"✅ Stored ticket role selections ({detail}). "
                 "Finish by clicking **Enter API Keys & Validate** below."
             )
 
