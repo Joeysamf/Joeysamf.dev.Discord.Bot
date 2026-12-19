@@ -12,6 +12,7 @@ import discord
 from discord import app_commands, ui
 
 from erlc_bot.config import GuildConfig
+from erlc_bot.transcripts import build_transcript_url
 from erlc_bot.views import is_valid_http_url
 
 if TYPE_CHECKING:
@@ -534,19 +535,79 @@ async def close_ticket_for_interaction(
         return
 
     await interaction.response.send_message(
-        "🔒 Closing this ticket channel...",
+        "🔒 Saving transcript and closing this ticket channel...",
         ephemeral=True,
     )
 
+    category = TICKET_CATEGORIES.get(category_key)
+    category_label = category.label if category else category_key
+    category_emoji = category.emoji if category else "🎫"
+
+    owner_user: Any = None
+    if hasattr(guild, "get_member"):
+        owner_user = guild.get_member(owner_id)
+    if owner_user is None and hasattr(bot, "get_user"):
+        owner_user = bot.get_user(owner_id)
+    if owner_user is None and hasattr(bot, "fetch_user"):
+        try:
+            owner_user = await bot.fetch_user(owner_id)
+        except Exception:
+            owner_user = None
+
+    owner_name = (
+        str(getattr(owner_user, "display_name", None) or str(owner_user))
+        if owner_user is not None
+        else f"User {owner_id}"
+    )
+
+    transcript_url: str | None = None
+    message_count: int | None = None
+    transcript_store = getattr(bot, "transcript_store", None)
+    if transcript_store is not None:
+        try:
+            transcript = await transcript_store.capture_and_save(
+                guild=guild,
+                channel=channel,
+                owner_id=owner_id,
+                owner_name=owner_name,
+                category_key=category_key,
+                category_label=category_label,
+                category_emoji=category_emoji,
+                closed_by=interaction.user,
+            )
+            transcript_url = build_transcript_url(transcript.transcript_id)
+            message_count = transcript.message_count
+        except Exception:
+            logger.exception(
+                "Failed capturing transcript for ticket channel %s in guild %s",
+                getattr(channel, "id", None),
+                guild.id,
+            )
+
+    channel_name = str(getattr(channel, "name", "ticket"))
     await _log_ticket_closure(
         bot=bot,
         guild=guild,
         config=config,
-        channel_name=str(getattr(channel, "name", "ticket")),
+        channel_name=channel_name,
         owner_id=owner_id,
         category_key=category_key,
         closed_by=interaction.user,
+        transcript_url=transcript_url,
+        message_count=message_count,
     )
+
+    if transcript_url and owner_user is not None:
+        await _dm_ticket_transcript(
+            owner_user=owner_user,
+            guild=guild,
+            config=config,
+            channel_name=channel_name,
+            category_key=category_key,
+            closed_by=interaction.user,
+            transcript_url=transcript_url,
+            message_count=message_count,
+        )
 
     try:
         await channel.delete(
@@ -580,6 +641,8 @@ async def _log_ticket_closure(
     owner_id: int,
     category_key: str,
     closed_by: discord.abc.User,
+    transcript_url: str | None = None,
+    message_count: int | None = None,
 ) -> None:
     log_channel = _resolve_log_channel(bot, guild, config)
     if log_channel is None:
@@ -606,6 +669,17 @@ async def _log_ticket_closure(
         value=f"{closer_mention} (`{closed_by}`)",
         inline=True,
     )
+    if transcript_url:
+        count_note = (
+            f" ({message_count} message{'s' if message_count != 1 else ''})"
+            if message_count is not None
+            else ""
+        )
+        embed.add_field(
+            name="Transcript",
+            value=f"[View Transcript]({transcript_url}){count_note}",
+            inline=True,
+        )
     embed.add_field(name="Timestamp", value=f"<t:{ts}:F> (<t:{ts}:R>)", inline=False)
 
     try:
@@ -619,6 +693,56 @@ async def _log_ticket_closure(
             getattr(config, "log_channel_id", None),
             guild.id,
             exc,
+        )
+
+
+async def _dm_ticket_transcript(
+    *,
+    owner_user: Any,
+    guild: discord.Guild,
+    config: GuildConfig | None,
+    channel_name: str,
+    category_key: str,
+    closed_by: discord.abc.User,
+    transcript_url: str,
+    message_count: int | None = None,
+) -> None:
+    if not hasattr(owner_user, "send"):
+        return
+
+    category = TICKET_CATEGORIES.get(category_key)
+    category_display = (
+        f"{category.emoji} {category.label}" if category else category_key
+    )
+    server_name = _resolve_server_name(config, guild)
+    now = datetime.now(timezone.utc)
+    ts = int(now.timestamp())
+    count_note = (
+        f" ({message_count} message{'s' if message_count != 1 else ''})"
+        if message_count is not None
+        else ""
+    )
+
+    embed = discord.Embed(
+        title="🎫 Ticket Closed — Transcript Ready",
+        description=(
+            f"Your **{category_display}** ticket (`#{channel_name}`) in **{server_name}** has been closed.\n\n"
+            f"📄 **[View Ticket Transcript]({transcript_url})**{count_note}"
+        ),
+        colour=TICKET_ACCENT_COLOUR,
+        timestamp=now,
+    )
+    embed.add_field(name="Closed By", value=f"`{closed_by}`", inline=True)
+    embed.add_field(name="Closed At", value=f"<t:{ts}:F>", inline=True)
+    embed.set_footer(text=f"{server_name} Support")
+
+    try:
+        await owner_user.send(embed=embed)
+    except (discord.Forbidden, discord.HTTPException):
+        logger.debug(
+            "Could not DM ticket transcript to user %s (guild %s); DMs may be disabled.",
+            getattr(owner_user, "id", None),
+            guild.id,
         )
 
 

@@ -9,6 +9,7 @@ __pycache__/
 !.env.example
 guilds.json
 guilds.tmp
+data/
 *.key
 
 # Packaging & caches

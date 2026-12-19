@@ -14,12 +14,14 @@ from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
 from erlc_bot.config import ConfigStore, GuildConfig
+from erlc_bot.dashboard import TicketDashboardServer
 from erlc_bot.erlc_api import ErlcClient
 from erlc_bot.feedback import SpamReportButton, build_staff_group
 from erlc_bot.mod_scenes import ModSceneManager
 from erlc_bot.music import MAX_VOLUME_PERCENT, MIN_VOLUME_PERCENT, MusicManager
 from erlc_bot.music_sources import MusicSourceError, detect_source
 from erlc_bot.tickets import TICKET_DYNAMIC_ITEMS, build_ticket_group
+from erlc_bot.transcripts import TranscriptStore
 from erlc_bot.views import (
     CustomizeHubView,
     ServerStatusView,
@@ -59,15 +61,25 @@ def normalize_erlc_command(raw_command: str) -> str | None:
 class ErlcBot(commands.Bot):
     """Discord bot for ER:LC server management with Components V2 live cards."""
 
-    def __init__(self, config_path: Path = DEFAULT_CONFIG_PATH) -> None:
+    def __init__(
+        self,
+        config_path: Path = DEFAULT_CONFIG_PATH,
+        *,
+        transcripts_dir: Path | None = None,
+        enable_dashboard: bool = True,
+    ) -> None:
         intents = discord.Intents.default()
         intents.message_content = True
         super().__init__(command_prefix=";", intents=intents, help_command=None)
 
         self.config_store = ConfigStore(config_path)
+        self.transcript_store = TranscriptStore(
+            transcripts_dir or (config_path.parent / "data" / "transcripts")
+        )
         self.erlc = ErlcClient()
         self.music = MusicManager(self)
         self.mod_scenes = ModSceneManager(self)
+        self.dashboard = TicketDashboardServer(self) if enable_dashboard else None
         self.session_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.command_delete_delay: float = COMMAND_DELETE_DELAY_SECONDS
         self._background_tasks: set[asyncio.Task[Any]] = set()
@@ -77,6 +89,11 @@ class ErlcBot(commands.Bot):
         self._register_app_commands()
         if not self.status_loop.is_running():
             self.status_loop.start()
+        if self.dashboard is not None and os.getenv("DASHBOARD_ENABLED", "1").strip() != "0":
+            try:
+                await self.dashboard.start()
+            except OSError as exc:
+                logger.warning("Could not start ticket dashboard web server: %s", exc)
         await self.tree.sync()
 
     async def close(self) -> None:
@@ -85,6 +102,8 @@ class ErlcBot(commands.Bot):
         for task in list(self._background_tasks):
             task.cancel()
         self._background_tasks.clear()
+        if self.dashboard is not None:
+            await self.dashboard.stop()
         await self.music.close()
         await self.erlc.close()
         await super().close()
