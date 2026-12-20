@@ -30,6 +30,31 @@ BROWSER_USER_AGENT = (
     "Chrome/131.0.0.0 Safari/537.36"
 )
 
+
+def cleanup_stale_audio_cache(
+    cache_dir: Path = AUDIO_CACHE_DIR, *, max_age_seconds: float = 0.0
+) -> int:
+    """Remove leftover temporary audio cache files from previous runs.
+
+    When ``max_age_seconds`` is 0 (default on startup), removes all files inside
+    ``cache_dir``. Returns the count of deleted files.
+    """
+    if not cache_dir.is_dir():
+        return 0
+    now = time.time()
+    removed = 0
+    for entry in cache_dir.iterdir():
+        if not entry.is_file():
+            continue
+        try:
+            if max_age_seconds > 0 and (now - entry.stat().st_mtime) < max_age_seconds:
+                continue
+            entry.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
 # Fast YouTube client profiles for yt-dlp:
 # 1. visionos with HLS/DASH skipped avoids JS challenge solver & ad-sleep (~0.8-1.9s).
 # 2. visionos full handles livestreams (HLS-only) and retries transient 403s (~1.2s).
@@ -849,7 +874,7 @@ class MusicSourceResolver:
         path_parts = [part for part in parsed.path.split("/") if part]
 
         # Single song inside an album (?i=123456789) or /song/.../123456789
-        song_id = (query_params.get("i") or [None])[0]
+        song_id = (query_params.get("i") or [""])[0]
         if song_id and song_id.isdigit():
             lookup = await self._resolve_itunes_lookup(
                 song_id, include_songs=False, original_url=url

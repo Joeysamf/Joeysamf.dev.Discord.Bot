@@ -4,22 +4,28 @@ import asyncio
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 
 try:
     from cryptography.fernet import Fernet, InvalidToken
 except ImportError:  # pragma: no cover - optional fallback if cryptography is absent
-    Fernet = None  # type: ignore[assignment]
+    Fernet = None  # type: ignore[assignment,misc]
     InvalidToken = Exception  # type: ignore[assignment,misc]
+
+if TYPE_CHECKING:
+    from erlc_bot.database import BotDatabase
 
 logger = logging.getLogger(__name__)
 
 ENCRYPTED_PREFIX = "enc:v1:"
 DEFAULT_VOTE_THRESHOLD = 15
+GUILD_SOFT_DELETE_GRACE_SECONDS = 7 * 24 * 60 * 60  # 7 days
+VALID_ERLC_LOG_FEEDS = ("joinlogs", "killlogs", "commandlogs", "modcalls")
 DEFAULT_STATUS_FOOTER = (
     "Make sure to read through our Game Rules before joining any session. "
     "Sessions are hosted when staff are available, so do not ping staff to request one."
@@ -36,9 +42,29 @@ def _as_int_list(value: object) -> list[int]:
     return result
 
 
+def _as_str_list(value: object, *, allowed: tuple[str, ...] | None = None) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    allowed_set = set(allowed) if allowed is not None else None
+    result: list[str] = []
+    for item in value:
+        if isinstance(item, str):
+            cleaned = item.strip()
+            if cleaned and (allowed_set is None or cleaned in allowed_set):
+                if cleaned not in result:
+                    result.append(cleaned)
+    return result
+
+
 def _as_optional_int(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool):
         return value
+    return None
+
+
+def _as_optional_float(value: object) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
     return None
 
 
@@ -47,6 +73,12 @@ def _as_optional_str(value: object) -> str | None:
         stripped = value.strip()
         return stripped or None
     return None
+
+
+def _as_bool(value: object, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    return default
 
 
 class SecretCipher:
@@ -79,7 +111,7 @@ class SecretCipher:
             return value
         if not self._fernet:
             logger.error(
-                "Encrypted credentials found in guilds.json, but CONFIG_ENCRYPTION_KEY is not set."
+                "Encrypted credentials found in config storage, but CONFIG_ENCRYPTION_KEY is not set."
             )
             return ""
         token = value[len(ENCRYPTED_PREFIX) :].encode("utf-8")
@@ -104,6 +136,7 @@ class GuildConfig:
     session_join_key: str | None = None
     session_state: str | None = None
     session_opened_by_id: int | None = None
+    session_cohost_id: int | None = None
     vote_threshold: int = DEFAULT_VOTE_THRESHOLD
     vote_voters: list[int] = field(default_factory=list)
     ping_role_ids: list[int] = field(default_factory=list)
@@ -122,10 +155,17 @@ class GuildConfig:
     ticket_general_role_ids: list[int] = field(default_factory=list)
     ticket_ia_role_ids: list[int] = field(default_factory=list)
     ticket_executive_role_ids: list[int] = field(default_factory=list)
+    ticket_per_category_limit: bool = False
+    ticket_require_modal: bool = True
     mod_scene_lobby_vc_id: int | None = None
     active_mod_scene_vc_ids: list[int] = field(default_factory=list)
     bot_nickname: str | None = None
     bot_avatar_url: str | None = None
+    dj_role_ids: list[int] = field(default_factory=list)
+    erlc_log_channel_id: int | None = None
+    erlc_log_feeds: list[str] = field(default_factory=list)
+    shift_log_channel_id: int | None = None
+    removed_at: float | None = None
 
     @classmethod
     def from_dict(
@@ -154,6 +194,7 @@ class GuildConfig:
             session_join_key=_as_optional_str(data.get("session_join_key")),
             session_state=_as_optional_str(data.get("session_state")),
             session_opened_by_id=_as_optional_int(data.get("session_opened_by_id")),
+            session_cohost_id=_as_optional_int(data.get("session_cohost_id")),
             vote_threshold=threshold,
             vote_voters=_as_int_list(data.get("vote_voters")),
             ping_role_ids=_as_int_list(data.get("ping_role_ids")),
@@ -172,10 +213,19 @@ class GuildConfig:
             ticket_general_role_ids=_as_int_list(data.get("ticket_general_role_ids")),
             ticket_ia_role_ids=_as_int_list(data.get("ticket_ia_role_ids")),
             ticket_executive_role_ids=_as_int_list(data.get("ticket_executive_role_ids")),
+            ticket_per_category_limit=_as_bool(data.get("ticket_per_category_limit"), False),
+            ticket_require_modal=_as_bool(data.get("ticket_require_modal"), True),
             mod_scene_lobby_vc_id=_as_optional_int(data.get("mod_scene_lobby_vc_id")),
             active_mod_scene_vc_ids=_as_int_list(data.get("active_mod_scene_vc_ids")),
             bot_nickname=_as_optional_str(data.get("bot_nickname")),
             bot_avatar_url=_as_optional_str(data.get("bot_avatar_url")),
+            dj_role_ids=_as_int_list(data.get("dj_role_ids")),
+            erlc_log_channel_id=_as_optional_int(data.get("erlc_log_channel_id")),
+            erlc_log_feeds=_as_str_list(
+                data.get("erlc_log_feeds"), allowed=VALID_ERLC_LOG_FEEDS
+            ),
+            shift_log_channel_id=_as_optional_int(data.get("shift_log_channel_id")),
+            removed_at=_as_optional_float(data.get("removed_at")),
         )
 
     def to_dict(self, cipher: SecretCipher | None = None) -> dict[str, Any]:
@@ -202,6 +252,7 @@ class GuildConfig:
             "session_join_key": self.session_join_key,
             "session_state": self.session_state,
             "session_opened_by_id": self.session_opened_by_id,
+            "session_cohost_id": self.session_cohost_id,
             "server_name": self.server_name,
             "status_banner_url": self.status_banner_url,
             "session_banner_url": self.session_banner_url,
@@ -216,6 +267,9 @@ class GuildConfig:
             "mod_scene_lobby_vc_id": self.mod_scene_lobby_vc_id,
             "bot_nickname": self.bot_nickname,
             "bot_avatar_url": self.bot_avatar_url,
+            "erlc_log_channel_id": self.erlc_log_channel_id,
+            "shift_log_channel_id": self.shift_log_channel_id,
+            "removed_at": self.removed_at,
         }
         for key, value in optional_fields.items():
             if value is not None:
@@ -237,6 +291,14 @@ class GuildConfig:
             payload["ticket_ia_role_ids"] = self.ticket_ia_role_ids
         if self.ticket_executive_role_ids:
             payload["ticket_executive_role_ids"] = self.ticket_executive_role_ids
+        if self.ticket_per_category_limit:
+            payload["ticket_per_category_limit"] = True
+        if not self.ticket_require_modal:
+            payload["ticket_require_modal"] = False
+        if self.dj_role_ids:
+            payload["dj_role_ids"] = self.dj_role_ids
+        if self.erlc_log_feeds:
+            payload["erlc_log_feeds"] = self.erlc_log_feeds
         return payload
 
     def has_credentials(self) -> bool:
@@ -249,6 +311,14 @@ class GuildConfig:
         if member.guild_permissions.manage_guild:
             return True
         return any(role.id in self.allowed_role_ids for role in member.roles)
+
+    def is_dj(self, member: discord.Member) -> bool:
+        """Return True if ``member`` has DJ/music-control rights in this guild."""
+        if not self.dj_role_ids:
+            return True
+        if self.is_authorized(member):
+            return True
+        return any(role.id in self.dj_role_ids for role in member.roles)
 
     def ticket_roles_for_category(self, category_key: str) -> list[int]:
         if category_key == "general":
@@ -277,67 +347,179 @@ class GuildConfig:
 
 
 class ConfigStore:
-    """Thread/async-safe atomic JSON store for per-guild configurations."""
+    """Thread/async-safe per-guild configuration store backed by SQLite + optional JSON sync."""
 
-    def __init__(self, path: Path, cipher: SecretCipher | None = None) -> None:
+    def __init__(
+        self,
+        path: Path,
+        cipher: SecretCipher | None = None,
+        *,
+        db: BotDatabase | None = None,
+    ) -> None:
         self.path = path
         self.cipher = cipher if cipher is not None else SecretCipher()
+        self.db = db
         self._write_lock = asyncio.Lock()
         self.guilds: dict[str, GuildConfig] = self._load()
 
     def _load(self) -> dict[str, GuildConfig]:
-        if not self.path.exists():
-            return {}
-
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            logger.exception("Could not load %s", self.path)
-            return {}
-
-        if not isinstance(raw, dict):
-            return {}
-
         configs: dict[str, GuildConfig] = {}
-        for guild_id, entry in raw.items():
-            if isinstance(guild_id, str) and isinstance(entry, dict):
+
+        # 1. Load from SQLite first when available
+        if self.db is not None:
+            for guild_id, entry in self.db.load_all_guild_configs().items():
                 configs[guild_id] = GuildConfig.from_dict(entry, cipher=self.cipher)
+
+        # 2. Load/migrate any entries from legacy guilds.json
+        if self.path.exists():
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                logger.exception("Could not load %s", self.path)
+                raw = {}
+
+            if isinstance(raw, dict):
+                migrated = 0
+                for guild_id, entry in raw.items():
+                    if (
+                        isinstance(guild_id, str)
+                        and isinstance(entry, dict)
+                        and guild_id not in configs
+                    ):
+                        cfg = GuildConfig.from_dict(entry, cipher=self.cipher)
+                        configs[guild_id] = cfg
+                        if self.db is not None:
+                            self.db.upsert_guild_config(
+                                guild_id,
+                                cfg.to_dict(cipher=self.cipher),
+                                removed_at=cfg.removed_at,
+                            )
+                            migrated += 1
+                if migrated:
+                    logger.info(
+                        "Migrated %d guild config(s) from %s into SQLite.",
+                        migrated,
+                        self.path,
+                    )
+
         return configs
 
     def _write_snapshot(self, serialized: dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary_path = self.path.with_suffix(".tmp")
         temporary_path.write_text(json.dumps(serialized, indent=2), encoding="utf-8")
         temporary_path.replace(self.path)
+
+    def _persist_one_sync(self, guild_id: str, config: GuildConfig) -> None:
+        payload = config.to_dict(cipher=self.cipher)
+        if self.db is not None:
+            self.db.upsert_guild_config(guild_id, payload, removed_at=config.removed_at)
+        if self.path.suffix == ".json":
+            serialized = {
+                gid: cfg.to_dict(cipher=self.cipher)
+                for gid, cfg in self.guilds.items()
+            }
+            self._write_snapshot(serialized)
 
     def save(self) -> None:
         serialized = {
             guild_id: config.to_dict(cipher=self.cipher)
             for guild_id, config in self.guilds.items()
         }
-        self._write_snapshot(serialized)
+        if self.db is not None:
+            for guild_id, payload in serialized.items():
+                cfg = self.guilds[guild_id]
+                self.db.upsert_guild_config(guild_id, payload, removed_at=cfg.removed_at)
+        if self.path.suffix == ".json":
+            self._write_snapshot(serialized)
 
-    async def save_async(self) -> None:
+    async def save_async(self, guild_id: int | None = None) -> None:
         async with self._write_lock:
-            serialized = {
-                guild_id: config.to_dict(cipher=self.cipher)
-                for guild_id, config in self.guilds.items()
-            }
-            await asyncio.to_thread(self._write_snapshot, serialized)
+            if guild_id is not None and str(guild_id) in self.guilds:
+                gid_str = str(guild_id)
+                cfg = self.guilds[gid_str]
+                await asyncio.to_thread(self._persist_one_sync, gid_str, cfg)
+                return
+            await asyncio.to_thread(self.save)
 
-    def get(self, guild_id: int) -> GuildConfig | None:
-        return self.guilds.get(str(guild_id))
+    def get(self, guild_id: int, *, include_removed: bool = False) -> GuildConfig | None:
+        cfg = self.guilds.get(str(guild_id))
+        if cfg is None:
+            return None
+        if not include_removed and cfg.removed_at is not None:
+            return None
+        return cfg
 
     def set(self, guild_id: int, config: GuildConfig) -> None:
+        config.removed_at = None
         self.guilds[str(guild_id)] = config
-        self.save()
+        self._persist_one_sync(str(guild_id), config)
 
     async def set_async(self, guild_id: int, config: GuildConfig) -> None:
+        config.removed_at = None
         self.guilds[str(guild_id)] = config
-        await self.save_async()
+        await self.save_async(guild_id)
+
+    async def soft_delete_async(self, guild_id: int) -> bool:
+        """Mark a guild config as removed with a timestamp instead of wiping immediately."""
+        cfg = self.guilds.get(str(guild_id))
+        if cfg is None:
+            return False
+        cfg.removed_at = time.time()
+        await self.save_async(guild_id)
+        return True
+
+    async def restore_async(self, guild_id: int) -> bool:
+        """Restore a soft-deleted guild config when the bot re-joins the server."""
+        cfg = self.guilds.get(str(guild_id))
+        if cfg is None or cfg.removed_at is None:
+            return False
+        cfg.removed_at = None
+        await self.save_async(guild_id)
+        return True
+
+    async def prune_soft_deleted_async(
+        self, grace_seconds: float = GUILD_SOFT_DELETE_GRACE_SECONDS
+    ) -> list[str]:
+        """Permanently remove guild configs soft-deleted longer than ``grace_seconds`` ago."""
+        cutoff = time.time() - grace_seconds
+        expired = [
+            gid
+            for gid, cfg in self.guilds.items()
+            if cfg.removed_at is not None and cfg.removed_at <= cutoff
+        ]
+        if not expired:
+            return []
+        async with self._write_lock:
+            for gid in expired:
+                self.guilds.pop(gid, None)
+            if self.db is not None:
+                await asyncio.to_thread(self.db.prune_soft_deleted_guilds, cutoff)
+            if self.path.suffix == ".json":
+                serialized = {
+                    gid: cfg.to_dict(cipher=self.cipher)
+                    for gid, cfg in self.guilds.items()
+                }
+                await asyncio.to_thread(self._write_snapshot, serialized)
+        return expired
 
     async def remove_async(self, guild_id: int) -> None:
         if self.guilds.pop(str(guild_id), None) is not None:
-            await self.save_async()
+            async with self._write_lock:
+                if self.db is not None:
+                    await asyncio.to_thread(self.db.delete_guild_config, str(guild_id))
+                if self.path.suffix == ".json":
+                    serialized = {
+                        gid: cfg.to_dict(cipher=self.cipher)
+                        for gid, cfg in self.guilds.items()
+                    }
+                    await asyncio.to_thread(self._write_snapshot, serialized)
 
-    def items(self) -> list[tuple[str, GuildConfig]]:
-        return list(self.guilds.items())
+    def items(self, *, include_removed: bool = False) -> list[tuple[str, GuildConfig]]:
+        if include_removed:
+            return list(self.guilds.items())
+        return [
+            (gid, cfg)
+            for gid, cfg in self.guilds.items()
+            if cfg.removed_at is None
+        ]

@@ -1,0 +1,418 @@
+"""ER:LC in-game command relay, player lookup, server info, and quick moderation commands."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import discord
+from discord import app_commands, ui
+
+from erlc_bot.config import GuildConfig
+from erlc_bot.erlc_api import STAFF_PERMISSIONS, build_join_url
+from erlc_bot.views import count_staff_players
+
+if TYPE_CHECKING:
+    from erlc_bot.main import ErlcBot
+
+
+def normalize_erlc_command(raw_command: str) -> str | None:
+    """Normalize an ER:LC command string to the API's ':' prefix format.
+
+    Accepts commands with the bot prefix (';h Hello'), the in-game ER:LC prefix
+    (':h Hello'), both (';:h Hello'), or no prefix ('h Hello').
+    Returns None if no command body remains after stripping prefixes.
+    """
+    cleaned = raw_command.strip()
+    while cleaned and cleaned[0] in {";", ":"}:
+        cleaned = cleaned[1:].strip()
+    if not cleaned:
+        return None
+    return f":{cleaned}"
+
+
+def _format_player_row(player: dict[str, Any]) -> str:
+    raw_player = str(player.get("Player") or "Unknown")
+    if ":" in raw_player:
+        name, uid = raw_player.rsplit(":", 1)
+        label = f"**{name}** (`{uid}`)"
+    else:
+        label = f"**{raw_player}**"
+    team = str(player.get("Team") or "Civilian")
+    perm = str(player.get("Permission") or "Normal")
+    callsign = player.get("Callsign")
+    wanted = player.get("WantedStars")
+
+    badges: list[str] = [team]
+    if perm in STAFF_PERMISSIONS:
+        badges.append(f"🛡️ {perm}")
+    if isinstance(callsign, str) and callsign.strip():
+        badges.append(f"`{callsign.strip()}`")
+    if isinstance(wanted, int) and wanted > 0:
+        badges.append("⭐" * min(wanted, 5))
+    return f"• {label} — {' • '.join(badges)}"
+
+
+class PlayersPaginationView(ui.View):
+    """Paginated online ER:LC player list."""
+
+    def __init__(
+        self,
+        server_name: str,
+        players: list[dict[str, Any]],
+        *,
+        author_id: int,
+        team_filter: str | None = None,
+        per_page: int = 12,
+    ) -> None:
+        super().__init__(timeout=180)
+        self.server_name = server_name
+        self.players = players
+        self.author_id = author_id
+        self.team_filter = team_filter
+        self.per_page = per_page
+        self.page = 1
+        self._sync_buttons()
+
+    def build_embed(self) -> discord.Embed:
+        total_pages = max(1, (len(self.players) + self.per_page - 1) // self.per_page)
+        self.page = max(1, min(self.page, total_pages))
+        start = (self.page - 1) * self.per_page
+        chunk = self.players[start : start + self.per_page]
+
+        title = f"👥 Online Players — {self.server_name}"
+        if self.team_filter:
+            title += f" ({self.team_filter})"
+
+        body = (
+            "\n".join(_format_player_row(p) for p in chunk)
+            if chunk
+            else "No matching players are currently online."
+        )
+        embed = discord.Embed(
+            title=title,
+            description=body,
+            colour=discord.Colour.from_rgb(235, 88, 22),
+        )
+        embed.set_footer(
+            text=f"Page {self.page}/{total_pages} • {len(self.players)} player{'s' if len(self.players) != 1 else ''}"
+        )
+        return embed
+
+    def _sync_buttons(self) -> discord.Embed:
+        embed = self.build_embed()
+        total_pages = max(1, (len(self.players) + self.per_page - 1) // self.per_page)
+        self.prev_btn.disabled = self.page <= 1
+        self.next_btn.disabled = self.page >= total_pages
+        return embed
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Run `/players` yourself to browse pages.", ephemeral=True
+            )
+            return False
+        return True
+
+    @ui.button(label="Previous", emoji="⬅️", style=discord.ButtonStyle.secondary)
+    async def prev_btn(
+        self, interaction: discord.Interaction, button: ui.Button[PlayersPaginationView]
+    ) -> None:
+        self.page = max(1, self.page - 1)
+        await interaction.response.edit_message(embed=self._sync_buttons(), view=self)
+
+    @ui.button(label="Next", emoji="➡️", style=discord.ButtonStyle.secondary)
+    async def next_btn(
+        self, interaction: discord.Interaction, button: ui.Button[PlayersPaginationView]
+    ) -> None:
+        self.page += 1
+        await interaction.response.edit_message(embed=self._sync_buttons(), view=self)
+
+
+def _require_configured_staff(
+    bot: ErlcBot, interaction: discord.Interaction
+) -> tuple[GuildConfig | None, str | None]:
+    assert interaction.guild is not None
+    config = bot.config_store.get(interaction.guild.id)
+    if not config or not config.has_credentials():
+        return None, "This server is not configured yet. An admin can run `/setup`."
+    if not isinstance(interaction.user, discord.Member) or not config.is_authorized(
+        interaction.user
+    ):
+        return None, "You are not authorized to run ER:LC staff commands."
+    return config, None
+
+
+def register_erlc_commands(bot: ErlcBot) -> None:
+    @bot.tree.command(
+        name="command",
+        description="Run an in-game ER:LC command (supports ; or : prefix)",
+    )
+    @app_commands.describe(
+        command="The in-game ER:LC command to run (e.g. ;h Hello or :h Hello)"
+    )
+    @app_commands.guild_only()
+    async def command_cmd(interaction: discord.Interaction, command: str) -> None:
+        assert interaction.guild is not None
+        config = bot.config_store.get(interaction.guild.id)
+        if not config or not config.has_credentials():
+            await interaction.response.send_message(
+                "This server is not configured yet. An admin can run `/setup`.",
+                ephemeral=True,
+            )
+            return
+
+        if config.command_channel_ids and (
+            interaction.channel is None
+            or interaction.channel.id not in config.command_channel_ids
+        ):
+            await interaction.response.send_message(
+                "ER:LC commands can only be run in the configured command channels.",
+                ephemeral=True,
+            )
+            return
+
+        if not isinstance(interaction.user, discord.Member) or not config.is_authorized(
+            interaction.user
+        ):
+            await interaction.response.send_message(
+                "You are not authorized to run ER:LC commands.",
+                ephemeral=True,
+            )
+            return
+
+        normalized = normalize_erlc_command(command)
+        if normalized is None:
+            await interaction.response.send_message(
+                "Please enter a valid command (e.g. `;h Your announcement here` or `:h Your announcement here`).",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        ok, error_message = await bot.erlc.run_command(
+            config.authorization, config.server_key, normalized
+        )
+        if ok:
+            await bot._log_ingame_command(
+                interaction.guild, config, interaction.user, normalized
+            )
+            await interaction.edit_original_response(
+                content=f"✅ Ran command: `{normalized}`"
+            )
+        else:
+            await interaction.edit_original_response(content=error_message)
+
+    @bot.tree.command(
+        name="players",
+        description="List players currently online in the ER:LC server",
+    )
+    @app_commands.describe(
+        team="Optional team filter (e.g. Police, Sheriff, Fire, DOT, Civilian, or Staff)"
+    )
+    @app_commands.guild_only()
+    async def players_cmd(
+        interaction: discord.Interaction,
+        team: str | None = None,
+    ) -> None:
+        assert interaction.guild is not None
+        config = bot.config_store.get(interaction.guild.id)
+        if not config or not config.has_credentials():
+            await interaction.response.send_message(
+                "This server is not configured yet. An admin can run `/setup`.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        data = await bot.erlc.fetch_server_status(
+            config.authorization, config.server_key, use_cache=True
+        )
+        if data is None:
+            await interaction.edit_original_response(
+                content="Could not fetch online players from the ER:LC API. Try again shortly."
+            )
+            return
+
+        raw_players = data.get("Players")
+        players: list[dict[str, Any]] = (
+            [p for p in raw_players if isinstance(p, dict)]
+            if isinstance(raw_players, list)
+            else []
+        )
+
+        cleaned_team = (team or "").strip() or None
+        if cleaned_team:
+            needle = cleaned_team.lower()
+            if needle == "staff":
+                players = [
+                    p for p in players if p.get("Permission") in STAFF_PERMISSIONS
+                ]
+            else:
+                players = [
+                    p
+                    for p in players
+                    if needle in str(p.get("Team") or "").lower()
+                ]
+
+        server_name = config.resolve_server_name(data)
+        view = PlayersPaginationView(
+            server_name,
+            players,
+            author_id=interaction.user.id,
+            team_filter=cleaned_team,
+        )
+        await interaction.edit_original_response(embed=view.build_embed(), view=view)
+
+    @bot.tree.command(
+        name="serverinfo",
+        description="Show detailed live ER:LC private server statistics",
+    )
+    @app_commands.guild_only()
+    async def serverinfo_cmd(interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        config = bot.config_store.get(interaction.guild.id)
+        if not config or not config.has_credentials():
+            await interaction.response.send_message(
+                "This server is not configured yet. An admin can run `/setup`.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        data = await bot.erlc.fetch_server_details(
+            config.authorization, config.server_key
+        )
+        if data is None:
+            await interaction.edit_original_response(
+                content="Could not contact the ER:LC API. Try again shortly."
+            )
+            return
+
+        server_name = config.resolve_server_name(data)
+        owner_name = await bot.erlc.get_owner_name(data)
+        join_key = config.resolve_join_key(data)
+        cur_players = int(data.get("CurrentPlayers") or 0)
+        max_players = max(60, int(data.get("MaxPlayers") or 60))
+        staff_count = count_staff_players(data)
+        queue_count = len(data["Queue"]) if isinstance(data.get("Queue"), list) else 0
+        vehicles_count = len(data["Vehicles"]) if isinstance(data.get("Vehicles"), list) else 0
+        bans_raw = data.get("Bans")
+        bans_count = len(bans_raw) if isinstance(bans_raw, (dict, list)) else 0
+        modcalls_raw = data.get("ModCalls")
+        modcalls_count = len(modcalls_raw) if isinstance(modcalls_raw, list) else 0
+
+        embed = discord.Embed(
+            title=f"🌐 {server_name}",
+            colour=discord.Colour.from_rgb(235, 88, 22),
+        )
+        embed.add_field(name="Owner", value=owner_name, inline=True)
+        embed.add_field(
+            name="Join Code",
+            value=f"[`{join_key}`]({build_join_url(join_key)})" if join_key else "Unavailable",
+            inline=True,
+        )
+        embed.add_field(name="Players", value=f"{cur_players} / {max_players}", inline=True)
+        embed.add_field(name="Staff Online", value=str(staff_count), inline=True)
+        embed.add_field(name="Queue", value=str(queue_count), inline=True)
+        embed.add_field(name="Active Vehicles", value=str(vehicles_count), inline=True)
+        embed.add_field(name="Server Bans", value=str(bans_count), inline=True)
+        embed.add_field(name="Recent Mod Calls", value=str(modcalls_count), inline=True)
+        await interaction.edit_original_response(embed=embed)
+
+    erlc_group = app_commands.Group(
+        name="erlc",
+        description="Quick ER:LC in-game moderation and broadcast helpers",
+        guild_only=True,
+    )
+
+    @erlc_group.command(name="kick", description="Kick a player from the ER:LC server")
+    @app_commands.describe(
+        player="Roblox username or user ID to kick",
+        reason="Optional kick reason",
+    )
+    async def erlc_kick_cmd(
+        interaction: discord.Interaction,
+        player: str,
+        reason: str | None = None,
+    ) -> None:
+        assert interaction.guild is not None
+        config, err = _require_configured_staff(bot, interaction)
+        if config is None:
+            await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
+            return
+        cleaned_player = player.strip().replace("\n", " ")
+        cleaned_reason = (reason or "").strip().replace("\n", " ")
+        cmd = f":kick {cleaned_player}" + (f" {cleaned_reason}" if cleaned_reason else "")
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        ok, err_msg = await bot.erlc.run_command(config.authorization, config.server_key, cmd)
+        if ok:
+            await bot._log_ingame_command(interaction.guild, config, interaction.user, cmd)
+            await interaction.edit_original_response(content=f"✅ Kicked **{cleaned_player}** (`{cmd}`).")
+        else:
+            await interaction.edit_original_response(content=err_msg)
+
+    @erlc_group.command(name="ban", description="Ban a player from the ER:LC server")
+    @app_commands.describe(player="Roblox username or user ID to ban")
+    async def erlc_ban_cmd(
+        interaction: discord.Interaction,
+        player: str,
+    ) -> None:
+        assert interaction.guild is not None
+        config, err = _require_configured_staff(bot, interaction)
+        if config is None:
+            await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
+            return
+        cleaned_player = player.strip().replace("\n", " ")
+        cmd = f":ban {cleaned_player}"
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        ok, err_msg = await bot.erlc.run_command(config.authorization, config.server_key, cmd)
+        if ok:
+            await bot._log_ingame_command(interaction.guild, config, interaction.user, cmd)
+            await interaction.edit_original_response(content=f"🔨 Banned **{cleaned_player}** (`{cmd}`).")
+        else:
+            await interaction.edit_original_response(content=err_msg)
+
+    @erlc_group.command(name="hint", description="Display a top-bar hint message in-game")
+    @app_commands.describe(message="Hint text to show in-game")
+    async def erlc_hint_cmd(interaction: discord.Interaction, message: str) -> None:
+        assert interaction.guild is not None
+        config, err = _require_configured_staff(bot, interaction)
+        if config is None:
+            await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
+            return
+        cmd = f":h {message.strip()}"
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        ok, err_msg = await bot.erlc.run_command(config.authorization, config.server_key, cmd)
+        if ok:
+            await bot._log_ingame_command(interaction.guild, config, interaction.user, cmd)
+            await interaction.edit_original_response(content=f"📢 Sent hint: `{cmd}`")
+        else:
+            await interaction.edit_original_response(content=err_msg)
+
+    @erlc_group.command(name="modcalls", description="View recent in-game ER:LC mod calls")
+    async def erlc_modcalls_cmd(interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        config, err = _require_configured_staff(bot, interaction)
+        if config is None:
+            await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        calls = await bot.erlc.fetch_mod_calls(config.authorization, config.server_key)
+        if not calls:
+            await interaction.edit_original_response(content="No recent mod calls found.")
+            return
+        lines: list[str] = []
+        for entry in calls[-10:][::-1]:
+            caller = str(entry.get("Caller") or "Unknown")
+            mod = str(entry.get("Moderator") or "Unclaimed")
+            raw_ts = entry.get("Timestamp")
+            ts_str = f"<t:{int(raw_ts)}:R>" if isinstance(raw_ts, (int, float)) else ""
+            lines.append(f"🚨 **{caller}** → Mod: `{mod}` {ts_str}")
+        embed = discord.Embed(
+            title="🚨 Recent ER:LC Mod Calls",
+            description="\n".join(lines),
+            colour=discord.Colour.gold(),
+        )
+        await interaction.edit_original_response(embed=embed)
+
+    bot.tree.add_command(erlc_group)

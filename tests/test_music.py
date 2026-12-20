@@ -830,3 +830,146 @@ def test_prepare_audio_single_pass_and_fallback(tmp_path: Path) -> None:
         await resolver.close()
 
     asyncio.run(_run())
+
+
+def test_music_loop_modes_dj_roles_queue_pagination_and_cache_cleanup(tmp_path: Path) -> None:
+    from erlc_bot.config import GuildConfig
+    from erlc_bot.music import (
+        NowPlayingView,
+        QueuePaginationView,
+        build_now_playing_embed,
+        is_music_controller,
+    )
+    from erlc_bot.music_sources import cleanup_stale_audio_cache
+
+    async def _run() -> None:
+        # 1. Stale audio cache cleanup
+        cache_dir = tmp_path / "audio_cache"
+        cache_dir.mkdir()
+        (cache_dir / "old1.webm").write_bytes(b"123")
+        (cache_dir / "old2.m4a").write_bytes(b"456")
+        assert cleanup_stale_audio_cache(cache_dir) == 2
+        assert list(cache_dir.iterdir()) == []
+
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        bot._register_app_commands()
+        bot.config_store.set(
+            42,
+            GuildConfig(
+                allowed_role_ids=[100],
+                dj_role_ids=[200],
+                server_key="k",
+                authorization="a",
+            ),
+        )
+
+        player = bot.music.get_player(42)
+        vc_channel = SimpleNamespace(
+            id=501,
+            name="Music VC",
+            members=[
+                SimpleNamespace(id=1, bot=False),
+                SimpleNamespace(id=2, bot=False),
+            ],
+            voice_states={},
+            guild=None,
+        )
+        vc = MagicMock(spec=discord.VoiceClient)
+        vc.channel = vc_channel
+        vc.is_connected.return_value = True
+        vc.is_playing.return_value = True
+        vc.is_paused.return_value = False
+        player.voice_client = vc
+
+        # 2. DJ role enforcement when >1 listener in VC
+        regular_member = MagicMock(spec=discord.Member)
+        regular_member.id = 1
+        regular_member.bot = False
+        regular_member.voice = SimpleNamespace(channel=vc_channel)
+        regular_member.guild_permissions = SimpleNamespace(manage_guild=False)
+        regular_member.roles = [SimpleNamespace(id=999)]
+
+        dj_member = MagicMock(spec=discord.Member)
+        dj_member.id = 2
+        dj_member.bot = False
+        dj_member.voice = SimpleNamespace(channel=vc_channel)
+        dj_member.guild_permissions = SimpleNamespace(manage_guild=False)
+        dj_member.roles = [SimpleNamespace(id=200)]
+
+        assert is_music_controller(regular_member, player) is False
+        assert is_music_controller(dj_member, player) is True
+
+        # Sole listener in VC can control even without DJ role
+        vc_channel.members = [SimpleNamespace(id=1, bot=False)]
+        assert is_music_controller(regular_member, player) is True
+        vc_channel.members = [SimpleNamespace(id=1, bot=False), SimpleNamespace(id=2, bot=False)]
+
+        # 3. Loop cycling & NowPlayingView Loop button
+        player.current = Track(title="Song A", artist="Artist", duration=180, source="YouTube")
+        for i in range(1, 13):
+            player.queue.append(Track(title=f"Upcoming {i}", duration=120, source="YouTube"))
+
+        assert player.loop_mode == "off"
+        assert await player.cycle_loop_mode(refresh_message=False) == "track"
+        assert await player.cycle_loop_mode(refresh_message=False) == "queue"
+        assert await player.cycle_loop_mode(refresh_message=False) == "off"
+
+        np_view = NowPlayingView(player)
+        assert np_view.loop_button.label == "Loop: Off"
+        emb = build_now_playing_embed(player)
+        assert any(f.name == "Loop" for f in emb.fields)
+
+        # 4. Paginated /queue view
+        q_view = QueuePaginationView(player, author_id=2, page=1, per_page=10)
+        e1 = q_view._sync_buttons()
+        assert "Page 1/2" in (e1.footer.text or "")
+        assert q_view.prev_button.disabled is True
+        assert q_view.next_button.disabled is False
+
+        next_ix = MagicMock(spec=discord.Interaction)
+        next_ix.user = dj_member
+        next_ix.response = SimpleNamespace(edit_message=AsyncMock(), send_message=AsyncMock())
+        await q_view.next_button.callback(next_ix)
+        next_ix.response.edit_message.assert_awaited_once()
+        e2 = next_ix.response.edit_message.call_args.kwargs["embed"]
+        assert "Page 2/2" in (e2.footer.text or "")
+        assert q_view.prev_button.disabled is False
+        assert q_view.next_button.disabled is True
+
+        # 5. /remove, /clear, /loop slash commands
+        remove_cmd = bot.tree.get_command("remove")
+        clear_cmd = bot.tree.get_command("clear")
+        loop_cmd = bot.tree.get_command("loop")
+        assert remove_cmd is not None and clear_cmd is not None and loop_cmd is not None
+
+        def _make_music_ix(user):
+            ix = MagicMock(spec=discord.Interaction)
+            ix.guild = SimpleNamespace(id=42)
+            ix.user = user
+            ix.response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
+            ix.edit_original_response = AsyncMock()
+            return ix
+
+        # Non-DJ blocked on /loop
+        ix_blocked = _make_music_ix(regular_member)
+        await loop_cmd.callback(ix_blocked, "track")  # type: ignore[misc]
+        assert "DJ" in ix_blocked.response.send_message.call_args.args[0]
+
+        # DJ allowed on /loop, /remove, /clear
+        ix_loop = _make_music_ix(dj_member)
+        await loop_cmd.callback(ix_loop, "queue")  # type: ignore[misc]
+        assert player.loop_mode == "queue"
+
+        ix_rem = _make_music_ix(dj_member)
+        await remove_cmd.callback(ix_rem, 1)  # type: ignore[misc]
+        assert len(player.queue) == 11
+        assert "Upcoming 1" in ix_rem.response.send_message.call_args.args[0]
+
+        ix_clr = _make_music_ix(dj_member)
+        await clear_cmd.callback(ix_clr)  # type: ignore[misc]
+        assert len(player.queue) == 0
+        assert "11" in ix_clr.response.send_message.call_args.args[0]
+
+        await bot.close()
+
+    asyncio.run(_run())

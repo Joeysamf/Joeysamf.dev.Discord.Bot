@@ -3,12 +3,12 @@ from __future__ import annotations
 import logging
 import re
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
 
 import discord
 from discord import app_commands, ui
 
 from erlc_bot.config import GuildConfig
+from erlc_bot.utils import is_valid_http_url as _is_valid_http_url
 
 if TYPE_CHECKING:
     from erlc_bot.main import ErlcBot
@@ -38,13 +38,6 @@ __all__ = [
     "build_staff_group",
     "build_staff_review_embed",
 ]
-
-
-def _is_valid_http_url(url: str | None) -> bool:
-    if not url or not isinstance(url, str):
-        return False
-    parsed = urlparse(url.strip())
-    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
 def _is_staff_authorized(member: object, config: GuildConfig | None) -> bool:
@@ -178,10 +171,10 @@ class SpamReportButton(
         self.guild_id = guild_id
 
     @classmethod
-    async def from_custom_id(
+    async def from_custom_id(  # type: ignore[override]
         cls,
         interaction: discord.Interaction,
-        item: ui.Button,
+        item: ui.Button[Any],
         match: re.Match[str],
     ) -> SpamReportButton:
         return cls(

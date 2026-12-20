@@ -13,7 +13,7 @@ from discord import app_commands, ui
 
 from erlc_bot.config import GuildConfig
 from erlc_bot.transcripts import build_transcript_url
-from erlc_bot.views import is_valid_http_url
+from erlc_bot.utils import is_valid_http_url, resolve_log_channel
 
 if TYPE_CHECKING:
     from erlc_bot.main import ErlcBot
@@ -108,14 +108,18 @@ def parse_ticket_topic(topic: str | None) -> tuple[int, str] | None:
 
 
 def find_existing_ticket_channel(
-    guild: discord.Guild, user_id: int
+    guild: discord.Guild,
+    user_id: int,
+    *,
+    category_key: str | None = None,
 ) -> discord.TextChannel | None:
-    """Return an existing open ticket channel owned by ``user_id``, if any."""
+    """Return an existing open ticket channel owned by ``user_id`` (optionally scoped to category)."""
     text_channels = getattr(guild, "text_channels", None) or []
     for channel in text_channels:
         parsed = parse_ticket_topic(getattr(channel, "topic", None))
         if parsed is not None and parsed[0] == user_id:
-            return channel
+            if category_key is None or parsed[1] == category_key:
+                return channel
     return None
 
 
@@ -193,20 +197,6 @@ def _resolve_server_icon(
     return None
 
 
-def _resolve_log_channel(
-    bot: ErlcBot, guild: discord.Guild, config: GuildConfig | None
-) -> discord.TextChannel | None:
-    if config is None:
-        return None
-    channel_id = getattr(config, "log_channel_id", None)
-    if not isinstance(channel_id, int):
-        return None
-    channel = guild.get_channel(channel_id) if hasattr(guild, "get_channel") else None
-    if channel is None and hasattr(bot, "get_channel"):
-        channel = bot.get_channel(channel_id)
-    return channel if hasattr(channel, "send") else None  # type: ignore[return-value]
-
-
 def _resolve_ticket_category(
     guild: discord.Guild,
     config: GuildConfig | None,
@@ -234,9 +224,9 @@ def build_ticket_overwrites(
     creator: discord.abc.User,
     config: GuildConfig | None,
     category_key: str = "general",
-) -> dict[discord.Role | discord.Member, discord.PermissionOverwrite]:
+) -> dict[discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite]:
     """Build channel permission overwrites for a private support ticket."""
-    overwrites: dict[discord.Role | discord.Member, discord.PermissionOverwrite] = {}
+    overwrites: dict[discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite] = {}
 
     default_role = getattr(guild, "default_role", None)
     if default_role is not None:
@@ -284,6 +274,9 @@ def build_ticket_welcome_embed(
     category: TicketCategoryInfo,
     server_name: str,
     icon_url: str | None = None,
+    roblox_username: str | None = None,
+    subject: str | None = None,
+    details: str | None = None,
 ) -> discord.Embed:
     extra_hint = (
         "\n\nPlease include your **order info, usernames, and proof** so Senior High Ranks can review your request."
@@ -307,6 +300,26 @@ def build_ticket_welcome_embed(
     embed.add_field(name="Opened By", value=user.mention, inline=True)
     embed.add_field(name="Category", value=f"{category.emoji} {category.label}", inline=True)
     embed.add_field(name="Status", value="Open (Unclaimed)", inline=True)
+
+    if roblox_username and roblox_username.strip():
+        embed.add_field(
+            name="Roblox Username",
+            value=f"`{roblox_username.strip()[:100]}`",
+            inline=True,
+        )
+    if subject and subject.strip():
+        embed.add_field(
+            name="Subject",
+            value=subject.strip()[:256],
+            inline=False,
+        )
+    if details and details.strip():
+        embed.add_field(
+            name="Details",
+            value=details.strip()[:1024],
+            inline=False,
+        )
+
     embed.set_footer(text=f"{server_name} Support")
     return embed
 
@@ -316,6 +329,10 @@ async def create_ticket_for_interaction(
     interaction: discord.Interaction,
     guild_id: int,
     category_key: str,
+    *,
+    roblox_username: str | None = None,
+    subject: str | None = None,
+    details: str | None = None,
 ) -> None:
     if interaction.guild is None or interaction.guild.id != guild_id:
         await interaction.response.send_message(
@@ -339,17 +356,23 @@ async def create_ticket_for_interaction(
     lock = _TICKET_CREATION_LOCKS[(guild.id, user.id)]
 
     async with lock:
-        existing = find_existing_ticket_channel(guild, user.id)
+        config = bot.config_store.get(guild.id)
+        per_category = bool(getattr(config, "ticket_per_category_limit", False))
+        existing = find_existing_ticket_channel(
+            guild,
+            user.id,
+            category_key=category.key if per_category else None,
+        )
         if existing is not None:
+            scope = f" **{category.label}**" if per_category else ""
             await interaction.edit_original_response(
                 content=(
-                    f"You already have an open ticket: {existing.mention}. "
+                    f"You already have an open{scope} ticket: {existing.mention}. "
                     "Please use your existing ticket channel."
                 )
             )
             return
 
-        config = bot.config_store.get(guild.id)
         target_category = _resolve_ticket_category(guild, config, interaction.channel)
         channel_name = build_ticket_channel_name(category.key, user)
         topic = format_ticket_topic(user.id, category.key)
@@ -390,6 +413,9 @@ async def create_ticket_for_interaction(
             category=category,
             server_name=server_name,
             icon_url=icon_url,
+            roblox_username=roblox_username,
+            subject=subject,
+            details=details,
         )
         controls = TicketControlsView(guild_id=guild.id)
 
@@ -427,6 +453,35 @@ async def create_ticket_for_interaction(
         )
 
 
+def _update_welcome_embed_status(
+    embed: discord.Embed, new_status: str
+) -> discord.Embed:
+    updated = embed.copy()
+    for idx, field in enumerate(updated.fields):
+        if field.name == "Status":
+            updated.set_field_at(idx, name="Status", value=new_status, inline=True)
+            return updated
+    updated.add_field(name="Status", value=new_status, inline=True)
+    return updated
+
+
+async def _find_welcome_message(channel: Any, bot_user_id: int | None) -> Any | None:
+    history_fn = getattr(channel, "history", None)
+    if not callable(history_fn):
+        return None
+    try:
+        async for msg in history_fn(limit=15, oldest_first=True):
+            author = getattr(msg, "author", None)
+            if bot_user_id is not None and getattr(author, "id", None) != bot_user_id:
+                continue
+            embeds = getattr(msg, "embeds", None) or []
+            if embeds and any(f.name == "Opened By" for f in getattr(embeds[0], "fields", [])):
+                return msg
+    except discord.HTTPException:
+        return None
+    return None
+
+
 async def claim_ticket_for_interaction(
     bot: ErlcBot,
     interaction: discord.Interaction,
@@ -460,24 +515,9 @@ async def claim_ticket_for_interaction(
     updated_embed: discord.Embed | None = None
     message = interaction.message
     if message is not None and getattr(message, "embeds", None):
-        updated_embed = message.embeds[0].copy()
-        status_updated = False
-        for idx, field in enumerate(updated_embed.fields):
-            if field.name == "Status":
-                updated_embed.set_field_at(
-                    idx,
-                    name="Status",
-                    value=f"Claimed by {interaction.user.mention}",
-                    inline=True,
-                )
-                status_updated = True
-                break
-        if not status_updated:
-            updated_embed.add_field(
-                name="Claimed By",
-                value=interaction.user.mention,
-                inline=True,
-            )
+        updated_embed = _update_welcome_embed_status(
+            message.embeds[0], f"Claimed by {interaction.user.mention}"
+        )
 
     updated_view = TicketControlsView(guild_id=guild_id, claimed=True)
     if updated_embed is not None:
@@ -493,51 +533,65 @@ async def claim_ticket_for_interaction(
         pass
 
 
-async def close_ticket_for_interaction(
+def _validate_close_permission(
     bot: ErlcBot,
     interaction: discord.Interaction,
     expected_guild_id: int | None = None,
-) -> None:
+) -> tuple[bool, str | None, tuple[int, str] | None]:
     if interaction.guild is None:
-        await interaction.response.send_message(
-            "This action can only be used inside a server.",
-            ephemeral=True,
-        )
-        return
-
+        return False, "This action can only be used inside a server.", None
     if expected_guild_id is not None and interaction.guild.id != expected_guild_id:
-        await interaction.response.send_message(
-            "This ticket button belongs to another server.",
-            ephemeral=True,
-        )
-        return
+        return False, "This ticket button belongs to another server.", None
 
     channel = interaction.channel
     parsed = parse_ticket_topic(getattr(channel, "topic", None))
     if channel is None or parsed is None or not hasattr(channel, "delete"):
-        await interaction.response.send_message(
-            "This can only be used inside an open ticket channel.",
-            ephemeral=True,
-        )
-        return
+        return False, "This can only be used inside an open ticket channel.", None
 
     owner_id, category_key = parsed
-    guild = interaction.guild
-    config = bot.config_store.get(guild.id)
-
+    config = bot.config_store.get(interaction.guild.id)
     is_owner = interaction.user.id == owner_id
     is_staff = _is_staff_authorized(interaction.user, config, category_key=category_key)
     if not (is_owner or is_staff):
-        await interaction.response.send_message(
+        return (
+            False,
             "Only authorized staff or the ticket owner can close this ticket.",
-            ephemeral=True,
+            None,
         )
+    return True, None, parsed
+
+
+async def finalize_ticket_closure(
+    bot: ErlcBot,
+    interaction: discord.Interaction,
+    *,
+    expected_guild_id: int | None = None,
+    close_reason: str | None = None,
+) -> None:
+    """Capture transcript, notify log channel + owner DM, and delete the ticket channel."""
+    allowed, err_msg, parsed = _validate_close_permission(
+        bot, interaction, expected_guild_id=expected_guild_id
+    )
+    if not allowed or parsed is None:
+        if not interaction.response.is_done():
+            await interaction.response.send_message(err_msg or "Cannot close ticket.", ephemeral=True)
+        else:
+            await interaction.followup.send(err_msg or "Cannot close ticket.", ephemeral=True)
         return
 
-    await interaction.response.send_message(
-        "🔒 Saving transcript and closing this ticket channel...",
-        ephemeral=True,
-    )
+    assert interaction.guild is not None
+    channel = interaction.channel
+    assert channel is not None
+    owner_id, category_key = parsed
+    guild = interaction.guild
+    config = bot.config_store.get(guild.id)
+    cleaned_reason = (close_reason or "").strip() or None
+
+    if not interaction.response.is_done():
+        await interaction.response.send_message(
+            "🔒 Saving transcript and closing this ticket channel...",
+            ephemeral=True,
+        )
 
     category = TICKET_CATEGORIES.get(category_key)
     category_label = category.label if category else category_key
@@ -574,6 +628,7 @@ async def close_ticket_for_interaction(
                 category_label=category_label,
                 category_emoji=category_emoji,
                 closed_by=interaction.user,
+                close_reason=cleaned_reason,
             )
             transcript_url = build_transcript_url(transcript.transcript_id)
             message_count = transcript.message_count
@@ -595,6 +650,7 @@ async def close_ticket_for_interaction(
         closed_by=interaction.user,
         transcript_url=transcript_url,
         message_count=message_count,
+        close_reason=cleaned_reason,
     )
 
     if transcript_url and owner_user is not None:
@@ -607,12 +663,14 @@ async def close_ticket_for_interaction(
             closed_by=interaction.user,
             transcript_url=transcript_url,
             message_count=message_count,
+            close_reason=cleaned_reason,
         )
 
     try:
-        await channel.delete(
-            reason=f"Ticket closed by {interaction.user} ({interaction.user.id})"
-        )
+        delete_reason = f"Ticket closed by {interaction.user} ({interaction.user.id})"
+        if cleaned_reason:
+            delete_reason = f"{delete_reason}: {cleaned_reason}"[:512]
+        await channel.delete(reason=delete_reason)  # type: ignore[union-attr]
     except discord.NotFound:
         return
     except discord.Forbidden:
@@ -632,6 +690,39 @@ async def close_ticket_for_interaction(
         )
 
 
+async def close_ticket_for_interaction(
+    bot: ErlcBot,
+    interaction: discord.Interaction,
+    expected_guild_id: int | None = None,
+    *,
+    close_reason: str | None = None,
+    require_confirm: bool = False,
+) -> None:
+    """Validate permissions and either prompt for confirmation/reason or close immediately."""
+    allowed, err_msg, _ = _validate_close_permission(
+        bot, interaction, expected_guild_id=expected_guild_id
+    )
+    if not allowed:
+        await interaction.response.send_message(err_msg or "Cannot close ticket.", ephemeral=True)
+        return
+
+    if require_confirm:
+        modal = TicketCloseModal(
+            bot,
+            expected_guild_id=expected_guild_id,
+            default_reason=close_reason,
+        )
+        await interaction.response.send_modal(modal)
+        return
+
+    await finalize_ticket_closure(
+        bot,
+        interaction,
+        expected_guild_id=expected_guild_id,
+        close_reason=close_reason,
+    )
+
+
 async def _log_ticket_closure(
     *,
     bot: ErlcBot,
@@ -643,8 +734,9 @@ async def _log_ticket_closure(
     closed_by: discord.abc.User,
     transcript_url: str | None = None,
     message_count: int | None = None,
+    close_reason: str | None = None,
 ) -> None:
-    log_channel = _resolve_log_channel(bot, guild, config)
+    log_channel = resolve_log_channel(bot, guild, config)
     if log_channel is None:
         return
 
@@ -669,6 +761,8 @@ async def _log_ticket_closure(
         value=f"{closer_mention} (`{closed_by}`)",
         inline=True,
     )
+    if close_reason:
+        embed.add_field(name="Reason", value=close_reason[:500], inline=False)
     if transcript_url:
         count_note = (
             f" ({message_count} message{'s' if message_count != 1 else ''})"
@@ -706,6 +800,7 @@ async def _dm_ticket_transcript(
     closed_by: discord.abc.User,
     transcript_url: str,
     message_count: int | None = None,
+    close_reason: str | None = None,
 ) -> None:
     if not hasattr(owner_user, "send"):
         return
@@ -734,6 +829,8 @@ async def _dm_ticket_transcript(
     )
     embed.add_field(name="Closed By", value=f"`{closed_by}`", inline=True)
     embed.add_field(name="Closed At", value=f"<t:{ts}:F>", inline=True)
+    if close_reason:
+        embed.add_field(name="Close Reason", value=close_reason[:500], inline=False)
     embed.set_footer(text=f"{server_name} Support")
 
     try:
@@ -743,6 +840,86 @@ async def _dm_ticket_transcript(
             "Could not DM ticket transcript to user %s (guild %s); DMs may be disabled.",
             getattr(owner_user, "id", None),
             guild.id,
+        )
+
+
+class TicketOpenModal(ui.Modal):
+    """Pre-open intake modal collecting Roblox username, subject, and issue details."""
+
+    def __init__(self, bot: ErlcBot, guild_id: int, category: TicketCategoryInfo) -> None:
+        super().__init__(title=f"Open {category.label}"[:45], timeout=300)
+        self.bot = bot
+        self.guild_id = guild_id
+        self.category = category
+
+        self.roblox_username: ui.TextInput[TicketOpenModal] = ui.TextInput(
+            label="Roblox Username (if applicable)",
+            placeholder="Your in-game Roblox username",
+            required=False,
+            max_length=64,
+        )
+        self.subject: ui.TextInput[TicketOpenModal] = ui.TextInput(
+            label="Subject / Short Summary",
+            placeholder="Briefly summarize how we can help",
+            required=True,
+            max_length=120,
+        )
+        self.details: ui.TextInput[TicketOpenModal] = ui.TextInput(
+            label="Details / Proof (optional)",
+            style=discord.TextStyle.paragraph,
+            placeholder=(
+                "Include order info, usernames, timestamps, or links to proof..."
+                if category.key == "executive"
+                else "Describe what happened or what you need help with..."
+            ),
+            required=False,
+            max_length=1000,
+        )
+        self.add_item(self.roblox_username)
+        self.add_item(self.subject)
+        self.add_item(self.details)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await create_ticket_for_interaction(
+            self.bot,
+            interaction,
+            self.guild_id,
+            self.category.key,
+            roblox_username=self.roblox_username.value.strip() or None,
+            subject=self.subject.value.strip() or None,
+            details=self.details.value.strip() or None,
+        )
+
+
+class TicketCloseModal(ui.Modal, title="Confirm Close Ticket"):
+    """Confirmation modal with optional closure reason to prevent accidental ticket deletion."""
+
+    def __init__(
+        self,
+        bot: ErlcBot,
+        *,
+        expected_guild_id: int | None = None,
+        default_reason: str | None = None,
+    ) -> None:
+        super().__init__(timeout=180)
+        self.bot = bot
+        self.expected_guild_id = expected_guild_id
+        self.reason_input: ui.TextInput[TicketCloseModal] = ui.TextInput(
+            label="Close Reason (optional)",
+            style=discord.TextStyle.paragraph,
+            default=default_reason or "",
+            placeholder="e.g. Resolved, Duplicate ticket, No response from user...",
+            required=False,
+            max_length=400,
+        )
+        self.add_item(self.reason_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await finalize_ticket_closure(
+            self.bot,
+            interaction,
+            expected_guild_id=self.expected_guild_id,
+            close_reason=self.reason_input.value.strip() or None,
         )
 
 
@@ -774,10 +951,10 @@ class TicketCategorySelect(
         self.guild_id = guild_id
 
     @classmethod
-    async def from_custom_id(
+    async def from_custom_id(  # type: ignore[override]
         cls,
         interaction: discord.Interaction,
-        item: ui.Select,
+        item: ui.Select[Any],
         match: re.Match[str],
     ) -> TicketCategorySelect:
         return cls(guild_id=int(match["guild_id"]))
@@ -797,7 +974,47 @@ class TicketCategorySelect(
             return
 
         bot: ErlcBot = interaction.client  # type: ignore[assignment]
-        await create_ticket_for_interaction(bot, interaction, self.guild_id, values[0])
+        category_key = values[0]
+
+        if interaction.guild is None or interaction.guild.id != self.guild_id:
+            await interaction.response.send_message(
+                "This ticket panel belongs to another server.",
+                ephemeral=True,
+            )
+            return
+
+        category = TICKET_CATEGORIES.get(category_key)
+        if category is None:
+            await interaction.response.send_message(
+                "Unknown ticket category selected. Please try again.",
+                ephemeral=True,
+            )
+            return
+
+        config = bot.config_store.get(self.guild_id)
+        per_category = bool(getattr(config, "ticket_per_category_limit", False))
+        existing = find_existing_ticket_channel(
+            interaction.guild,
+            interaction.user.id,
+            category_key=category.key if per_category else None,
+        )
+        if existing is not None:
+            scope = f" **{category.label}**" if per_category else ""
+            await interaction.response.send_message(
+                f"You already have an open{scope} ticket: {existing.mention}. "
+                "Please use your existing ticket channel.",
+                ephemeral=True,
+            )
+            return
+
+        require_modal = getattr(config, "ticket_require_modal", True) if config is not None else True
+        if require_modal:
+            await interaction.response.send_modal(
+                TicketOpenModal(bot, self.guild_id, category)
+            )
+            return
+
+        await create_ticket_for_interaction(bot, interaction, self.guild_id, category_key)
 
 
 class TicketClaimButton(
@@ -823,10 +1040,10 @@ class TicketClaimButton(
         self.guild_id = guild_id
 
     @classmethod
-    async def from_custom_id(
+    async def from_custom_id(  # type: ignore[override]
         cls,
         interaction: discord.Interaction,
-        item: ui.Button,
+        item: ui.Button[Any],
         match: re.Match[str],
     ) -> TicketClaimButton:
         return cls(guild_id=int(match["guild_id"]), claimed=item.disabled)
@@ -845,7 +1062,7 @@ class TicketCloseButton(
     ui.DynamicItem[ui.Button],
     template=r"erlc:ticket:close:(?P<guild_id>\d+)",
 ):
-    """Persistent Close button on ticket welcome messages (staff or ticket owner)."""
+    """Persistent Close button on ticket welcome messages (opens confirmation & reason modal)."""
 
     def __init__(self, guild_id: int) -> None:
         super().__init__(
@@ -859,10 +1076,10 @@ class TicketCloseButton(
         self.guild_id = guild_id
 
     @classmethod
-    async def from_custom_id(
+    async def from_custom_id(  # type: ignore[override]
         cls,
         interaction: discord.Interaction,
-        item: ui.Button,
+        item: ui.Button[Any],
         match: re.Match[str],
     ) -> TicketCloseButton:
         return cls(guild_id=int(match["guild_id"]))
@@ -873,6 +1090,7 @@ class TicketCloseButton(
             bot,
             interaction,
             expected_guild_id=self.guild_id,
+            require_confirm=True,
         )
 
 
@@ -973,7 +1191,7 @@ class TicketPanelView(ui.LayoutView):
 
 
 def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
-    """Build the `/ticket` slash command group (`/ticket panel` and `/ticket close`)."""
+    """Build the `/ticket` slash command group."""
     group = app_commands.Group(
         name="ticket",
         description="Ticket support commands",
@@ -1052,7 +1270,260 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
         name="close",
         description="Close the current support ticket channel",
     )
-    async def ticket_close_cmd(interaction: discord.Interaction) -> None:
-        await close_ticket_for_interaction(bot, interaction)
+    @app_commands.describe(reason="Optional reason for closing this ticket")
+    async def ticket_close_cmd(
+        interaction: discord.Interaction,
+        reason: str | None = None,
+    ) -> None:
+        await close_ticket_for_interaction(
+            bot,
+            interaction,
+            close_reason=reason,
+            require_confirm=False,
+        )
+
+    @group.command(
+        name="add",
+        description="Add a member to the current support ticket channel (staff only)",
+    )
+    @app_commands.describe(member="Member to add to this ticket")
+    async def ticket_add_cmd(
+        interaction: discord.Interaction,
+        member: discord.Member,
+    ) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("Use this inside a server.", ephemeral=True)
+            return
+        channel = interaction.channel
+        parsed = parse_ticket_topic(getattr(channel, "topic", None))
+        if channel is None or parsed is None or not hasattr(channel, "set_permissions"):
+            await interaction.response.send_message(
+                "This can only be used inside an open ticket channel.",
+                ephemeral=True,
+            )
+            return
+        config = bot.config_store.get(interaction.guild.id)
+        if not _is_staff_authorized(interaction.user, config, category_key=parsed[1]):
+            await interaction.response.send_message(
+                "Only authorized staff can add members to tickets.",
+                ephemeral=True,
+            )
+            return
+        try:
+            await channel.set_permissions(  # type: ignore[union-attr]
+                member,
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                attach_files=True,
+                reason=f"Added to ticket by {interaction.user}",
+            )
+        except discord.HTTPException:
+            await interaction.response.send_message(
+                "Could not update channel permissions. Check my **Manage Channels** permission.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            f"✅ Added {member.mention} to this ticket."
+        )
+
+    @group.command(
+        name="remove",
+        description="Remove a member from the current support ticket channel (staff only)",
+    )
+    @app_commands.describe(member="Member to remove from this ticket")
+    async def ticket_remove_cmd(
+        interaction: discord.Interaction,
+        member: discord.Member,
+    ) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("Use this inside a server.", ephemeral=True)
+            return
+        channel = interaction.channel
+        parsed = parse_ticket_topic(getattr(channel, "topic", None))
+        if channel is None or parsed is None or not hasattr(channel, "set_permissions"):
+            await interaction.response.send_message(
+                "This can only be used inside an open ticket channel.",
+                ephemeral=True,
+            )
+            return
+        owner_id, category_key = parsed
+        config = bot.config_store.get(interaction.guild.id)
+        if not _is_staff_authorized(interaction.user, config, category_key=category_key):
+            await interaction.response.send_message(
+                "Only authorized staff can remove members from tickets.",
+                ephemeral=True,
+            )
+            return
+        if member.id == owner_id:
+            await interaction.response.send_message(
+                "You cannot remove the ticket owner from their own ticket.",
+                ephemeral=True,
+            )
+            return
+        try:
+            await channel.set_permissions(  # type: ignore[union-attr]
+                member,
+                overwrite=None,
+                reason=f"Removed from ticket by {interaction.user}",
+            )
+        except discord.HTTPException:
+            await interaction.response.send_message(
+                "Could not update channel permissions. Check my **Manage Channels** permission.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            f"✅ Removed {member.mention} from this ticket."
+        )
+
+    @group.command(
+        name="rename",
+        description="Rename the current support ticket channel (staff only)",
+    )
+    @app_commands.describe(name="New ticket channel name")
+    async def ticket_rename_cmd(
+        interaction: discord.Interaction,
+        name: str,
+    ) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("Use this inside a server.", ephemeral=True)
+            return
+        channel = interaction.channel
+        parsed = parse_ticket_topic(getattr(channel, "topic", None))
+        if channel is None or parsed is None or not hasattr(channel, "edit"):
+            await interaction.response.send_message(
+                "This can only be used inside an open ticket channel.",
+                ephemeral=True,
+            )
+            return
+        config = bot.config_store.get(interaction.guild.id)
+        if not _is_staff_authorized(interaction.user, config, category_key=parsed[1]):
+            await interaction.response.send_message(
+                "Only authorized staff can rename ticket channels.",
+                ephemeral=True,
+            )
+            return
+        slug = sanitize_username(name, fallback="ticket")
+        new_name = slug if slug.startswith("ticket-") else f"ticket-{slug}"
+        new_name = new_name[:100]
+        try:
+            await channel.edit(name=new_name, reason=f"Ticket renamed by {interaction.user}")  # type: ignore[union-attr]
+        except discord.HTTPException:
+            await interaction.response.send_message(
+                "Could not rename this ticket channel (Discord rate-limits channel renames to 2 per 10 minutes).",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            f"✏️ Renamed ticket channel to `#{new_name}`."
+        )
+
+    @group.command(
+        name="unclaim",
+        description="Release your claim on this support ticket (staff only)",
+    )
+    async def ticket_unclaim_cmd(interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("Use this inside a server.", ephemeral=True)
+            return
+        channel = interaction.channel
+        parsed = parse_ticket_topic(getattr(channel, "topic", None))
+        if channel is None or parsed is None:
+            await interaction.response.send_message(
+                "This can only be used inside an open ticket channel.",
+                ephemeral=True,
+            )
+            return
+        config = bot.config_store.get(interaction.guild.id)
+        if not _is_staff_authorized(interaction.user, config, category_key=parsed[1]):
+            await interaction.response.send_message(
+                "Only authorized staff can unclaim tickets.",
+                ephemeral=True,
+            )
+            return
+
+        bot_id = bot.user.id if bot.user is not None else None
+        welcome_msg = await _find_welcome_message(channel, bot_id)
+        if welcome_msg is not None and getattr(welcome_msg, "embeds", None):
+            updated_embed = _update_welcome_embed_status(
+                welcome_msg.embeds[0], "Open (Unclaimed)"
+            )
+            try:
+                await welcome_msg.edit(
+                    embed=updated_embed,
+                    view=TicketControlsView(guild_id=interaction.guild.id, claimed=False),
+                )
+            except discord.HTTPException:
+                pass
+
+        await interaction.response.send_message(
+            f"🔓 Ticket unclaimed by {interaction.user.mention}. Another staff member may now claim it."
+        )
+
+    @group.command(
+        name="transfer",
+        description="Transfer this support ticket to another staff member (staff only)",
+    )
+    @app_commands.describe(staff_member="Staff member to assign this ticket to")
+    async def ticket_transfer_cmd(
+        interaction: discord.Interaction,
+        staff_member: discord.Member,
+    ) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("Use this inside a server.", ephemeral=True)
+            return
+        channel = interaction.channel
+        parsed = parse_ticket_topic(getattr(channel, "topic", None))
+        if channel is None or parsed is None:
+            await interaction.response.send_message(
+                "This can only be used inside an open ticket channel.",
+                ephemeral=True,
+            )
+            return
+        config = bot.config_store.get(interaction.guild.id)
+        if not _is_staff_authorized(interaction.user, config, category_key=parsed[1]):
+            await interaction.response.send_message(
+                "Only authorized staff can transfer tickets.",
+                ephemeral=True,
+            )
+            return
+        if staff_member.bot:
+            await interaction.response.send_message(
+                "You cannot transfer a ticket to a bot.",
+                ephemeral=True,
+            )
+            return
+
+        if hasattr(channel, "set_permissions"):
+            try:
+                await channel.set_permissions(  # type: ignore[union-attr]
+                    staff_member,
+                    view_channel=True,
+                    send_messages=True,
+                    read_message_history=True,
+                    reason=f"Ticket transferred by {interaction.user}",
+                )
+            except discord.HTTPException:
+                pass
+
+        bot_id = bot.user.id if bot.user is not None else None
+        welcome_msg = await _find_welcome_message(channel, bot_id)
+        if welcome_msg is not None and getattr(welcome_msg, "embeds", None):
+            updated_embed = _update_welcome_embed_status(
+                welcome_msg.embeds[0], f"Claimed by {staff_member.mention}"
+            )
+            try:
+                await welcome_msg.edit(
+                    embed=updated_embed,
+                    view=TicketControlsView(guild_id=interaction.guild.id, claimed=True),
+                )
+            except discord.HTTPException:
+                pass
+
+        await interaction.response.send_message(
+            f"🔄 Ticket transferred to {staff_member.mention} by {interaction.user.mention}."
+        )
 
     return group

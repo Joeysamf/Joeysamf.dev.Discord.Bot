@@ -15,6 +15,7 @@ from discord import ui
 
 from erlc_bot.config import DEFAULT_STATUS_FOOTER, GuildConfig
 from erlc_bot.erlc_api import ERLC_GAME_ICON_URL, STAFF_PERMISSIONS, build_join_url
+from erlc_bot.utils import is_valid_http_url
 
 if TYPE_CHECKING:
     from erlc_bot.main import ErlcBot
@@ -31,13 +32,6 @@ MAX_BOT_AVATAR_BYTES = 8 * 1024 * 1024
 
 # Match common time patterns like "3:00 PM" or "15:00" and wrap in inline code pills
 _TIME_TOKEN_RE = re.compile(r"(?<!`)(\b\d{1,2}:\d{2}(?:\s?[AP]M)?\b)(?!`)", re.IGNORECASE)
-
-
-def is_valid_http_url(url: str | None) -> bool:
-    if not url:
-        return False
-    parsed = urlparse(url.strip())
-    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
 def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -291,6 +285,7 @@ class ServerStatusView(ui.LayoutView):
             )
         )
 
+        join_button: ui.Button[Any]
         if valid_join:
             join_button = ui.Button(
                 label="Join In-Game",
@@ -346,10 +341,10 @@ class VoteButton(
         self.guild_id = guild_id
 
     @classmethod
-    async def from_custom_id(
+    async def from_custom_id(  # type: ignore[override]
         cls,
         interaction: discord.Interaction,
-        item: ui.Button,
+        item: ui.Button[Any],
         match: re.Match[str],
     ) -> VoteButton:
         return cls(guild_id=int(match["guild_id"]))
@@ -373,6 +368,7 @@ class SessionView(ui.LayoutView):
         votes: int = 0,
         threshold: int | None = None,
         actor_id: int | None = None,
+        cohost_id: int | None = None,
     ) -> None:
         super().__init__(timeout=None)
 
@@ -437,11 +433,18 @@ class SessionView(ui.LayoutView):
         # Bottom Server + Code subline paired with Join Game / Vote button
         if state in {"up", "ended"}:
             code_label = f"Code: {join_key}" if valid_join else "Code: Unavailable"
-            subline = f"🎮 {code_label}"
+            parts = [f"🎮 {code_label}"]
+            if state == "up" and actor_id:
+                parts.append(f"Host: <@{actor_id}>")
+            if state == "up" and cohost_id:
+                parts.append(f"Co-Host: <@{cohost_id}>")
+            subline = " • ".join(parts)
         else:
             parts = [f"Target: {effective_threshold} votes"]
             if actor_id:
                 parts.append(f"Host: <@{actor_id}>")
+            if cohost_id:
+                parts.append(f"Co-Host: <@{cohost_id}>")
             subline = " • ".join(parts)
 
         info_text = f"**{server_name}**\n-# {subline}"
@@ -493,9 +496,12 @@ class SessionView(ui.LayoutView):
                 )
             )
         elif state in {"vote", "up"} and actor_id:
+            host_line = f"-# Hosted by: <@{actor_id}>"
+            if cohost_id:
+                host_line += f" • Co-Host: <@{cohost_id}>"
             self.add_item(
                 ui.Container(
-                    ui.TextDisplay(f"-# Hosted by: <@{actor_id}>"),
+                    ui.TextDisplay(host_line),
                 )
             )
 
@@ -508,7 +514,7 @@ class CredentialsModal(ui.Modal, title="ER:LC Server Credentials"):
         self.wizard = wizard
         has_existing = bool(existing and existing.has_credentials())
 
-        self.server_key = ui.TextInput(
+        self.server_key: ui.TextInput[CredentialsModal] = ui.TextInput(
             label="ER:LC Server API Key",
             placeholder=(
                 "Leave blank to keep existing key"
@@ -518,7 +524,7 @@ class CredentialsModal(ui.Modal, title="ER:LC Server Credentials"):
             required=not has_existing,
             max_length=256,
         )
-        self.authorization = ui.TextInput(
+        self.authorization: ui.TextInput[CredentialsModal] = ui.TextInput(
             label="ER:LC Bot Authorization Key",
             placeholder=(
                 "Leave blank to keep existing key"
@@ -585,12 +591,27 @@ class SetupWizardView(ui.View):
         self.selected_ticket_executive_role_ids: list[int] = (
             list(existing.ticket_executive_role_ids) if existing else []
         )
+        self.selected_command_channel_ids: list[int] = (
+            list(existing.command_channel_ids) if existing else []
+        )
+        self.selected_dj_role_ids: list[int] = (
+            list(existing.dj_role_ids) if existing else []
+        )
+        self.selected_erlc_log_channel_id: int | None = (
+            existing.erlc_log_channel_id if existing else None
+        )
+        self.selected_erlc_log_feeds: list[str] = (
+            list(existing.erlc_log_feeds) if existing else []
+        )
+        self.selected_shift_log_channel_id: int | None = (
+            existing.shift_log_channel_id if existing else None
+        )
 
     def main_prompt(self, note: str | None = None) -> str:
         base = (
             "Select your staff roles, live status & session channel, optional command log channel, "
             "optional ping roles, and click **Enter API Keys & Validate** "
-            "(or click **Extra Channels** / **Ticket Roles** to configure Feedback, Mod Scene VC, and Ticket access/pings):"
+            "(or click **Extra Channels** / **Ticket Roles** / **Music & Logs** for additional options):"
         )
         if note:
             return f"{note}\n\n{base}"
@@ -623,6 +644,22 @@ class SetupWizardView(ui.View):
                 else f"<#{self.selected_ticket_category_id}>"
             )
             parts.append(f"Ticket Category: {cat_label}")
+        if self.selected_command_channel_ids:
+            cmd_chans = " ".join(f"<#{cid}>" for cid in self.selected_command_channel_ids)
+            parts.append(f"Command Channels: {cmd_chans}")
+        return parts
+
+    def format_advanced_summary(self) -> list[str]:
+        parts: list[str] = []
+        if self.selected_dj_role_ids:
+            mentions = " ".join(f"<@&{rid}>" for rid in self.selected_dj_role_ids)
+            parts.append(f"DJ Roles: {mentions}")
+        if self.selected_erlc_log_channel_id is not None:
+            parts.append(f"ER:LC Log Feed Channel: <#{self.selected_erlc_log_channel_id}>")
+        if self.selected_erlc_log_feeds:
+            parts.append(f"ER:LC Feeds: `{', '.join(self.selected_erlc_log_feeds)}`")
+        if self.selected_shift_log_channel_id is not None:
+            parts.append(f"Shift Logs: <#{self.selected_shift_log_channel_id}>")
         return parts
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -744,6 +781,21 @@ class SetupWizardView(ui.View):
             view=roles_view,
         )
 
+    @ui.button(
+        label="Music & Logs",
+        style=discord.ButtonStyle.secondary,
+        emoji="📡",
+        row=4,
+    )
+    async def open_advanced_options(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        adv_view = SetupAdvancedView(self)
+        await interaction.response.edit_message(
+            content=adv_view.build_prompt(),
+            view=adv_view,
+        )
+
     async def finish_setup(
         self,
         interaction: discord.Interaction,
@@ -825,6 +877,11 @@ class SetupWizardView(ui.View):
         config.feedback_channel_id = self.selected_feedback_channel_id
         config.mod_scene_lobby_vc_id = self.selected_mod_scene_lobby_vc_id
         config.ticket_category_id = self.selected_ticket_category_id
+        config.command_channel_ids = list(dict.fromkeys(self.selected_command_channel_ids))
+        config.dj_role_ids = list(dict.fromkeys(self.selected_dj_role_ids))
+        config.erlc_log_channel_id = self.selected_erlc_log_channel_id
+        config.erlc_log_feeds = list(dict.fromkeys(self.selected_erlc_log_feeds))
+        config.shift_log_channel_id = self.selected_shift_log_channel_id
         config.ticket_general_role_ids = list(
             dict.fromkeys(self.selected_ticket_general_role_ids)
         )
@@ -866,15 +923,21 @@ class SetupWizardView(ui.View):
             if ticket_role_parts
             else ""
         )
+        adv_parts = self.format_advanced_summary()
+        adv_note = (
+            "\n**Music & Logs:** " + " • ".join(adv_parts)
+            if adv_parts
+            else ""
+        )
         await interaction.followup.send(
             f"✅ Verified connection to **{server_name}** and configured {channel.mention} "
-            f"for live status and session announcements{log_note}!{extra_note}{ticket_roles_note}",
+            f"for live status and session announcements{log_note}!{extra_note}{ticket_roles_note}{adv_note}",
             ephemeral=True,
         )
 
 
 class SetupExtraChannelsView(ui.View):
-    """Second page of /setup for optional Staff Feedback, Mod Scene Lobby VC, and Ticket Category."""
+    """Second page of /setup for Feedback, Mod Scene Lobby VC, Ticket Category, and Command Channels."""
 
     def __init__(self, wizard: SetupWizardView) -> None:
         super().__init__(timeout=600)
@@ -890,7 +953,7 @@ class SetupExtraChannelsView(ui.View):
         return (
             "🛠️ **Extra Channels Setup (Optional)**\n"
             "Select optional channels for **Staff Feedback**, **Create Mod Scene** lobby VC, "
-            "and **Ticket Support** category, then click **Save Extra Channels**:"
+            "**Ticket Support** category, and **Allowed Command Channels**, then click **Save Extra Channels**:"
             f"{current_line}"
         )
 
@@ -951,11 +1014,25 @@ class SetupExtraChannelsView(ui.View):
         )
         await interaction.response.defer()
 
+    @ui.select(
+        cls=ui.ChannelSelect,
+        channel_types=[discord.ChannelType.text],
+        placeholder="(Optional) Restrict ER:LC ; /command to specific channels",
+        min_values=0,
+        max_values=10,
+        row=3,
+    )
+    async def select_command_channels(
+        self, interaction: discord.Interaction, select: ui.ChannelSelect
+    ) -> None:
+        self.wizard.selected_command_channel_ids = [ch.id for ch in select.values]
+        await interaction.response.defer()
+
     @ui.button(
         label="Back to Main Setup",
         style=discord.ButtonStyle.secondary,
         emoji="⬅️",
-        row=3,
+        row=4,
     )
     async def back_to_main(
         self, interaction: discord.Interaction, button: ui.Button
@@ -969,7 +1046,7 @@ class SetupExtraChannelsView(ui.View):
         label="Save Extra Channels",
         style=discord.ButtonStyle.success,
         emoji="💾",
-        row=3,
+        row=4,
     )
     async def save_extra_channels(
         self, interaction: discord.Interaction, button: ui.Button
@@ -987,6 +1064,9 @@ class SetupExtraChannelsView(ui.View):
             self.wizard.existing.ticket_category_id = (
                 self.wizard.selected_ticket_category_id
             )
+            self.wizard.existing.command_channel_ids = list(
+                dict.fromkeys(self.wizard.selected_command_channel_ids)
+            )
             await self.wizard.bot.config_store.set_async(
                 self.wizard.guild.id, self.wizard.existing
             )
@@ -994,6 +1074,170 @@ class SetupExtraChannelsView(ui.View):
         else:
             note = (
                 f"✅ Stored extra channel selections ({detail}). "
+                "Finish by clicking **Enter API Keys & Validate** below."
+            )
+
+        await interaction.response.edit_message(
+            content=self.wizard.main_prompt(note=note),
+            view=self.wizard,
+        )
+
+
+class SetupAdvancedView(ui.View):
+    """Setup page for DJ roles, live ER:LC server log feeds, and shift log channel."""
+
+    def __init__(self, wizard: SetupWizardView) -> None:
+        super().__init__(timeout=600)
+        self.wizard = wizard
+
+    def build_prompt(self) -> str:
+        summary = self.wizard.format_advanced_summary()
+        current_line = (
+            "\n**Current selections:** " + " • ".join(summary)
+            if summary
+            else "\n**Current selections:** None configured yet"
+        )
+        return (
+            "📡 **Music DJ Roles & Live ER:LC Log Feeds (Optional)**\n"
+            "Configure optional **DJ Roles** (restrict music controls), **ER:LC Live Log Channel & Feeds**, "
+            "and **Staff Shift Log Channel**, then click **Save Music & Logs**:"
+            f"{current_line}"
+        )
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.wizard.author_id:
+            await interaction.response.send_message(
+                "Only the administrator who started `/setup` can use these controls.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    @ui.select(
+        cls=ui.RoleSelect,
+        placeholder="(Optional) Select DJ roles allowed to control music",
+        min_values=0,
+        max_values=10,
+        row=0,
+    )
+    async def select_dj_roles(
+        self, interaction: discord.Interaction, select: ui.RoleSelect
+    ) -> None:
+        self.wizard.selected_dj_role_ids = [r.id for r in select.values]
+        await interaction.response.defer()
+
+    @ui.select(
+        cls=ui.ChannelSelect,
+        channel_types=[discord.ChannelType.text],
+        placeholder="(Optional) Select ER:LC Live Server Log Feed channel",
+        min_values=0,
+        max_values=1,
+        row=1,
+    )
+    async def select_erlc_log_channel(
+        self, interaction: discord.Interaction, select: ui.ChannelSelect
+    ) -> None:
+        self.wizard.selected_erlc_log_channel_id = (
+            select.values[0].id if select.values else None
+        )
+        await interaction.response.defer()
+
+    @ui.select(
+        placeholder="(Optional) Choose ER:LC live log feeds to stream",
+        min_values=0,
+        max_values=4,
+        options=[
+            discord.SelectOption(
+                label="Join / Leave Logs",
+                value="joinlogs",
+                emoji="🚪",
+                description="Stream player joins and leaves from ER:LC",
+            ),
+            discord.SelectOption(
+                label="Kill Logs",
+                value="killlogs",
+                emoji="💀",
+                description="Stream in-game kill logs from ER:LC",
+            ),
+            discord.SelectOption(
+                label="In-Game Command Logs",
+                value="commandlogs",
+                emoji="⚙️",
+                description="Stream all in-game moderator commands",
+            ),
+            discord.SelectOption(
+                label="Mod Calls",
+                value="modcalls",
+                emoji="🚨",
+                description="Stream in-game player mod call requests",
+            ),
+        ],
+        row=2,
+    )
+    async def select_erlc_feeds(
+        self, interaction: discord.Interaction, select: ui.Select
+    ) -> None:
+        self.wizard.selected_erlc_log_feeds = list(select.values)
+        await interaction.response.defer()
+
+    @ui.select(
+        cls=ui.ChannelSelect,
+        channel_types=[discord.ChannelType.text],
+        placeholder="(Optional) Select Staff Shift log channel",
+        min_values=0,
+        max_values=1,
+        row=3,
+    )
+    async def select_shift_log_channel(
+        self, interaction: discord.Interaction, select: ui.ChannelSelect
+    ) -> None:
+        self.wizard.selected_shift_log_channel_id = (
+            select.values[0].id if select.values else None
+        )
+        await interaction.response.defer()
+
+    @ui.button(
+        label="Back to Main Setup",
+        style=discord.ButtonStyle.secondary,
+        emoji="⬅️",
+        row=4,
+    )
+    async def back_to_main(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        await interaction.response.edit_message(
+            content=self.wizard.main_prompt(),
+            view=self.wizard,
+        )
+
+    @ui.button(
+        label="Save Music & Logs",
+        style=discord.ButtonStyle.success,
+        emoji="💾",
+        row=4,
+    )
+    async def save_advanced(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        summary = self.wizard.format_advanced_summary()
+        detail = " • ".join(summary) if summary else "Cleared DJ roles & live log feed settings"
+
+        if self.wizard.existing is not None:
+            self.wizard.existing.dj_role_ids = list(
+                dict.fromkeys(self.wizard.selected_dj_role_ids)
+            )
+            self.wizard.existing.erlc_log_channel_id = self.wizard.selected_erlc_log_channel_id
+            self.wizard.existing.erlc_log_feeds = list(
+                dict.fromkeys(self.wizard.selected_erlc_log_feeds)
+            )
+            self.wizard.existing.shift_log_channel_id = self.wizard.selected_shift_log_channel_id
+            await self.wizard.bot.config_store.set_async(
+                self.wizard.guild.id, self.wizard.existing
+            )
+            note = f"✅ Saved music & log settings: {detail}."
+        else:
+            note = (
+                f"✅ Stored music & log selections ({detail}). "
                 "Finish by clicking **Enter API Keys & Validate** below."
             )
 
@@ -1133,21 +1377,21 @@ class CustomizeBannersModal(ui.Modal, title="Customize ER:LC Banners"):
         self.guild_id = guild_id
         self.config = config
 
-        self.status_banner_url = ui.TextInput(
+        self.status_banner_url: ui.TextInput[CustomizeBannersModal] = ui.TextInput(
             label="Session Status Banner URL (1200x250)",
             default=config.status_banner_url or "",
             placeholder="https://example.com/session-status-banner.png",
             required=False,
             max_length=500,
         )
-        self.session_banner_url = ui.TextInput(
+        self.session_banner_url: ui.TextInput[CustomizeBannersModal] = ui.TextInput(
             label="Server Startup Banner URL (1200x250)",
             default=config.session_banner_url or "",
             placeholder="https://example.com/server-startup-banner.png",
             required=False,
             max_length=500,
         )
-        self.shutdown_banner_url = ui.TextInput(
+        self.shutdown_banner_url: ui.TextInput[CustomizeBannersModal] = ui.TextInput(
             label="Server Shutdown Banner URL (1200x250)",
             default=config.shutdown_banner_url or "",
             placeholder="https://example.com/server-shutdown-banner.png",
@@ -1199,14 +1443,14 @@ class CustomizeSettingsModal(ui.Modal, title="Customize Vote, Schedule & Footer"
         self.guild_id = guild_id
         self.config = config
 
-        self.vote_threshold = ui.TextInput(
+        self.vote_threshold: ui.TextInput[CustomizeSettingsModal] = ui.TextInput(
             label="Session Vote Threshold for /ssv (1-100)",
             default=str(config.vote_threshold),
             placeholder="15",
             required=True,
             max_length=3,
         )
-        self.schedule_text = ui.TextInput(
+        self.schedule_text: ui.TextInput[CustomizeSettingsModal] = ui.TextInput(
             label="SSU Start Times (optional)",
             style=discord.TextStyle.paragraph,
             default=config.schedule_text or "",
@@ -1214,7 +1458,7 @@ class CustomizeSettingsModal(ui.Modal, title="Customize Vote, Schedule & Footer"
             required=False,
             max_length=500,
         )
-        self.status_footer_text = ui.TextInput(
+        self.status_footer_text: ui.TextInput[CustomizeSettingsModal] = ui.TextInput(
             label="Status Card Footer Notice (optional)",
             style=discord.TextStyle.paragraph,
             default=config.status_footer_text or "",
@@ -1262,14 +1506,14 @@ class CustomizeTicketsModal(ui.Modal, title="Customize Ticket Support Panel"):
         self.guild_id = guild_id
         self.config = config
 
-        self.ticket_banner_url = ui.TextInput(
+        self.ticket_banner_url: ui.TextInput[CustomizeTicketsModal] = ui.TextInput(
             label="Ticket Support Banner URL",
             default=config.ticket_banner_url or "",
             placeholder="https://example.com/ticket-support-banner.png",
             required=False,
             max_length=500,
         )
-        self.ticket_logo_url = ui.TextInput(
+        self.ticket_logo_url: ui.TextInput[CustomizeTicketsModal] = ui.TextInput(
             label="Ticket Bottom Logo URL",
             default=config.ticket_logo_url or "",
             placeholder="https://example.com/server-logo.png",
@@ -1314,14 +1558,14 @@ class CustomizeBotProfileModal(ui.Modal, title="Customize Server Bot Profile"):
         self.guild_id = guild_id
         self.config = config
 
-        self.bot_nickname = ui.TextInput(
+        self.bot_nickname: ui.TextInput[CustomizeBotProfileModal] = ui.TextInput(
             label="Bot Name in This Server (blank = default)",
             default=config.bot_nickname or "",
             placeholder="e.g. Pinal County Roleplay",
             required=False,
             max_length=32,
         )
-        self.bot_avatar_url = ui.TextInput(
+        self.bot_avatar_url: ui.TextInput[CustomizeBotProfileModal] = ui.TextInput(
             label="Bot Profile Picture URL (blank = default)",
             default=config.bot_avatar_url or "",
             placeholder="https://example.com/bot-avatar.png (PNG/JPG/GIF/WEBP)",
@@ -1486,3 +1730,95 @@ class CustomizeHubView(ui.View):
         await interaction.response.send_modal(
             CustomizeBotProfileModal(self.bot, self.guild_id, self.config)
         )
+
+    @ui.button(
+        label="Ticket Behavior Options",
+        style=discord.ButtonStyle.secondary,
+        emoji="📋",
+    )
+    async def edit_ticket_options(
+        self, interaction: discord.Interaction, button: ui.Button
+    ) -> None:
+        view = TicketOptionsView(self.bot, self.guild_id, self.author_id, self.config)
+        await interaction.response.edit_message(content=view.build_prompt(), view=view)
+
+
+class TicketOptionsView(ui.View):
+    """Toggle ticket limits (1 total vs 1 per category) and pre-open intake modal."""
+
+    def __init__(
+        self,
+        bot: ErlcBot,
+        guild_id: int,
+        author_id: int,
+        config: GuildConfig,
+    ) -> None:
+        super().__init__(timeout=300)
+        self.bot = bot
+        self.guild_id = guild_id
+        self.author_id = author_id
+        self.config = config
+        self._sync_labels()
+
+    def _sync_labels(self) -> None:
+        self.toggle_per_category.label = (
+            "Limit: 1 per Category"
+            if self.config.ticket_per_category_limit
+            else "Limit: 1 Total Ticket"
+        )
+        self.toggle_per_category.style = (
+            discord.ButtonStyle.success
+            if self.config.ticket_per_category_limit
+            else discord.ButtonStyle.secondary
+        )
+        self.toggle_modal.label = (
+            "Pre-Open Modal: ON"
+            if self.config.ticket_require_modal
+            else "Pre-Open Modal: OFF"
+        )
+        self.toggle_modal.style = (
+            discord.ButtonStyle.success
+            if self.config.ticket_require_modal
+            else discord.ButtonStyle.secondary
+        )
+
+    def build_prompt(self) -> str:
+        limit_desc = (
+            "1 open ticket **per category**"
+            if self.config.ticket_per_category_limit
+            else "1 open ticket **total** per user"
+        )
+        modal_desc = "**Enabled**" if self.config.ticket_require_modal else "**Disabled**"
+        return (
+            "📋 **Ticket Behavior Options**\n"
+            f"• **Open Ticket Limit:** {limit_desc}\n"
+            f"• **Pre-Open Intake Modal (Roblox username & subject):** {modal_desc}"
+        )
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Only the staff member who ran `/customize` can use these buttons.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    @ui.button(label="Limit: 1 Total Ticket", emoji="🔀", style=discord.ButtonStyle.secondary)
+    async def toggle_per_category(
+        self, interaction: discord.Interaction, button: ui.Button[TicketOptionsView]
+    ) -> None:
+        self.config.ticket_per_category_limit = not self.config.ticket_per_category_limit
+        await self.bot.config_store.save_async(self.guild_id)
+        self._sync_labels()
+        await interaction.response.edit_message(content=self.build_prompt(), view=self)
+
+    @ui.button(label="Pre-Open Modal: ON", emoji="📝", style=discord.ButtonStyle.success)
+    async def toggle_modal(
+        self, interaction: discord.Interaction, button: ui.Button[TicketOptionsView]
+    ) -> None:
+        self.config.ticket_require_modal = not self.config.ticket_require_modal
+        await self.bot.config_store.save_async(self.guild_id)
+        self._sync_labels()
+        await interaction.response.edit_message(content=self.build_prompt(), view=self)
+

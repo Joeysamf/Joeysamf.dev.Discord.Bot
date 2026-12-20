@@ -1,8 +1,8 @@
 [tool.poetry]
 name = "erlc-bot"
-version = "0.2.0"
-description = "A Discord bot for managing Emergency Response: Liberty County (ER:LC) private servers."
-authors = ["AJXD2 <aj@ajxd2.dev>"]
+version = "0.3.0"
+description = "A full-featured Discord bot for Emergency Response: Liberty County (ER:LC) servers with Components V2 panels, support tickets, transcripts dashboard, staff shifts, mod scenes, and music."
+authors = ["Joeysamf <https://github.com/Joeysamf>", "AJXD2 <aj@ajxd2.dev>"]
 license = "MIT"
 readme = "README.md"
 packages = [{ include = "erlc_bot" }]
@@ -21,9 +21,26 @@ davey = ">=0.1.6,<0.2"
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.0.0"
 pytest-asyncio = "^0.24.0"
+ruff = "^0.17.8"
+mypy = "^2.5.0"
 
 [tool.poetry.scripts]
 erlc-bot = "erlc_bot.main:main"
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
 
 [build-system]
 requires = ["poetry-core"]

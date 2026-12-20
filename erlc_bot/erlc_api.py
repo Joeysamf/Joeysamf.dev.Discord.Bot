@@ -11,8 +11,15 @@ import aiohttp
 
 logger = logging.getLogger(__name__)
 
-ERLC_COMMAND_URL = "https://api.erlc.gg/v2/server/command"
-ERLC_SERVER_URL = "https://api.erlc.gg/v2/server"
+ERLC_API_BASE = "https://api.erlc.gg/v2/server"
+ERLC_COMMAND_URL = f"{ERLC_API_BASE}/command"
+ERLC_SERVER_URL = ERLC_API_BASE
+ERLC_JOINLOGS_URL = f"{ERLC_API_BASE}/joinlogs"
+ERLC_KILLLOGS_URL = f"{ERLC_API_BASE}/killlogs"
+ERLC_COMMANDLOGS_URL = f"{ERLC_API_BASE}/commandlogs"
+ERLC_MODCALLS_URL = f"{ERLC_API_BASE}/modcalls"
+ERLC_BANS_URL = f"{ERLC_API_BASE}/bans"
+ERLC_VEHICLES_URL = f"{ERLC_API_BASE}/vehicles"
 ROBLOX_USER_URL = "https://users.roblox.com/v1/users/{}"
 ERLC_GAME_ICON_URL = (
     "https://tr.rbxcdn.com/180DAY-9b8420e17d4aab446e2c1410a2054c1b/"
@@ -26,6 +33,13 @@ STAFF_PERMISSIONS = frozenset(
         "Server Helper",
     }
 )
+
+FEED_PARAM_MAP: dict[str, tuple[str, str]] = {
+    "joinlogs": ("JoinLogs", "JoinLogs"),
+    "killlogs": ("KillLogs", "KillLogs"),
+    "commandlogs": ("CommandLogs", "CommandLogs"),
+    "modcalls": ("ModCalls", "ModCalls"),
+}
 
 
 def build_join_url(join_key: str) -> str:
@@ -83,6 +97,65 @@ class ErlcClient:
             return 0.0
         return remaining
 
+    async def _get_json(
+        self,
+        url: str,
+        authorization: str,
+        server_key: str,
+        *,
+        params: dict[str, str] | None = None,
+    ) -> tuple[bool, Any]:
+        cred_key = (authorization, server_key)
+        cooldown = self._check_cooldown(cred_key)
+        if cooldown > 0:
+            return (
+                False,
+                f"ER:LC API rate-limited. Retrying automatically in {int(cooldown) + 1}s.",
+            )
+
+        session = await self._get_session()
+        try:
+            async with session.get(
+                url,
+                params=params,
+                headers={
+                    "Authorization": authorization,
+                    "server-key": server_key,
+                },
+            ) as response:
+                try:
+                    data = await response.json(content_type=None)
+                except ValueError:
+                    data = None
+
+                if response.status == 200 and data is not None:
+                    self._rate_limit_until.pop(cred_key, None)
+                    return True, data
+
+                if response.status == 429:
+                    retry_after = _parse_retry_after(
+                        response.headers.get("Retry-After"), default=15.0
+                    )
+                    self._rate_limit_until[cred_key] = time.monotonic() + retry_after
+                    logger.warning(
+                        "ER:LC API returned 429 rate limit; backing off for %.1fs",
+                        retry_after,
+                    )
+                    return (
+                        False,
+                        f"ER:LC API rate-limited (429). Try again in {int(retry_after)}s.",
+                    )
+
+                message = (
+                    data.get("message", "Unexpected ER:LC API response")
+                    if isinstance(data, dict)
+                    else f"HTTP {response.status}"
+                )
+                return False, f"ER:LC API rejected request ({response.status}): {message}"
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            logger.exception("Could not contact the ER:LC API (%s)", url)
+            return False, "Could not contact the ER:LC API. Try again shortly."
+
     async def fetch_server_status(
         self,
         authorization: str,
@@ -120,59 +193,99 @@ class ErlcClient:
         finally:
             self._inflight_status.pop(cred_key, None)
 
+    async def fetch_server_details(
+        self,
+        authorization: str,
+        server_key: str,
+        *,
+        include_vehicles: bool = True,
+        include_bans: bool = True,
+        include_modcalls: bool = True,
+    ) -> dict[str, Any] | None:
+        """Fetch expanded ER:LC v2 server details in a single request."""
+        params: dict[str, str] = {"Players": "true", "Queue": "true"}
+        if include_vehicles:
+            params["Vehicles"] = "true"
+        if include_bans:
+            params["Bans"] = "true"
+        if include_modcalls:
+            params["ModCalls"] = "true"
+        ok, data = await self._get_json(
+            ERLC_SERVER_URL, authorization, server_key, params=params
+        )
+        return data if ok and isinstance(data, dict) else None
+
+    async def fetch_server_logs(
+        self,
+        authorization: str,
+        server_key: str,
+        feeds: list[str],
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Fetch one or more ER:LC v2 log feeds in a single batched server request."""
+        params: dict[str, str] = {}
+        active_feeds: list[str] = []
+        for feed in feeds:
+            mapping = FEED_PARAM_MAP.get(feed)
+            if mapping is not None:
+                params[mapping[0]] = "true"
+                active_feeds.append(feed)
+        if not params:
+            return {}
+
+        ok, data = await self._get_json(
+            ERLC_SERVER_URL, authorization, server_key, params=params
+        )
+        if not ok or not isinstance(data, dict):
+            return {}
+
+        out: dict[str, list[dict[str, Any]]] = {}
+        for feed in active_feeds:
+            resp_key = FEED_PARAM_MAP[feed][1]
+            raw = data.get(resp_key)
+            if isinstance(raw, list):
+                out[feed] = [entry for entry in raw if isinstance(entry, dict)]
+            else:
+                out[feed] = []
+        return out
+
+    async def fetch_join_logs(
+        self, authorization: str, server_key: str
+    ) -> list[dict[str, Any]]:
+        result = await self.fetch_server_logs(authorization, server_key, ["joinlogs"])
+        return result.get("joinlogs", [])
+
+    async def fetch_kill_logs(
+        self, authorization: str, server_key: str
+    ) -> list[dict[str, Any]]:
+        result = await self.fetch_server_logs(authorization, server_key, ["killlogs"])
+        return result.get("killlogs", [])
+
+    async def fetch_command_logs(
+        self, authorization: str, server_key: str
+    ) -> list[dict[str, Any]]:
+        result = await self.fetch_server_logs(authorization, server_key, ["commandlogs"])
+        return result.get("commandlogs", [])
+
+    async def fetch_mod_calls(
+        self, authorization: str, server_key: str
+    ) -> list[dict[str, Any]]:
+        result = await self.fetch_server_logs(authorization, server_key, ["modcalls"])
+        return result.get("modcalls", [])
+
     async def validate_credentials(
         self, authorization: str, server_key: str
     ) -> tuple[bool, dict[str, Any] | str]:
-        cred_key = (authorization, server_key)
-        cooldown = self._check_cooldown(cred_key)
-        if cooldown > 0:
-            return (
-                False,
-                f"ER:LC API rate-limited. Retrying automatically in {int(cooldown) + 1}s.",
-            )
-
-        session = await self._get_session()
-        try:
-            async with session.get(
-                ERLC_SERVER_URL,
-                params={"Queue": "true", "Players": "true"},
-                headers={
-                    "Authorization": authorization,
-                    "server-key": server_key,
-                },
-            ) as response:
-                try:
-                    data = await response.json(content_type=None)
-                except ValueError:
-                    data = None
-
-                if response.status == 200 and isinstance(data, dict):
-                    self._rate_limit_until.pop(cred_key, None)
-                    return True, data
-
-                if response.status == 429:
-                    retry_after = _parse_retry_after(
-                        response.headers.get("Retry-After"), default=15.0
-                    )
-                    self._rate_limit_until[cred_key] = time.monotonic() + retry_after
-                    logger.warning(
-                        "ER:LC API returned 429 rate limit; backing off for %.1fs",
-                        retry_after,
-                    )
-                    return (
-                        False,
-                        f"ER:LC API rate-limited (429). Try again in {int(retry_after)}s.",
-                    )
-
-                message = (
-                    data.get("message", "Unexpected ER:LC API response")
-                    if isinstance(data, dict)
-                    else f"HTTP {response.status}"
-                )
-                return False, f"ER:LC API rejected credentials ({response.status}): {message}"
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            logger.exception("Could not contact the ER:LC API")
-            return False, "Could not contact the ER:LC API. Try again shortly."
+        ok, data = await self._get_json(
+            ERLC_SERVER_URL,
+            authorization,
+            server_key,
+            params={"Queue": "true", "Players": "true"},
+        )
+        if ok and isinstance(data, dict):
+            return True, data
+        if isinstance(data, str):
+            return False, data.replace("rejected request", "rejected credentials")
+        return False, "Unexpected ER:LC API response"
 
     async def run_command(
         self, authorization: str, server_key: str, command: str
@@ -265,8 +378,8 @@ class ErlcClient:
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             return f"Roblox user {owner_id}"
 
-        name = user.get("name") if isinstance(user, dict) else None
-        if isinstance(name, str) and name:
-            self._remember_owner(owner_id, name)
-            return name
+        fetched_name = user.get("name") if isinstance(user, dict) else None
+        if isinstance(fetched_name, str) and fetched_name:
+            self._remember_owner(owner_id, fetched_name)
+            return fetched_name
         return f"Roblox user {owner_id}"

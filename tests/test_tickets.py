@@ -66,6 +66,8 @@ def _make_interaction(
         send_message=AsyncMock(),
         defer=AsyncMock(),
         edit_message=AsyncMock(),
+        send_modal=AsyncMock(),
+        is_done=lambda: False,
     )
     interaction.edit_original_response = AsyncMock()
     interaction.followup = SimpleNamespace(send=AsyncMock())
@@ -247,8 +249,10 @@ def test_dynamic_items_from_custom_id_and_registration(tmp_path: Path) -> None:
 
 
 def test_select_creates_ticket_channel_with_permissions_and_welcome(tmp_path: Path) -> None:
+    from erlc_bot.tickets import TicketOpenModal
+
     async def _run() -> None:
-        bot = ErlcBot(config_path=tmp_path / "guilds.json")
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
         cfg = GuildConfig(
             allowed_role_ids=[100, 200],
             server_name="Pinal County Roleplay",
@@ -286,6 +290,7 @@ def test_select_creates_ticket_channel_with_permissions_and_welcome(tmp_path: Pa
         panel_channel = SimpleNamespace(id=500, category=panel_category)
         user = _make_member(3001, "Alex_RP")
 
+        # 1. Selecting a category opens TicketOpenModal by default
         interaction = _make_interaction(
             client=bot,
             guild=guild,
@@ -295,8 +300,23 @@ def test_select_creates_ticket_channel_with_permissions_and_welcome(tmp_path: Pa
         )
         select = TicketCategorySelect(guild_id=42)
         await select.callback(interaction)
+        interaction.response.send_modal.assert_awaited_once()
+        modal = interaction.response.send_modal.call_args.args[0]
+        assert isinstance(modal, TicketOpenModal)
 
-        interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        modal.roblox_username._value = "AlexRP_RBLX"
+        modal.subject._value = "Missing store perk"
+        modal.details._value = "Order #12345 attached"
+
+        modal_ix = _make_interaction(
+            client=bot,
+            guild=guild,
+            channel=panel_channel,
+            user=user,
+        )
+        await modal.on_submit(modal_ix)
+
+        modal_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         guild.create_text_channel.assert_awaited_once()
         create_kwargs = guild.create_text_channel.call_args.kwargs
         assert create_kwargs["name"] == "ticket-exec-alex-rp"
@@ -320,14 +340,19 @@ def test_select_creates_ticket_channel_with_permissions_and_welcome(tmp_path: Pa
         assert "<@3001>" in send_kwargs["content"]
         assert "Executive Support" in send_kwargs["content"]
         assert isinstance(send_kwargs["embed"], discord.Embed)
+        field_map = {f.name: f.value for f in send_kwargs["embed"].fields}
+        assert field_map["Roblox Username"] == "`AlexRP_RBLX`"
+        assert field_map["Subject"] == "Missing store perk"
+        assert field_map["Details"] == "Order #12345 attached"
         assert isinstance(send_kwargs["view"], TicketControlsView)
         assert send_kwargs["view"].is_persistent()
 
-        interaction.edit_original_response.assert_awaited_once()
-        assert "<#9001>" in interaction.edit_original_response.call_args.kwargs["content"]
+        modal_ix.edit_original_response.assert_awaited_once()
+        assert "<#9001>" in modal_ix.edit_original_response.call_args.kwargs["content"]
 
-        # Verify fallback to panel channel's category when ticket_category_id is not set
+        # 2. When ticket_require_modal=False, fallback to panel category works directly
         setattr(cfg, "ticket_category_id", None)
+        cfg.ticket_require_modal = False
         guild.create_text_channel.reset_mock()
         interaction2 = _make_interaction(
             client=bot,
@@ -345,9 +370,12 @@ def test_select_creates_ticket_channel_with_permissions_and_welcome(tmp_path: Pa
 
 
 def test_select_prevents_duplicate_tickets(tmp_path: Path) -> None:
+    from erlc_bot.tickets import TicketOpenModal
+
     async def _run() -> None:
-        bot = ErlcBot(config_path=tmp_path / "guilds.json")
-        bot.config_store.set(42, GuildConfig(allowed_role_ids=[100]))
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        cfg = GuildConfig(allowed_role_ids=[100])
+        bot.config_store.set(42, cfg)
 
         existing_ticket = SimpleNamespace(
             id=8888,
@@ -374,13 +402,37 @@ def test_select_prevents_duplicate_tickets(tmp_path: Path) -> None:
             data={"values": ["internal_affairs"]},
         )
 
+        # Default (1 total): blocks opening a second ticket in another category
         await TicketCategorySelect(guild_id=42).callback(interaction)
-
         guild.create_text_channel.assert_not_awaited()
-        interaction.edit_original_response.assert_awaited_once()
-        reply = interaction.edit_original_response.call_args.kwargs["content"]
+        interaction.response.send_message.assert_awaited_once()
+        reply = interaction.response.send_message.call_args.args[0]
         assert "already have an open ticket" in reply
         assert "<#8888>" in reply
+
+        # With ticket_per_category_limit=True: allows different category, blocks same category
+        cfg.ticket_per_category_limit = True
+        interaction_same = _make_interaction(
+            client=bot,
+            guild=guild,
+            channel=SimpleNamespace(id=500, category=None),
+            user=user,
+            data={"values": ["general"]},
+        )
+        await TicketCategorySelect(guild_id=42).callback(interaction_same)
+        interaction_same.response.send_message.assert_awaited_once()
+        assert "General Support" in interaction_same.response.send_message.call_args.args[0]
+
+        interaction_other = _make_interaction(
+            client=bot,
+            guild=guild,
+            channel=SimpleNamespace(id=500, category=None),
+            user=user,
+            data={"values": ["internal_affairs"]},
+        )
+        await TicketCategorySelect(guild_id=42).callback(interaction_other)
+        interaction_other.response.send_modal.assert_awaited_once()
+        assert isinstance(interaction_other.response.send_modal.call_args.args[0], TicketOpenModal)
 
         await bot.close()
 
@@ -514,12 +566,24 @@ def test_close_button_and_slash_close_permissions_and_logging(tmp_path: Path) ->
         assert "Only authorized staff or the ticket owner" in inter_stranger.response.send_message.call_args.args[0]
         ticket_channel.delete.assert_not_awaited()
 
-        # 3. Ticket owner closes via Close button -> logs to log channel & deletes channel
+        # 3. Ticket owner clicks Close button -> opens TicketCloseModal -> logs reason & deletes channel
+        from erlc_bot.tickets import TicketCloseModal
+
         inter_owner = _make_interaction(
             client=bot, guild=guild, channel=ticket_channel, user=owner
         )
         await TicketCloseButton(guild_id=42).callback(inter_owner)
-        inter_owner.response.send_message.assert_awaited_once()
+        inter_owner.response.send_modal.assert_awaited_once()
+        close_modal = inter_owner.response.send_modal.call_args.args[0]
+        assert isinstance(close_modal, TicketCloseModal)
+        ticket_channel.delete.assert_not_awaited()
+
+        close_modal.reason_input._value = "Issue resolved quickly"
+        inter_confirm = _make_interaction(
+            client=bot, guild=guild, channel=ticket_channel, user=owner
+        )
+        await close_modal.on_submit(inter_confirm)
+        inter_confirm.response.send_message.assert_awaited_once()
         ticket_channel.delete.assert_awaited_once()
         log_channel.send.assert_awaited_once()
         log_embed = log_channel.send.call_args.kwargs["embed"]
@@ -528,18 +592,20 @@ def test_close_button_and_slash_close_permissions_and_logging(tmp_path: Path) ->
         assert fields["Channel"] == "`#ticket-general-ticketowner`"
         assert fields["Ticket Owner"] == "<@3001>"
         assert "<@3001>" in fields["Closed By"]
+        assert fields["Reason"] == "Issue resolved quickly"
 
-        # 4. Authorized staff closes via /ticket close
+        # 4. Authorized staff closes via /ticket close with optional reason
         ticket_channel.delete.reset_mock()
         log_channel.send.reset_mock()
         inter_staff = _make_interaction(
             client=bot, guild=guild, channel=ticket_channel, user=staff
         )
-        await close_cmd.callback(inter_staff)  # type: ignore[misc]
+        await close_cmd.callback(inter_staff, "Duplicate ticket")  # type: ignore[misc]
         ticket_channel.delete.assert_awaited_once()
         log_channel.send.assert_awaited_once()
         staff_fields = {f.name: f.value for f in log_channel.send.call_args.kwargs["embed"].fields}
         assert "<@4001>" in staff_fields["Closed By"]
+        assert staff_fields["Reason"] == "Duplicate ticket"
 
         await bot.close()
 
@@ -678,6 +744,15 @@ def test_category_ticket_roles_visibility_pings_claim_and_setup(tmp_path: Path) 
             data={"values": ["internal_affairs"]},
         )
         await TicketCategorySelect(guild_id=42).callback(ia_inter)
+        ia_modal = ia_inter.response.send_modal.call_args.args[0]
+        ia_modal.subject._value = "Staff misconduct inquiry"
+        ia_submit_ix = _make_interaction(
+            client=bot,
+            guild=guild,
+            channel=SimpleNamespace(id=500, category=None),
+            user=opener,
+        )
+        await ia_modal.on_submit(ia_submit_ix)
 
         overwrites = guild.create_text_channel.call_args.kwargs["overwrites"]
         assert ia_role in overwrites and overwrites[ia_role].view_channel is True
@@ -732,6 +807,94 @@ def test_category_ticket_roles_visibility_pings_claim_and_setup(tmp_path: Path) 
         assert reloaded2.ticket_general_role_ids == [301, 302]
         assert reloaded2.ticket_ia_role_ids == [303]
         assert reloaded2.ticket_executive_role_ids == [304]
+
+        await bot.close()
+
+    asyncio.run(_run())
+
+
+def test_ticket_lifecycle_commands(tmp_path: Path) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        bot.config_store.set(42, GuildConfig(allowed_role_ids=[100]))
+        bot._connection.user = SimpleNamespace(id=99999)  # type: ignore[assignment]
+
+        group = build_ticket_group(bot)
+        add_cmd = group.get_command("add")
+        remove_cmd = group.get_command("remove")
+        rename_cmd = group.get_command("rename")
+        unclaim_cmd = group.get_command("unclaim")
+        transfer_cmd = group.get_command("transfer")
+        assert all(c is not None for c in (add_cmd, remove_cmd, rename_cmd, unclaim_cmd, transfer_cmd))
+
+        owner = _make_member(3001, "Citizen")
+        guest = _make_member(3002, "Witness")
+        staff1 = _make_member(4001, "ModOne", role_ids=[100])
+        staff2 = _make_member(4002, "ModTwo", role_ids=[100])
+
+        welcome_embed = build_ticket_welcome_embed(
+            user=owner,
+            category=SimpleNamespace(key="general", label="General Support", emoji="🏠"),  # type: ignore[arg-type]
+            server_name="PCRP",
+        )
+        welcome_msg = SimpleNamespace(
+            author=SimpleNamespace(id=99999),
+            embeds=[welcome_embed],
+            edit=AsyncMock(),
+        )
+
+        async def _fake_history(*, limit: int = 15, oldest_first: bool = True):
+            yield welcome_msg
+
+        ticket_channel = SimpleNamespace(
+            id=9001,
+            name="ticket-general-citizen",
+            topic="ticket_owner:3001 | category:general",
+            set_permissions=AsyncMock(),
+            edit=AsyncMock(),
+            history=_fake_history,
+        )
+        guild = SimpleNamespace(id=42)
+
+        # 1. /ticket add
+        ix_add = _make_interaction(client=bot, guild=guild, channel=ticket_channel, user=staff1)
+        await add_cmd.callback(ix_add, guest)  # type: ignore[misc,union-attr]
+        ticket_channel.set_permissions.assert_awaited_once()
+        ix_add.response.send_message.assert_awaited_once()
+        assert "<@3002>" in ix_add.response.send_message.call_args.args[0]
+
+        # 2. /ticket remove refuses removing owner, allows removing guest
+        ix_rem_owner = _make_interaction(client=bot, guild=guild, channel=ticket_channel, user=staff1)
+        await remove_cmd.callback(ix_rem_owner, owner)  # type: ignore[misc,union-attr]
+        assert "cannot remove the ticket owner" in ix_rem_owner.response.send_message.call_args.args[0]
+
+        ticket_channel.set_permissions.reset_mock()
+        ix_rem_guest = _make_interaction(client=bot, guild=guild, channel=ticket_channel, user=staff1)
+        await remove_cmd.callback(ix_rem_guest, guest)  # type: ignore[misc,union-attr]
+        ticket_channel.set_permissions.assert_awaited_once()
+        assert ticket_channel.set_permissions.call_args.kwargs["overwrite"] is None
+
+        # 3. /ticket rename prefixes with ticket-
+        ix_ren = _make_interaction(client=bot, guild=guild, channel=ticket_channel, user=staff1)
+        await rename_cmd.callback(ix_ren, "Order Refund #55")  # type: ignore[misc,union-attr]
+        ticket_channel.edit.assert_awaited_once()
+        assert ticket_channel.edit.call_args.kwargs["name"] == "ticket-order-refund-55"
+
+        # 4. /ticket transfer updates welcome embed & permissions
+        welcome_msg.edit.reset_mock()
+        ix_tx = _make_interaction(client=bot, guild=guild, channel=ticket_channel, user=staff1)
+        await transfer_cmd.callback(ix_tx, staff2)  # type: ignore[misc,union-attr]
+        welcome_msg.edit.assert_awaited_once()
+        tx_embed = welcome_msg.edit.call_args.kwargs["embed"]
+        assert any("<@4002>" in f.value for f in tx_embed.fields if f.name == "Status")
+
+        # 5. /ticket unclaim resets status to Open (Unclaimed)
+        welcome_msg.edit.reset_mock()
+        ix_unc = _make_interaction(client=bot, guild=guild, channel=ticket_channel, user=staff2)
+        await unclaim_cmd.callback(ix_unc)  # type: ignore[misc,union-attr]
+        welcome_msg.edit.assert_awaited_once()
+        unc_embed = welcome_msg.edit.call_args.kwargs["embed"]
+        assert any(f.value == "Open (Unclaimed)" for f in unc_embed.fields if f.name == "Status")
 
         await bot.close()
 
