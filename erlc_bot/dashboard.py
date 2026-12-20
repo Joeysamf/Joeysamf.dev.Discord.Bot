@@ -4,28 +4,32 @@ import hashlib
 import hmac
 import html
 import logging
+import mimetypes
 import os
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import aiohttp
 from aiohttp import web
 import discord
 
+from erlc_bot.config import GuildConfig, VALID_ERLC_LOG_FEEDS
+from erlc_bot.erlc_api import build_join_url
 from erlc_bot.tickets import (
     TICKET_CATEGORIES,
     _get_category_ticket_role_ids,
     parse_ticket_topic,
 )
 from erlc_bot.transcripts import (
-    TicketTranscript,
     _format_iso_display,
     get_dashboard_base_url,
     render_transcript_html,
 )
+from erlc_bot.utils import is_valid_http_url
+from erlc_bot.views import count_staff_players
 
 if TYPE_CHECKING:
     from erlc_bot.main import ErlcBot
@@ -37,11 +41,28 @@ DISCORD_OAUTH_AUTHORIZE = "https://discord.com/oauth2/authorize"
 DISCORD_OAUTH_TOKEN = f"{DISCORD_API_BASE}/oauth2/token"
 SESSION_COOKIE_NAME = "erlc_dash_session"
 STATE_COOKIE_NAME = "erlc_oauth_state"
+NEXT_COOKIE_NAME = "erlc_oauth_next"
 SESSION_TTL_SECONDS = 60 * 60 * 12  # 12 hours
 DEFAULT_DASHBOARD_HOST = "0.0.0.0"
 DEFAULT_DASHBOARD_PORT = 8787
 MANAGE_GUILD_BIT = 0x20
 ADMINISTRATOR_BIT = 0x8
+TRANSCRIPTS_PER_PAGE = 20
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'self'; "
+        "img-src 'self' https: data:; "
+        "style-src 'self' 'unsafe-inline'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    ),
+}
 
 
 @dataclass
@@ -53,6 +74,7 @@ class DashboardSession:
     avatar_url: str | None
     guilds: list[dict[str, Any]]
     expires_at: float
+    csrf_token: str = field(default_factory=lambda: secrets.token_urlsafe(24))
 
 
 def _discord_avatar_url(user_id: int | str, avatar_hash: str | None) -> str | None:
@@ -77,6 +99,30 @@ def _has_manage_guild_perm(oauth_guild: dict[str, Any]) -> bool:
     except (TypeError, ValueError):
         return False
     return bool((perms & ADMINISTRATOR_BIT) or (perms & MANAGE_GUILD_BIT))
+
+
+def _safe_next_path(raw: str | None) -> str:
+    if not raw:
+        return "/dashboard"
+    cleaned = raw.strip()
+    if cleaned.startswith("/") and not cleaned.startswith("//") and "\n" not in cleaned and "\r" not in cleaned:
+        return cleaned
+    return "/dashboard"
+
+
+@web.middleware
+async def _security_headers_middleware(
+    request: web.Request, handler: Any
+) -> web.StreamResponse:
+    try:
+        response = await handler(request)
+    except web.HTTPException as exc:
+        for k, v in SECURITY_HEADERS.items():
+            exc.headers.setdefault(k, v)
+        raise
+    for k, v in SECURITY_HEADERS.items():
+        response.headers.setdefault(k, v)
+    return response
 
 
 def _layout_page(
@@ -180,10 +226,19 @@ def _layout_page(
     .grid {{
       display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px;
     }}
+    .stats-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px;
+      margin-bottom: 24px;
+    }}
+    .stat-card {{
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+    }}
+    .stat-label {{ font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }}
+    .stat-value {{ font-size: 20px; font-weight: 700; margin-top: 4px; }}
     .card {{
       background: var(--surface); border: 1px solid var(--border);
       border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 14px;
-      transition: border-color .15s, transform .15s;
+      transition: border-color .15s, transform .1s;
     }}
     .card-clickable:hover {{ border-color: var(--accent); transform: translateY(-2px); }}
     .card-top {{ display: flex; align-items: center; gap: 12px; }}
@@ -216,10 +271,11 @@ def _layout_page(
       background: var(--surface); border: 1px dashed var(--border); border-radius: 14px;
       padding: 28px; text-align: center; color: var(--muted);
     }}
-    .filter-row {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+    .filter-row {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }}
     .filter-btn {{
       background: var(--surface); border: 1px solid var(--border); color: var(--muted);
       padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer;
+      text-decoration: none; display: inline-flex; align-items: center;
     }}
     .filter-btn.active, .filter-btn:hover {{
       border-color: var(--accent); color: var(--text); background: rgba(235, 88, 22, 0.16);
@@ -228,11 +284,37 @@ def _layout_page(
       background: rgba(235, 88, 22, 0.12); border: 1px solid rgba(235, 88, 22, 0.4);
       border-radius: 12px; padding: 16px 18px; margin-bottom: 20px; font-size: 14px;
     }}
+    .alert-ok {{
+      background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.4); color: #bbf7d0;
+    }}
+    .search-bar {{
+      display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+    }}
+    .input, textarea.input {{
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 12px; font-size: 14px; font-family: inherit;
+    }}
+    .input:focus {{ outline: none; border-color: var(--accent); }}
+    .form-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px;
+    }}
+    .field label {{
+      display: block; font-size: 12px; font-weight: 600; color: var(--muted);
+      margin-bottom: 6px; text-transform: uppercase; letter-spacing: .04em;
+    }}
+    .field .input {{ width: 100%; }}
+    .checks {{ display: flex; gap: 14px; flex-wrap: wrap; padding-top: 4px; }}
+    .checks label {{ display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); text-transform: none; letter-spacing: 0; margin: 0; }}
+    .pagination {{ display: flex; justify-content: space-between; align-items: center; margin-top: 14px; gap: 12px; flex-wrap: wrap; }}
+    details.config-panel > summary {{
+      cursor: pointer; font-weight: 700; font-size: 16px; list-style: none;
+      display: flex; align-items: center; justify-content: space-between;
+    }}
   </style>
 </head>
 <body>
   <nav class="nav">
-    <a class="brand" href="/"><span class="brand-dot"></span> Joeysamf.dev Ticket Dashboard</a>
+    <a class="brand" href="/"><span class="brand-dot"></span> Joeysamf.dev Bot Dashboard</a>
     {nav_right}
   </nav>
   <main class="container">
@@ -243,7 +325,7 @@ def _layout_page(
 
 
 class TicketDashboardServer:
-    """Embedded aiohttp web server for Discord OAuth2 ticket dashboard & transcripts."""
+    """Embedded aiohttp web server for Discord OAuth2 dashboard, ER:LC config & transcripts."""
 
     def __init__(
         self,
@@ -298,18 +380,77 @@ class TicketDashboardServer:
             return value
         return None
 
-    def _get_session(self, request: web.Request) -> DashboardSession | None:
+    def sign_transcript_share(self, transcript_id: str) -> str:
+        """Create an HMAC signature allowing explicit read-only sharing of one transcript."""
+        return hmac.new(
+            self._signing_key(),
+            f"share:{transcript_id}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()[:32]
+
+    def _verify_transcript_share(self, transcript_id: str, token: str | None) -> bool:
+        if not token:
+            return False
+        expected = self.sign_transcript_share(transcript_id)
+        return hmac.compare_digest(token.strip(), expected)
+
+    async def _save_session(self, session: DashboardSession) -> None:
+        self._sessions[session.session_id] = session
+        db = getattr(self.bot, "db", None)
+        if db is not None:
+            await db.run(
+                db.save_session,
+                session_id=session.session_id,
+                user_id=session.user_id,
+                username=session.username,
+                global_name=session.global_name,
+                avatar_url=session.avatar_url,
+                guilds=session.guilds,
+                csrf_token=session.csrf_token,
+                expires_at=session.expires_at,
+            )
+
+    async def _get_session_async(self, request: web.Request) -> DashboardSession | None:
         raw = request.cookies.get(SESSION_COOKIE_NAME)
         sid = self._verify_token(raw)
         if not sid:
             return None
+
         session = self._sessions.get(sid)
-        if session is None:
+        if session is not None:
+            if session.expires_at < time.time():
+                self._sessions.pop(sid, None)
+                db = getattr(self.bot, "db", None)
+                if db is not None:
+                    await db.run(db.delete_session, sid)
+                return None
+            return session
+
+        db = getattr(self.bot, "db", None)
+        if db is None:
             return None
-        if session.expires_at < time.time():
-            self._sessions.pop(sid, None)
+
+        row = await db.run(db.get_session, sid)
+        if row is None:
             return None
-        return session
+        loaded = DashboardSession(
+            session_id=row["session_id"],
+            user_id=row["user_id"],
+            username=row["username"],
+            global_name=row["global_name"],
+            avatar_url=row["avatar_url"],
+            guilds=row["guilds"],
+            expires_at=row["expires_at"],
+            csrf_token=row["csrf_token"],
+        )
+        self._sessions[sid] = loaded
+        return loaded
+
+    async def _delete_session(self, sid: str) -> None:
+        self._sessions.pop(sid, None)
+        db = getattr(self.bot, "db", None)
+        if db is not None:
+            await db.run(db.delete_session, sid)
 
     def _prune_expired(self) -> None:
         now = time.time()
@@ -319,7 +460,7 @@ class TicketDashboardServer:
             self._oauth_states.pop(st, None)
 
     def _build_app(self) -> web.Application:
-        app = web.Application()
+        app = web.Application(middlewares=[_security_headers_middleware])
         app.router.add_get("/", self.handle_home)
         app.router.add_get("/health", self.handle_health)
         app.router.add_get("/auth/login", self.handle_login)
@@ -327,7 +468,12 @@ class TicketDashboardServer:
         app.router.add_get("/auth/logout", self.handle_logout)
         app.router.add_get("/dashboard", self.handle_server_list)
         app.router.add_get("/dashboard/{guild_id}", self.handle_guild_dashboard)
+        app.router.add_post("/dashboard/{guild_id}/settings", self.handle_update_settings)
         app.router.add_get("/transcript/{transcript_id}", self.handle_transcript)
+        app.router.add_get(
+            "/transcript/{transcript_id}/asset/{asset_name}",
+            self.handle_transcript_asset,
+        )
         return app
 
     async def start(self) -> None:
@@ -338,7 +484,7 @@ class TicketDashboardServer:
         self._site = web.TCPSite(self._runner, self.host, self.port)
         await self._site.start()
         logger.info(
-            "Ticket dashboard listening on http://%s:%s (public URL: %s)",
+            "Bot dashboard listening on http://%s:%s (public URL: %s)",
             self.host,
             self.port,
             self.base_url,
@@ -354,16 +500,16 @@ class TicketDashboardServer:
         return web.json_response({"ok": True, "guilds": len(self.bot.guilds)})
 
     async def handle_home(self, request: web.Request) -> web.StreamResponse:
-        session = self._get_session(request)
+        session = await self._get_session_async(request)
         if session is not None:
             raise web.HTTPFound("/dashboard")
 
         body = """
         <section class="hero">
-          <h1>Support Tickets &amp; Transcripts</h1>
+          <h1>ER:LC Bot &amp; Ticket Dashboard</h1>
           <p>
-            Sign in with your Discord account to view your servers, monitor open support tickets in real time,
-            and browse closed ticket transcripts.
+            Sign in with your Discord account to manage your ER:LC server configuration, monitor live status
+            and open support tickets, and search archived ticket transcripts.
           </p>
           <a class="btn btn-primary" href="/auth/login" style="font-size:16px;padding:13px 24px;">
             Log in with Discord
@@ -371,7 +517,7 @@ class TicketDashboardServer:
         </section>
         """
         return web.Response(
-            text=_layout_page(title="Ticket Dashboard — joeysamf.dev", body_html=body),
+            text=_layout_page(title="Bot Dashboard — joeysamf.dev", body_html=body),
             content_type="text/html",
         )
 
@@ -397,9 +543,15 @@ class TicketDashboardServer:
             )
 
         self._prune_expired()
+        db = getattr(self.bot, "db", None)
+        if db is not None:
+            await db.run(db.prune_expired_sessions)
+
         state = secrets.token_urlsafe(24)
         self._oauth_states[state] = time.time() + 600
         redirect_uri = f"{self.base_url}/auth/callback"
+        next_path = _safe_next_path(request.query.get("next"))
+
         params = urlencode(
             {
                 "client_id": client_id,
@@ -410,12 +562,21 @@ class TicketDashboardServer:
             }
         )
         resp = web.HTTPFound(f"{DISCORD_OAUTH_AUTHORIZE}?{params}")
+        secure = self.base_url.startswith("https://")
         resp.set_cookie(
             STATE_COOKIE_NAME,
             self._sign_token(state),
             httponly=True,
             samesite="Lax",
-            secure=self.base_url.startswith("https://"),
+            secure=secure,
+            max_age=600,
+        )
+        resp.set_cookie(
+            NEXT_COOKIE_NAME,
+            self._sign_token(next_path),
+            httponly=True,
+            samesite="Lax",
+            secure=secure,
             max_age=600,
         )
         raise resp
@@ -496,7 +657,7 @@ class TicketDashboardServer:
         guilds_list = [g for g in guilds_data if isinstance(g, dict)] if isinstance(guilds_data, list) else []
 
         sid = secrets.token_urlsafe(24)
-        self._sessions[sid] = DashboardSession(
+        session = DashboardSession(
             session_id=sid,
             user_id=uid,
             username=username,
@@ -505,9 +666,14 @@ class TicketDashboardServer:
             guilds=guilds_list,
             expires_at=time.time() + SESSION_TTL_SECONDS,
         )
+        await self._save_session(session)
 
-        resp = web.HTTPFound("/dashboard")
+        next_target = _safe_next_path(
+            self._verify_token(request.cookies.get(NEXT_COOKIE_NAME))
+        )
+        resp = web.HTTPFound(next_target)
         resp.del_cookie(STATE_COOKIE_NAME)
+        resp.del_cookie(NEXT_COOKIE_NAME)
         resp.set_cookie(
             SESSION_COOKIE_NAME,
             self._sign_token(sid),
@@ -522,48 +688,72 @@ class TicketDashboardServer:
         raw = request.cookies.get(SESSION_COOKIE_NAME)
         sid = self._verify_token(raw)
         if sid:
-            self._sessions.pop(sid, None)
+            await self._delete_session(sid)
         resp = web.HTTPFound("/")
         resp.del_cookie(SESSION_COOKIE_NAME)
         raise resp
 
-    def _allowed_categories_for_user(
+    async def _resolve_guild_member(
+        self, guild: discord.Guild, user_id: int
+    ) -> tuple[discord.Member | None, bool]:
+        """Return ``(member, fetch_attempted_and_missing)`` using cache + REST fallback."""
+        member = guild.get_member(user_id) if hasattr(guild, "get_member") else None
+        if member is not None:
+            return member, False
+
+        fetch_fn = getattr(guild, "fetch_member", None)
+        if callable(fetch_fn):
+            try:
+                fetched = await fetch_fn(user_id)
+                return fetched, False
+            except discord.NotFound:
+                return None, True
+            except discord.HTTPException:
+                return None, False
+        return None, False
+
+    async def _allowed_categories_for_user_async(
         self,
         guild: discord.Guild,
         user_id: int,
-        oauth_guild: dict[str, Any],
-    ) -> tuple[bool, set[str] | None]:
-        """Return ``(is_staff, allowed_categories)``.
+        oauth_guild: dict[str, Any] | None,
+    ) -> tuple[bool, bool, set[str] | None]:
+        """Return ``(is_admin, is_staff, allowed_categories)`` verified against live guild state.
 
         ``allowed_categories is None`` means full staff/admin visibility across all categories.
         An empty set means regular member (only sees tickets they opened).
         """
-        if _has_manage_guild_perm(oauth_guild):
-            return True, None
+        member, confirmed_not_in_guild = await self._resolve_guild_member(guild, user_id)
 
-        config = self.bot.config_store.get(guild.id)
-        member = guild.get_member(user_id) if hasattr(guild, "get_member") else None
-        if member is None:
-            return False, set()
+        if confirmed_not_in_guild:
+            return False, False, set()
 
-        if getattr(member.guild_permissions, "manage_guild", False) or getattr(
-            member.guild_permissions, "administrator", False
-        ):
-            return True, None
+        # Live member object is authoritative so demoted staff lose access immediately
+        if member is not None:
+            if getattr(member.guild_permissions, "manage_guild", False) or getattr(
+                member.guild_permissions, "administrator", False
+            ):
+                return True, True, None
 
-        member_role_ids = {r.id for r in getattr(member, "roles", [])}
-        allowed: set[str] = set()
-        for cat_key in TICKET_CATEGORIES:
-            cat_roles = _get_category_ticket_role_ids(config, cat_key)
-            if cat_roles:
-                if member_role_ids.intersection(cat_roles):
+            config = self.bot.config_store.get(guild.id)
+            member_role_ids = {r.id for r in getattr(member, "roles", [])}
+            allowed: set[str] = set()
+            for cat_key in TICKET_CATEGORIES:
+                cat_roles = _get_category_ticket_role_ids(config, cat_key)
+                if cat_roles:
+                    if member_role_ids.intersection(cat_roles):
+                        allowed.add(cat_key)
+                elif config is not None and config.is_authorized(member):
                     allowed.add(cat_key)
-            elif config is not None and config.is_authorized(member):
-                allowed.add(cat_key)
 
-        if allowed:
-            return True, allowed
-        return False, set()
+            if allowed:
+                return False, True, allowed
+            return False, False, set()
+
+        # Fallback only if guild doesn't expose fetch_member (e.g., partial cache / test stub)
+        if oauth_guild is not None and _has_manage_guild_perm(oauth_guild):
+            return True, True, None
+        return False, False, set()
 
     def _collect_open_tickets(
         self,
@@ -571,6 +761,7 @@ class TicketDashboardServer:
         *,
         user_id: int,
         allowed_categories: set[str] | None,
+        category_filter: str = "all",
     ) -> list[dict[str, Any]]:
         tickets: list[dict[str, Any]] = []
         for ch in getattr(guild, "text_channels", None) or []:
@@ -579,6 +770,8 @@ class TicketDashboardServer:
                 continue
             owner_id, cat_key = parsed
             if allowed_categories is not None and owner_id != user_id and cat_key not in allowed_categories:
+                continue
+            if category_filter != "all" and cat_key != category_filter:
                 continue
             cat = TICKET_CATEGORIES.get(cat_key)
             owner_member = guild.get_member(owner_id) if hasattr(guild, "get_member") else None
@@ -605,7 +798,7 @@ class TicketDashboardServer:
         return tickets
 
     async def handle_server_list(self, request: web.Request) -> web.StreamResponse:
-        session = self._get_session(request)
+        session = await self._get_session_async(request)
         if session is None:
             raise web.HTTPFound("/")
 
@@ -634,17 +827,27 @@ class TicketDashboardServer:
                 if icon_url
                 else f'<div class="guild-fallback">{html.escape((str(og.get("name") or "?"))[:2].upper())}</div>'
             )
-            is_staff, allowed_cats = self._allowed_categories_for_user(bg, session.user_id, og)
+            is_admin, is_staff, allowed_cats = await self._allowed_categories_for_user_async(
+                bg, session.user_id, og
+            )
             open_count = len(
                 self._collect_open_tickets(bg, user_id=session.user_id, allowed_categories=allowed_cats)
             )
-            closed_count = len(
-                self.bot.transcript_store.list_for_guild(
-                    bg.id,
-                    owner_id=None if is_staff else session.user_id,
-                )
+            _, closed_count = await self.bot.transcript_store.list_for_guild_async(
+                bg.id,
+                owner_id=None if is_staff else session.user_id,
+                allowed_categories=allowed_cats,
+                viewer_user_id=session.user_id,
+                page=1,
+                per_page=1,
             )
-            role_pill = '<span class="pill pill-accent">Staff / Admin</span>' if is_staff else '<span class="pill">Member</span>'
+            if is_admin:
+                role_pill = '<span class="pill pill-accent">Admin</span>'
+            elif is_staff:
+                role_pill = '<span class="pill pill-accent">Staff</span>'
+            else:
+                role_pill = '<span class="pill">Member</span>'
+
             with_bot_cards.append(
                 f"""
                 <div class="card card-clickable">
@@ -659,23 +862,23 @@ class TicketDashboardServer:
                       </div>
                     </div>
                   </div>
-                  <a class="btn btn-accent" href="/dashboard/{bg.id}">Open Ticket Dashboard →</a>
+                  <a class="btn btn-accent" href="/dashboard/{bg.id}">Open Server Dashboard →</a>
                 </div>
                 """
             )
 
         other_cards: list[str] = []
         for og in without_bot:
-            gid = str(og.get("id", ""))
+            gid_str = str(og.get("id", ""))
             name = html.escape(str(og.get("name") or "Server"))
-            icon_url = _discord_guild_icon_url(gid, og.get("icon"))
+            icon_url = _discord_guild_icon_url(gid_str, og.get("icon"))
             icon_html = (
                 f'<img class="guild-img" src="{html.escape(icon_url)}" alt="">'
                 if icon_url
                 else f'<div class="guild-fallback">{html.escape((str(og.get("name") or "?"))[:2].upper())}</div>'
             )
             if client_id and _has_manage_guild_perm(og):
-                invite_url = f"https://discord.com/oauth2/authorize?client_id={client_id}&guild_id={gid}&scope=bot+applications.commands"
+                invite_url = f"https://discord.com/oauth2/authorize?client_id={client_id}&guild_id={gid_str}&scope=bot+applications.commands"
                 action_html = f'<a class="btn btn-ghost" href="{html.escape(invite_url)}" target="_blank" rel="noopener noreferrer">Add Bot to Server ↗</a>'
             else:
                 action_html = '<span class="muted" style="font-size:13px;">Bot not installed in this server</span>'
@@ -712,18 +915,137 @@ class TicketDashboardServer:
         body = f"""
         <div class="section-head">
           <h2>Your Servers with the Bot ({len(with_bot_cards)})</h2>
-          <span class="muted" style="font-size:14px;">Select a server to view open tickets and transcripts</span>
+          <span class="muted" style="font-size:14px;">Select a server to manage settings, ER:LC status, and tickets</span>
         </div>
         {with_bot_html}
         {other_section}
         """
         return web.Response(
-            text=_layout_page(title="Select a Server — Ticket Dashboard", body_html=body, session=session),
+            text=_layout_page(title="Select a Server — Bot Dashboard", body_html=body, session=session),
             content_type="text/html",
         )
 
+    async def _render_live_status_section(self, config: GuildConfig | None) -> str:
+        if config is None or not config.has_credentials():
+            return ""
+        data = await self.bot.erlc.fetch_server_status(
+            config.authorization, config.server_key, use_cache=True
+        )
+        if not isinstance(data, dict):
+            return '<div class="alert">ER:LC server status is currently unavailable (server offline or API unreachable).</div>'
+
+        server_name = html.escape(config.resolve_server_name(data))
+        cur_players = int(data.get("CurrentPlayers") or 0)
+        max_players = max(60, int(data.get("MaxPlayers") or 60))
+        queue = data.get("Queue")
+        queue_count = len(queue) if isinstance(queue, list) else 0
+        staff_count = count_staff_players(data)
+        join_key = config.resolve_join_key(data)
+        join_html = (
+            f'<a class="btn btn-accent" style="padding:6px 12px;font-size:13px;" '
+            f'href="{html.escape(build_join_url(join_key))}" target="_blank" rel="noopener noreferrer">'
+            f'Join ({html.escape(join_key)}) ↗</a>'
+            if join_key
+            else '<span class="muted">Unavailable</span>'
+        )
+        return f"""
+        <div class="section-head">
+          <h2>Live ER:LC Status — {server_name}</h2>
+          {join_html}
+        </div>
+        <div class="stats-grid">
+          <div class="stat-card"><div class="stat-label">Players Online</div><div class="stat-value">{cur_players} / {max_players}</div></div>
+          <div class="stat-card"><div class="stat-label">Staff In-Game</div><div class="stat-value">{staff_count}</div></div>
+          <div class="stat-card"><div class="stat-label">Join Queue</div><div class="stat-value">{queue_count}</div></div>
+          <div class="stat-card"><div class="stat-label">Session State</div><div class="stat-value">{html.escape((config.session_state or 'idle').upper())}</div></div>
+        </div>
+        """
+
+    def _render_config_editor(
+        self, guild_id: int, config: GuildConfig | None, csrf_token: str
+    ) -> str:
+        if config is None:
+            return '<div class="alert">Run <code>/setup</code> in Discord first to link ER:LC credentials and unlock full dashboard settings.</div>'
+
+        feed_checks = []
+        feed_labels = {
+            "joinlogs": "Join / Leave Logs",
+            "killlogs": "Kill Logs",
+            "commandlogs": "In-Game Command Logs",
+            "modcalls": "Mod Calls",
+        }
+        for key in VALID_ERLC_LOG_FEEDS:
+            checked = "checked" if key in config.erlc_log_feeds else ""
+            feed_checks.append(
+                f'<label><input type="checkbox" name="erlc_log_feeds" value="{key}" {checked}> {feed_labels[key]}</label>'
+            )
+
+        per_cat_checked = "checked" if config.ticket_per_category_limit else ""
+        modal_checked = "checked" if config.ticket_require_modal else ""
+
+        return f"""
+        <div class="card" style="margin-bottom:24px;">
+          <details class="config-panel">
+            <summary>⚙️ Server Configuration &amp; Banners <span class="muted" style="font-size:13px;font-weight:500;">Click to expand</span></summary>
+            <form method="post" action="/dashboard/{guild_id}/settings" style="margin-top:16px;display:flex;flex-direction:column;gap:14px;">
+              <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}">
+              <div class="form-grid">
+                <div class="field">
+                  <label>SSV Vote Threshold (1-100)</label>
+                  <input class="input" type="number" min="1" max="100" name="vote_threshold" value="{config.vote_threshold}">
+                </div>
+                <div class="field">
+                  <label>Status Banner URL</label>
+                  <input class="input" type="url" name="status_banner_url" value="{html.escape(config.status_banner_url or '')}" placeholder="https://...">
+                </div>
+                <div class="field">
+                  <label>Session Startup Banner URL</label>
+                  <input class="input" type="url" name="session_banner_url" value="{html.escape(config.session_banner_url or '')}" placeholder="https://...">
+                </div>
+                <div class="field">
+                  <label>Session Shutdown Banner URL</label>
+                  <input class="input" type="url" name="shutdown_banner_url" value="{html.escape(config.shutdown_banner_url or '')}" placeholder="https://...">
+                </div>
+                <div class="field">
+                  <label>Ticket Support Banner URL</label>
+                  <input class="input" type="url" name="ticket_banner_url" value="{html.escape(config.ticket_banner_url or '')}" placeholder="https://...">
+                </div>
+                <div class="field">
+                  <label>Ticket Bottom Logo URL</label>
+                  <input class="input" type="url" name="ticket_logo_url" value="{html.escape(config.ticket_logo_url or '')}" placeholder="https://...">
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label>SSU Start Schedule</label>
+                  <textarea class="input" rows="3" name="schedule_text" placeholder="Monday - Friday: 3:00 PM ~ 4:00 PM">{html.escape(config.schedule_text or '')}</textarea>
+                </div>
+                <div class="field">
+                  <label>Status Card Footer Notice</label>
+                  <textarea class="input" rows="3" name="status_footer_text">{html.escape(config.status_footer_text or '')}</textarea>
+                </div>
+              </div>
+              <div class="field">
+                <label>Ticket Options</label>
+                <div class="checks">
+                  <label><input type="checkbox" name="ticket_per_category_limit" value="1" {per_cat_checked}> Allow 1 open ticket per category</label>
+                  <label><input type="checkbox" name="ticket_require_modal" value="1" {modal_checked}> Require pre-open intake modal</label>
+                </div>
+              </div>
+              <div class="field">
+                <label>ER:LC Live Server Log Feeds</label>
+                <div class="checks">{"".join(feed_checks)}</div>
+              </div>
+              <div>
+                <button class="btn btn-accent" type="submit">💾 Save Server Settings</button>
+              </div>
+            </form>
+          </details>
+        </div>
+        """
+
     async def handle_guild_dashboard(self, request: web.Request) -> web.StreamResponse:
-        session = self._get_session(request)
+        session = await self._get_session_async(request)
         if session is None:
             raise web.HTTPFound("/")
 
@@ -745,20 +1067,36 @@ class TicketDashboardServer:
                 content_type="text/html",
             )
 
-        is_staff, allowed_cats = self._allowed_categories_for_user(guild, session.user_id, oauth_guild)
+        is_admin, is_staff, allowed_cats = await self._allowed_categories_for_user_async(
+            guild, session.user_id, oauth_guild
+        )
+        cat_filter = request.query.get("cat", "all").strip()
+        if cat_filter not in {"all", *TICKET_CATEGORIES.keys()}:
+            cat_filter = "all"
+        search_q = request.query.get("q", "").strip()
+        try:
+            page = max(1, int(request.query.get("page", "1")))
+        except ValueError:
+            page = 1
+
         open_tickets = self._collect_open_tickets(
-            guild, user_id=session.user_id, allowed_categories=allowed_cats
+            guild,
+            user_id=session.user_id,
+            allowed_categories=allowed_cats,
+            category_filter=cat_filter,
         )
 
-        all_transcripts = self.bot.transcript_store.list_for_guild(
+        visible_transcripts, total_transcripts = await self.bot.transcript_store.list_for_guild_async(
             guild.id,
             owner_id=None if is_staff else session.user_id,
+            allowed_categories=allowed_cats,
+            viewer_user_id=session.user_id,
+            category_filter=cat_filter,
+            search_query=search_q or None,
+            page=page,
+            per_page=TRANSCRIPTS_PER_PAGE,
         )
-        visible_transcripts: list[TicketTranscript] = [
-            t
-            for t in all_transcripts
-            if allowed_cats is None or t.owner_id == session.user_id or t.category_key in allowed_cats
-        ]
+        total_pages = max(1, (total_transcripts + TRANSCRIPTS_PER_PAGE - 1) // TRANSCRIPTS_PER_PAGE)
 
         open_cards: list[str] = []
         for t in open_tickets:
@@ -784,15 +1122,20 @@ class TicketDashboardServer:
         open_html = (
             f'<div class="grid" id="open-tickets-grid">{"".join(open_cards)}</div>'
             if open_cards
-            else '<div class="empty">No open tickets right now.</div>'
+            else '<div class="empty">No open tickets match this filter.</div>'
         )
 
         transcript_rows: list[str] = []
         for tr in visible_transcripts:
+            reason_preview = (
+                f'<div class="muted" style="font-size:12px;margin-top:2px;">{html.escape(tr.close_reason[:60])}</div>'
+                if tr.close_reason
+                else ""
+            )
             transcript_rows.append(
                 f"""
                 <tr class="ticket-item" data-cat="{html.escape(tr.category_key)}">
-                  <td><strong>#{html.escape(tr.channel_name)}</strong></td>
+                  <td><strong>#{html.escape(tr.channel_name)}</strong>{reason_preview}</td>
                   <td><span class="pill pill-accent">{html.escape(tr.category_emoji)} {html.escape(tr.category_label)}</span></td>
                   <td>{html.escape(tr.owner_name)}</td>
                   <td>{html.escape(tr.closed_by_name)}</td>
@@ -802,6 +1145,38 @@ class TicketDashboardServer:
                 </tr>
                 """
             )
+
+        def _page_url(target_page: int, target_cat: str | None = None) -> str:
+            params: dict[str, str] = {}
+            c = target_cat if target_cat is not None else cat_filter
+            if c != "all":
+                params["cat"] = c
+            if search_q:
+                params["q"] = search_q
+            if target_page > 1:
+                params["page"] = str(target_page)
+            qs = urlencode(params)
+            return f"/dashboard/{guild.id}" + (f"?{qs}" if qs else "")
+
+        pagination_html = ""
+        if total_pages > 1:
+            prev_link = (
+                f'<a class="btn btn-ghost" href="{html.escape(_page_url(page - 1))}">← Previous</a>'
+                if page > 1
+                else '<span class="muted">← Previous</span>'
+            )
+            next_link = (
+                f'<a class="btn btn-ghost" href="{html.escape(_page_url(page + 1))}">Next →</a>'
+                if page < total_pages
+                else '<span class="muted">Next →</span>'
+            )
+            pagination_html = f"""
+            <div class="pagination">
+              {prev_link}
+              <span class="muted" style="font-size:13px;">Page {page} of {total_pages} ({total_transcripts} total)</span>
+              {next_link}
+            </div>
+            """
 
         transcripts_html = (
             f"""
@@ -821,9 +1196,10 @@ class TicketDashboardServer:
                 <tbody>{"".join(transcript_rows)}</tbody>
               </table>
             </div>
+            {pagination_html}
             """
             if transcript_rows
-            else '<div class="empty">No closed ticket transcripts recorded yet.</div>'
+            else '<div class="empty">No closed ticket transcripts match your filter.</div>'
         )
 
         icon_url = _discord_guild_icon_url(guild.id, oauth_guild.get("icon"))
@@ -833,15 +1209,41 @@ class TicketDashboardServer:
             else f'<div class="guild-fallback">{html.escape(guild.name[:2].upper())}</div>'
         )
         scope_note = (
-            "Viewing tickets for your staff access"
-            if is_staff
-            else "Viewing tickets opened by your account"
+            "Viewing tickets & settings with administrator access"
+            if is_admin
+            else ("Viewing tickets for your staff access" if is_staff else "Viewing tickets opened by your account")
+        )
+
+        flash_banner = ""
+        if request.query.get("saved") == "1":
+            flash_banner = '<div class="alert alert-ok">✅ Server configuration saved and live status panel refreshed.</div>'
+        elif request.query.get("error"):
+            flash_banner = f'<div class="alert">❌ {html.escape(request.query["error"])}</div>'
+
+        config = self.bot.config_store.get(guild.id)
+        status_section = await self._render_live_status_section(config) if is_staff else ""
+        config_section = (
+            self._render_config_editor(guild.id, config, session.csrf_token)
+            if is_admin
+            else ""
+        )
+
+        filter_links = [
+            ("all", "All"),
+            ("general", "🏠 General"),
+            ("internal_affairs", "🔨 Internal Affairs"),
+            ("executive", "🛒 Executive"),
+        ]
+        filter_buttons_html = "".join(
+            f'<a class="filter-btn{" active" if cat_filter == k else ""}" href="{html.escape(_page_url(1, k))}">{lbl}</a>'
+            for k, lbl in filter_links
         )
 
         body = f"""
         <div style="margin-bottom:20px;">
           <a class="btn btn-ghost" href="/dashboard">← All Servers</a>
         </div>
+        {flash_banner}
         <div class="card" style="margin-bottom:24px;">
           <div class="card-top" style="justify-content:space-between;flex-wrap:wrap;">
             <div class="card-top">
@@ -852,13 +1254,13 @@ class TicketDashboardServer:
               </div>
             </div>
             <div class="filter-row">
-              <button class="filter-btn active" onclick="filterCat('all', this)">All</button>
-              <button class="filter-btn" onclick="filterCat('general', this)">🏠 General</button>
-              <button class="filter-btn" onclick="filterCat('internal_affairs', this)">🔨 Internal Affairs</button>
-              <button class="filter-btn" onclick="filterCat('executive', this)">🛒 Executive</button>
+              {filter_buttons_html}
             </div>
           </div>
         </div>
+
+        {status_section}
+        {config_section}
 
         <div class="section-head">
           <h2>Open Tickets ({len(open_tickets)})</h2>
@@ -866,28 +1268,142 @@ class TicketDashboardServer:
         {open_html}
 
         <div class="section-head" style="margin-top:36px;">
-          <h2>Closed Ticket Transcripts ({len(visible_transcripts)})</h2>
+          <h2>Closed Ticket Transcripts ({total_transcripts})</h2>
+          <form class="search-bar" method="get" action="/dashboard/{guild.id}">
+            {'<input type="hidden" name="cat" value="' + html.escape(cat_filter) + '">' if cat_filter != 'all' else ''}
+            <input class="input" type="search" name="q" value="{html.escape(search_q)}" placeholder="Search transcripts, users, messages...">
+            <button class="btn btn-ghost" type="submit">🔍 Search</button>
+          </form>
         </div>
         {transcripts_html}
-
-        <script>
-          function filterCat(cat, btn) {{
-            document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-            document.querySelectorAll('.ticket-item').forEach(el => {{
-              el.style.display = (cat === 'all' || el.dataset.cat === cat) ? '' : 'none';
-            }});
-          }}
-        </script>
         """
         return web.Response(
-            text=_layout_page(title=f"{guild.name} — Tickets", body_html=body, session=session),
+            text=_layout_page(title=f"{guild.name} — Dashboard", body_html=body, session=session),
             content_type="text/html",
         )
 
+    async def handle_update_settings(self, request: web.Request) -> web.StreamResponse:
+        session = await self._get_session_async(request)
+        if session is None:
+            raise web.HTTPFound("/")
+
+        try:
+            guild_id = int(request.match_info["guild_id"])
+        except ValueError:
+            raise web.HTTPNotFound(text="Server not found.")
+
+        oauth_guild = next(
+            (g for g in session.guilds if str(g.get("id")) == str(guild_id)),
+            None,
+        )
+        guild = self.bot.get_guild(guild_id)
+        if oauth_guild is None or guild is None:
+            raise web.HTTPNotFound(text="Server not found.")
+
+        is_admin, _, _ = await self._allowed_categories_for_user_async(
+            guild, session.user_id, oauth_guild
+        )
+        if not is_admin:
+            raise web.HTTPForbidden(text="Manage Server permission is required to edit settings.")
+
+        form = await request.post()
+        submitted_csrf = str(form.get("csrf_token", "")).strip()
+        if not submitted_csrf or not hmac.compare_digest(submitted_csrf, session.csrf_token):
+            raise web.HTTPForbidden(text="Invalid CSRF token.")
+
+        config = self.bot.config_store.get(guild.id)
+        if config is None:
+            raise web.HTTPFound(f"/dashboard/{guild.id}?error={quote('Run /setup in Discord first.')}")
+
+        raw_threshold = str(form.get("vote_threshold", config.vote_threshold)).strip()
+        try:
+            threshold = int(raw_threshold)
+            if not 1 <= threshold <= 100:
+                raise ValueError
+        except ValueError:
+            raise web.HTTPFound(
+                f"/dashboard/{guild.id}?error={quote('Vote threshold must be between 1 and 100.')}"
+            )
+
+        url_fields = (
+            ("status_banner_url", "Status Banner URL"),
+            ("session_banner_url", "Startup Banner URL"),
+            ("shutdown_banner_url", "Shutdown Banner URL"),
+            ("ticket_banner_url", "Ticket Banner URL"),
+            ("ticket_logo_url", "Ticket Bottom Logo URL"),
+        )
+        parsed_urls: dict[str, str | None] = {}
+        for attr, label in url_fields:
+            raw_url = str(form.get(attr, "")).strip() or None
+            if raw_url is not None and not is_valid_http_url(raw_url):
+                raise web.HTTPFound(
+                    f"/dashboard/{guild.id}?error={quote(f'{label} must be a valid http(s) URL.')}"
+                )
+            parsed_urls[attr] = raw_url
+
+        config.vote_threshold = threshold
+        for attr, val in parsed_urls.items():
+            setattr(config, attr, val)
+
+        config.schedule_text = str(form.get("schedule_text", "")).strip()[:500] or None
+        config.status_footer_text = str(form.get("status_footer_text", "")).strip()[:500] or None
+        config.ticket_per_category_limit = str(form.get("ticket_per_category_limit", "")) == "1"
+        config.ticket_require_modal = str(form.get("ticket_require_modal", "")) == "1"
+
+        raw_feeds = form.getall("erlc_log_feeds") if hasattr(form, "getall") else []
+        config.erlc_log_feeds = [
+            str(f) for f in raw_feeds if str(f) in VALID_ERLC_LOG_FEEDS
+        ]
+
+        await self.bot.config_store.save_async(guild.id)
+        if config.status_channel_id and config.has_credentials():
+            try:
+                await self.bot.update_guild_status(str(guild.id), config)
+            except Exception:
+                logger.debug("Could not refresh status panel after dashboard update", exc_info=True)
+
+        raise web.HTTPFound(f"/dashboard/{guild.id}?saved=1")
+
+    async def _authorize_transcript_access(
+        self,
+        request: web.Request,
+        transcript_id: str,
+        guild_id: int,
+        owner_id: int,
+        category_key: str,
+    ) -> tuple[bool, bool, str]:
+        """Return ``(allowed, needs_login, share_query)``."""
+        share_token = request.query.get("share")
+        if self._verify_transcript_share(transcript_id, share_token):
+            return True, False, f"?share={quote(share_token or '')}"
+
+        session = await self._get_session_async(request)
+        if session is None:
+            return False, True, ""
+
+        if session.user_id == owner_id:
+            return True, False, ""
+
+        oauth_guild = next(
+            (g for g in session.guilds if str(g.get("id")) == str(guild_id)),
+            None,
+        )
+        guild = self.bot.get_guild(guild_id)
+        if oauth_guild is None or guild is None:
+            return False, False, ""
+
+        _, is_staff, allowed_cats = await self._allowed_categories_for_user_async(
+            guild, session.user_id, oauth_guild
+        )
+        if not is_staff:
+            return False, False, ""
+        if allowed_cats is None or category_key in allowed_cats:
+            return True, False, ""
+        return False, False, ""
+
     async def handle_transcript(self, request: web.Request) -> web.StreamResponse:
         transcript_id = request.match_info["transcript_id"]
-        transcript = self.bot.transcript_store.get(transcript_id)
+        transcript = await self.bot.transcript_store.get_async(transcript_id)
         if transcript is None:
             body = '<div class="alert">Transcript not found or link is invalid.</div><a class="btn btn-ghost" href="/">Go to Dashboard</a>'
             return web.Response(
@@ -896,8 +1412,66 @@ class TicketDashboardServer:
                 content_type="text/html",
                 headers={"X-Robots-Tag": "noindex, nofollow"},
             )
+
+        allowed, needs_login, share_query = await self._authorize_transcript_access(
+            request,
+            transcript_id,
+            transcript.guild_id,
+            transcript.owner_id,
+            transcript.category_key,
+        )
+        if needs_login:
+            next_url = quote(f"/transcript/{transcript_id}", safe="")
+            raise web.HTTPFound(f"/auth/login?next={next_url}")
+        if not allowed:
+            session = await self._get_session_async(request)
+            body = '<div class="alert">You do not have permission to view this ticket transcript.</div><a class="btn btn-ghost" href="/dashboard">← Back to Servers</a>'
+            return web.Response(
+                status=403,
+                text=_layout_page(title="Access Denied", body_html=body, session=session),
+                content_type="text/html",
+                headers={"X-Robots-Tag": "noindex, nofollow"},
+            )
+
         return web.Response(
-            text=render_transcript_html(transcript),
+            text=render_transcript_html(transcript, share_query=share_query),
             content_type="text/html",
             headers={"X-Robots-Tag": "noindex, nofollow"},
         )
+
+    async def handle_transcript_asset(self, request: web.Request) -> web.StreamResponse:
+        transcript_id = request.match_info["transcript_id"]
+        asset_name = request.match_info["asset_name"]
+
+        transcript = await self.bot.transcript_store.get_async(transcript_id)
+        if transcript is None:
+            raise web.HTTPNotFound(text="Transcript not found.")
+
+        allowed, needs_login, _ = await self._authorize_transcript_access(
+            request,
+            transcript_id,
+            transcript.guild_id,
+            transcript.owner_id,
+            transcript.category_key,
+        )
+        if needs_login:
+            raise web.HTTPUnauthorized(text="Sign in to access transcript attachments.")
+        if not allowed:
+            raise web.HTTPForbidden(text="Access denied.")
+
+        asset_path = self.bot.transcript_store.get_asset_path(transcript_id, asset_name)
+        if asset_path is None:
+            raise web.HTTPNotFound(text="Attachment not found.")
+
+        content_type, _ = mimetypes.guess_type(asset_path.name)
+        resp = web.FileResponse(
+            asset_path,
+            headers={
+                "X-Robots-Tag": "noindex, nofollow",
+                "Cache-Control": "private, max-age=86400",
+                "Content-Disposition": f'inline; filename="{asset_path.name}"',
+            },
+        )
+        if content_type:
+            resp.content_type = content_type
+        return resp

@@ -1,0 +1,31 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY pyproject.toml README.md LICENSE.md ./
+COPY bot.py ./
+COPY erlc_bot ./erlc_bot
+
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir .
+
+RUN useradd --create-home --shell /usr/sbin/nologin botuser \
+    && mkdir -p /app/data/transcripts/assets \
+    && chown -R botuser:botuser /app
+
+USER botuser
+
+EXPOSE 8787
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:${DASHBOARD_PORT:-8787}/health || exit 1
+
+CMD ["erlc-bot"]

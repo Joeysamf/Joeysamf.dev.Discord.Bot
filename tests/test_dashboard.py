@@ -15,7 +15,7 @@ from erlc_bot.dashboard import (
     TicketDashboardServer,
 )
 from erlc_bot.main import ErlcBot
-from erlc_bot.tickets import TicketCloseButton
+from erlc_bot.tickets import TicketCloseButton, TicketCloseModal
 from erlc_bot.transcripts import TicketTranscript, render_transcript_html
 
 
@@ -43,7 +43,7 @@ def _make_member(
     return member
 
 
-def test_close_ticket_saves_transcript_logs_link_and_dms_owner(
+def test_close_ticket_saves_transcript_archives_attachments_logs_link_and_dms_owner(
     tmp_path: Path, monkeypatch
 ) -> None:
     monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
@@ -61,6 +61,7 @@ def test_close_ticket_saves_transcript_logs_link_and_dms_owner(
 
         owner = _make_member(3001, "CitizenOne")
         staff = _make_member(4001, "ModOne", role_ids=[100])
+        fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 
         fake_msg1 = SimpleNamespace(
             id=1,
@@ -72,6 +73,8 @@ def test_close_ticket_saves_transcript_logs_link_and_dms_owner(
                     filename="proof.png",
                     url="https://cdn.discordapp.com/attachments/1/2/proof.png",
                     content_type="image/png",
+                    size=len(fake_png),
+                    read=AsyncMock(return_value=fake_png),
                 )
             ],
             embeds=[],
@@ -111,45 +114,72 @@ def test_close_ticket_saves_transcript_logs_link_and_dms_owner(
         inter.guild = guild
         inter.channel = ticket_channel
         inter.user = staff
-        inter.response = SimpleNamespace(send_message=AsyncMock())
+        inter.response = SimpleNamespace(
+            send_message=AsyncMock(),
+            send_modal=AsyncMock(),
+            is_done=lambda: False,
+        )
         inter.followup = SimpleNamespace(send=AsyncMock())
 
+        # Clicking Close opens confirmation modal first
         await TicketCloseButton(guild_id=42).callback(inter)
+        inter.response.send_modal.assert_awaited_once()
+        modal = inter.response.send_modal.call_args.args[0]
+        assert isinstance(modal, TicketCloseModal)
+        modal.reason_input._value = "Order fulfilled"
+
+        confirm_ix = MagicMock(spec=discord.Interaction)
+        confirm_ix.client = bot
+        confirm_ix.guild = guild
+        confirm_ix.channel = ticket_channel
+        confirm_ix.user = staff
+        confirm_ix.response = SimpleNamespace(send_message=AsyncMock(), is_done=lambda: False)
+        confirm_ix.followup = SimpleNamespace(send=AsyncMock())
+        await modal.on_submit(confirm_ix)
 
         ticket_channel.delete.assert_awaited_once()
-        # 1. Transcript saved to disk
+        # 1. Transcript saved to disk & SQLite index with archived attachment
         saved = bot.transcript_store.list_for_guild(42)
         assert len(saved) == 1
         tr = saved[0]
         assert tr.message_count == 2
         assert tr.owner_id == 3001
         assert tr.category_key == "executive"
+        assert tr.close_reason == "Order fulfilled"
         expected_url = f"https://bot.joeysamf.dev/transcript/{tr.transcript_id}"
 
-        # 2. Log channel received closure embed with clickable transcript link
+        att_meta = tr.messages[0]["attachments"][0]
+        assert "asset_name" in att_meta
+        asset_path = bot.transcript_store.get_asset_path(tr.transcript_id, att_meta["asset_name"])
+        assert asset_path is not None and asset_path.read_bytes() == fake_png
+
+        # 2. Log channel received closure embed with clickable transcript link + reason
         log_channel.send.assert_awaited_once()
         log_embed = log_channel.send.call_args.kwargs["embed"]
         fields = {f.name: f.value for f in log_embed.fields}
         assert expected_url in fields["Transcript"]
         assert "2 messages" in fields["Transcript"]
+        assert fields["Reason"] == "Order fulfilled"
 
-        # 3. Ticket creator received a DM with the clickable transcript link
+        # 3. Ticket creator received a DM with clickable transcript link + reason
         owner.send.assert_awaited_once()
         dm_embed = owner.send.call_args.kwargs["embed"]
         assert expected_url in (dm_embed.description or "")
+        assert any(f.value == "Order fulfilled" for f in dm_embed.fields)
 
-        # 4. Rendered HTML escapes XSS payloads safely
+        # 4. Rendered HTML escapes XSS payloads safely and points to local archived asset
         rendered = render_transcript_html(tr)
         assert "<script>alert(1)</script>" not in rendered
         assert "&lt;script&gt;alert(1)&lt;/script&gt;" in rendered
-        assert "proof.png" in rendered
+        assert f"/transcript/{tr.transcript_id}/asset/{att_meta['asset_name']}" in rendered
+        assert "Order fulfilled" in rendered
 
         await bot.close()
 
     asyncio.run(_run())
 
 
-def test_dashboard_routes_auth_server_list_guild_view_and_transcript(
+def test_dashboard_routes_auth_security_search_settings_and_transcript(
     tmp_path: Path,
 ) -> None:
     async def _run() -> None:
@@ -161,7 +191,19 @@ def test_dashboard_routes_auth_server_list_guild_view_and_transcript(
                 ticket_general_role_ids=[201],
                 ticket_ia_role_ids=[202],
                 ticket_executive_role_ids=[203],
+                server_key="srv-key",
+                authorization="auth-key",
             ),
+        )
+        bot.erlc.fetch_server_status = AsyncMock(  # type: ignore[method-assign]
+            return_value={
+                "Name": "Pinal County RP",
+                "CurrentPlayers": 18,
+                "MaxPlayers": 60,
+                "JoinKey": "PCRP99",
+                "Queue": [1, 2],
+                "Players": [{"Player": "Admin:1", "Permission": "Server Administrator"}],
+            }
         )
 
         # Create open ticket channels in guild 42
@@ -179,18 +221,28 @@ def test_dashboard_routes_auth_server_list_guild_view_and_transcript(
         )
         gen_staff = _make_member(5001, "GeneralMod", role_ids=[201])
         regular_alice = _make_member(3001, "Alice")
-        members = {5001: gen_staff, 3001: regular_alice}
+        owner_member = _make_member(9000, "Owner", manage_guild=True)
+        demoted_member = _make_member(9001, "DemotedUser", manage_guild=False)
+        members = {5001: gen_staff, 3001: regular_alice, 9000: owner_member, 9001: demoted_member}
+
+        async def _fetch_member(uid: int):
+            if uid in members:
+                return members[uid]
+            resp = SimpleNamespace(status=404, reason="Not Found")
+            raise discord.NotFound(resp, {"code": 10007, "message": "Unknown Member"})  # type: ignore[arg-type]
 
         guild42 = SimpleNamespace(
             id=42,
             name="Pinal County RP",
             text_channels=[ch_gen, ch_ia],
-            get_member=lambda uid: members.get(uid),
+            get_member=lambda uid: members.get(uid) if uid != 5001 else None,  # force fetch_member for 5001!
+            fetch_member=_fetch_member,
         )
         bot._connection.user = SimpleNamespace(id=999999)  # type: ignore[assignment]
         bot.get_guild = lambda gid: guild42 if gid == 42 else None  # type: ignore[method-assign]
 
-        # Seed two transcripts (general by Alice, IA by Bob)
+        # Seed two transcripts (general by Alice with archived asset, IA by Bob)
+        bot.transcript_store._write_asset_bytes("genTranscript1234", "1_proof.png", b"\x89PNG\r\n\x1a\n1234")
         tr_gen = TicketTranscript(
             transcript_id="genTranscript1234",
             guild_id=42,
@@ -205,7 +257,22 @@ def test_dashboard_routes_auth_server_list_guild_view_and_transcript(
             closed_by_id=5001,
             closed_by_name="GeneralMod",
             closed_at="2026-12-19T12:00:00+00:00",
-            messages=[{"author_name": "Alice", "content": "Thanks!", "created_at": "2026-12-19T11:55:00+00:00"}],
+            close_reason="Resolved smoothly",
+            messages=[
+                {
+                    "author_name": "Alice",
+                    "content": "Thanks for helping with the radar gun!",
+                    "created_at": "2026-12-19T11:55:00+00:00",
+                    "attachments": [
+                        {
+                            "filename": "proof.png",
+                            "url": "https://cdn.discordapp.com/expired.png",
+                            "content_type": "image/png",
+                            "asset_name": "1_proof.png",
+                        }
+                    ],
+                }
+            ],
         )
         tr_ia = TicketTranscript(
             transcript_id="iaTranscript5678",
@@ -232,48 +299,66 @@ def test_dashboard_routes_auth_server_list_guild_view_and_transcript(
             port=0,
             base_url="https://bot.joeysamf.dev",
         )
-        # Monkeypatch bot.guilds property via a thin wrapper on server_obj.bot
         orig_guilds = type(bot).guilds
         try:
             type(bot).guilds = property(lambda self: [guild42])  # type: ignore[assignment]
             async with TestClient(TestServer(server_obj.app)) as client:
-                # 1. Health endpoint
+                # 1. Health endpoint + security headers
                 resp = await client.get("/health")
                 assert resp.status == 200
                 assert (await resp.json())["ok"] is True
+                assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+                assert resp.headers.get("X-Frame-Options") == "DENY"
+                assert resp.headers.get("Referrer-Policy") == "no-referrer"
+                assert "Content-Security-Policy" in resp.headers
 
-                # 2. Home page when logged out shows Discord login button
-                home = await client.get("/")
-                assert home.status == 200
-                home_text = await home.text()
-                assert "Log in with Discord" in home_text
+                # 2. Unauthenticated transcript request redirects to login
+                unauth_tr = await client.get("/transcript/genTranscript1234", allow_redirects=False)
+                assert unauth_tr.status == 302
+                assert unauth_tr.headers["Location"] in {
+                    "/auth/login?next=%2Ftranscript%2FgenTranscript1234",
+                    "/auth/login?next=/transcript/genTranscript1234",
+                }
 
-                # 3. Secret transcript URL works without login and sets noindex
-                tr_resp = await client.get("/transcript/genTranscript1234")
-                assert tr_resp.status == 200
-                assert "noindex" in tr_resp.headers.get("X-Robots-Tag", "")
-                tr_text = await tr_resp.text()
-                assert "ticket-general-closed" in tr_text
-                assert "Thanks!" in tr_text
+                # Unauthenticated asset request returns 401
+                unauth_asset = await client.get("/transcript/genTranscript1234/asset/1_proof.png")
+                assert unauth_asset.status == 401
+
+                # Valid HMAC share link works without login
+                share_sig = server_obj.sign_transcript_share("genTranscript1234")
+                shared_tr = await client.get(f"/transcript/genTranscript1234?share={share_sig}")
+                assert shared_tr.status == 200
+                assert "noindex" in shared_tr.headers.get("X-Robots-Tag", "")
+                assert "ticket-general-closed" in await shared_tr.text()
+
+                shared_asset = await client.get(
+                    f"/transcript/genTranscript1234/asset/1_proof.png?share={share_sig}"
+                )
+                assert shared_asset.status == 200
+                assert await shared_asset.read() == b"\x89PNG\r\n\x1a\n1234"
 
                 # Invalid / path-traversal transcript ID returns 404
                 bad_tr = await client.get("/transcript/..%2Fguilds")
                 assert bad_tr.status == 404
 
-                # 4. Logged-in General staff sees server list & only General tickets (not IA!)
+                # 3. Logged-in General staff (fetched via REST fallback) sees ONLY General tickets/transcripts
                 sid_staff = "staff-session-token"
-                server_obj._sessions[sid_staff] = DashboardSession(
-                    session_id=sid_staff,
-                    user_id=5001,
-                    username="generalmod",
-                    global_name="GeneralMod",
-                    avatar_url=None,
-                    guilds=[
-                        {"id": "42", "name": "Pinal County RP", "icon": None, "owner": False, "permissions": "0"},
-                        {"id": "99", "name": "Other Server", "icon": None, "owner": True, "permissions": "8"},
-                    ],
-                    expires_at=time.time() + 3600,
+                await server_obj._save_session(
+                    DashboardSession(
+                        session_id=sid_staff,
+                        user_id=5001,
+                        username="generalmod",
+                        global_name="GeneralMod",
+                        avatar_url=None,
+                        guilds=[
+                            {"id": "42", "name": "Pinal County RP", "icon": None, "owner": False, "permissions": "0"},
+                            {"id": "99", "name": "Other Server", "icon": None, "owner": True, "permissions": "8"},
+                        ],
+                        expires_at=time.time() + 3600,
+                    )
                 )
+                # Clear in-memory cache to prove SQLite session persistence works across restarts
+                server_obj._sessions.clear()
                 staff_cookie = {SESSION_COOKIE_NAME: server_obj._sign_token(sid_staff)}
 
                 dash = await client.get("/dashboard", cookies=staff_cookie)
@@ -281,7 +366,6 @@ def test_dashboard_routes_auth_server_list_guild_view_and_transcript(
                 dash_html = await dash.text()
                 assert "Pinal County RP" in dash_html
                 assert "Other Server" in dash_html
-                assert "/dashboard/42" in dash_html
 
                 g_resp = await client.get("/dashboard/42", cookies=staff_cookie)
                 assert g_resp.status == 200
@@ -290,10 +374,36 @@ def test_dashboard_routes_auth_server_list_guild_view_and_transcript(
                 assert "ticket-general-closed" in g_html
                 assert "ticket-ia-bob" not in g_html
                 assert "ticket-ia-closed" not in g_html
+                assert "18 / 60" in g_html  # Live ER:LC status shown to staff
 
-                # 5. Server owner / Manage Server admin sees BOTH General and IA tickets
+                # General staff CAN view General transcript, CANNOT view IA transcript (403)
+                ok_tr = await client.get("/transcript/genTranscript1234", cookies=staff_cookie)
+                assert ok_tr.status == 200
+                denied_tr = await client.get("/transcript/iaTranscript5678", cookies=staff_cookie)
+                assert denied_tr.status == 403
+
+                # 4. Demoted user whose stale OAuth cookie still claims admin loses staff access via live check
+                sid_demoted = "demoted-session-token"
+                await server_obj._save_session(
+                    DashboardSession(
+                        session_id=sid_demoted,
+                        user_id=9001,
+                        username="demoted",
+                        global_name="Demoted",
+                        avatar_url=None,
+                        guilds=[
+                            {"id": "42", "name": "Pinal County RP", "icon": None, "owner": False, "permissions": "32"},
+                        ],
+                        expires_at=time.time() + 3600,
+                    )
+                )
+                demoted_cookie = {SESSION_COOKIE_NAME: server_obj._sign_token(sid_demoted)}
+                demoted_ia = await client.get("/transcript/iaTranscript5678", cookies=demoted_cookie)
+                assert demoted_ia.status == 403
+
+                # 5. Server admin sees BOTH General and IA, can search transcripts, and can update settings with CSRF
                 sid_admin = "admin-session-token"
-                server_obj._sessions[sid_admin] = DashboardSession(
+                admin_session = DashboardSession(
                     session_id=sid_admin,
                     user_id=9000,
                     username="owner",
@@ -304,13 +414,58 @@ def test_dashboard_routes_auth_server_list_guild_view_and_transcript(
                     ],
                     expires_at=time.time() + 3600,
                 )
+                await server_obj._save_session(admin_session)
                 admin_cookie = {SESSION_COOKIE_NAME: server_obj._sign_token(sid_admin)}
+
                 a_resp = await client.get("/dashboard/42", cookies=admin_cookie)
                 assert a_resp.status == 200
                 a_html = await a_resp.text()
                 assert "ticket-general-alice" in a_html
                 assert "ticket-ia-bob" in a_html
                 assert "ticket-ia-closed" in a_html
+                assert "Server Configuration" in a_html
+
+                # Search query finds transcript matching message body
+                search_resp = await client.get("/dashboard/42?q=radar+gun", cookies=admin_cookie)
+                assert search_resp.status == 200
+                search_html = await search_resp.text()
+                assert "ticket-general-closed" in search_html
+                assert "ticket-ia-closed" not in search_html
+
+                # Bad CSRF rejected (403)
+                bad_csrf = await client.post(
+                    "/dashboard/42/settings",
+                    cookies=admin_cookie,
+                    data={"csrf_token": "wrong", "vote_threshold": "20"},
+                    allow_redirects=False,
+                )
+                assert bad_csrf.status == 403
+
+                # Valid CSRF saves settings
+                save_resp = await client.post(
+                    "/dashboard/42/settings",
+                    cookies=admin_cookie,
+                    data={
+                        "csrf_token": admin_session.csrf_token,
+                        "vote_threshold": "25",
+                        "schedule_text": "Daily: 5:00 PM",
+                        "status_footer_text": "Custom footer",
+                        "status_banner_url": "https://example.com/status.png",
+                        "ticket_per_category_limit": "1",
+                        "ticket_require_modal": "1",
+                        "erlc_log_feeds": ["joinlogs", "modcalls"],
+                    },
+                    allow_redirects=False,
+                )
+                assert save_resp.status == 302
+                assert "saved=1" in save_resp.headers["Location"]
+                updated_cfg = bot.config_store.get(42)
+                assert updated_cfg is not None
+                assert updated_cfg.vote_threshold == 25
+                assert updated_cfg.schedule_text == "Daily: 5:00 PM"
+                assert updated_cfg.status_banner_url == "https://example.com/status.png"
+                assert updated_cfg.ticket_per_category_limit is True
+                assert updated_cfg.erlc_log_feeds == ["joinlogs", "modcalls"]
         finally:
             type(bot).guilds = orig_guilds  # type: ignore[assignment]
 

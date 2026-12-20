@@ -1,25 +1,44 @@
-# ER:LC Discord Integration Bot (`v0.2.0`)
+# ER:LC Discord Integration Bot (`v0.3.0`)
 
-A modern Discord bot for **Emergency Response: Liberty County (ER:LC)** private servers built on `discord.py >= 2.6.0` using **Discord Components V2** (`ui.LayoutView`, `ui.Container`, `ui.MediaGallery`, `ui.Section`, and persistent `ui.DynamicItem` buttons).
+A modern, production-hardened Discord bot for **Emergency Response: Liberty County (ER:LC)** private servers built on `discord.py >= 2.6.0` using **Discord Components V2** (`ui.LayoutView`, `ui.Container`, `ui.MediaGallery`, `ui.Section`, persistent `ui.DynamicItem` controls), **SQLite persistence**, and an embedded **Discord OAuth2 Web Dashboard**.
 
 ---
 
 ## Features
 
-- **Components V2 Live Status Panel** — Auto-refreshes every 30 seconds in your configured status/session channel with a full-width header banner, formatted SSU start schedule, server name/owner/join code, interactive pill-style player & staff counters, queue counter, direct **Join In-Game** button, and custom footer notice.
-- **Session Lifecycle Commands (`/ssv`, `/ss`, `/ssd`)** — All session cards post directly into the configured status/session channel regardless of where staff run the command:
-  - `/ssv` — Opens a session startup vote card with a live progress bar and persistent **Vote** button (survives bot restarts). Automatically transitions to **Server Startup** when the configured vote threshold is reached.
-  - `/ss` — Posts a **Server Startup** announcement with custom banner, server code, **Join Game** button, and role ping strip.
-  - `/ssd` — Executes `:shutdown` in-game via the ER:LC API and posts a **Server Shutdown** card featuring a dedicated shutdown banner, staff mention, cached server code, and disabled **Join Game** button.
-- **In-Server Setup & Customization (`/setup`, `/customize`)** — Configure allowed staff roles, status/session channel, ping roles, and ER:LC API keys through an ephemeral wizard and modal. Customize the `/ssv` vote threshold, SSU start times, footer notice, and all three banners (`Session Status`, `Server Startup`, `Server Shutdown`) anytime with `/customize`.
-- **In-Game Command Relay (`;` and `/command`)** — Authorized staff can run ER:LC commands directly from Discord using either the `;` prefix (e.g., `;h Welcome to the server!`) or the `/command` slash command with or without a prefix (e.g., `/command ;h Welcome to the server!`, `/command :h Welcome to the server!`, or `/command h Welcome to the server!`).
-- **Voice Channel Music Player (`/play`, `/playlist`, `/skip`, `/shuffle`, `/pause`, `/resume`, `/volume`, `/queue`, `/stop`)** — Queue individual tracks or full playlists/albums from **Apple Music**, **Spotify**, **YouTube**, or text search. Automatically posts a single live **Now Playing** embed directly in the voice channel's text chat (updating in-place when songs change or are skipped) with interactive **Pause**, **Play**, **Skip**, **Shuffle**, **Stop**, and **Volume** (`-10%`, `+10%`, and exact `%` modal) buttons, and leaves automatically when everyone leaves the voice channel.
-- **Production Hardening** — Shared `aiohttp.ClientSession` with `HTTP 429` `Retry-After` backoff, short-TTL response deduplication, async atomic `guilds.json` writes, and optional Fernet encryption at rest (`CONFIG_ENCRYPTION_KEY`).
+### ER:LC Server Management & Live Feeds
+- **Components V2 Live Status Panel** — Auto-refreshes every 30 seconds in parallel across servers with header banner, SSU start schedule, server name/owner/join code, player/staff/queue counters, direct **Join In-Game** button, and custom footer notice.
+- **Session Lifecycle Commands (`/ssv`, `/ss`, `/ssd`)** — Supports optional **`co_host`** mentions on `/ssv` and `/ss`, persistent vote buttons surviving restarts, automatic transition to **Server Startup** when the vote threshold is met, and immediate live status panel refresh on `/ss` and `/ssd`.
+- **In-Game Command Relay & Helpers (`;`, `/command`, `/players`, `/serverinfo`, `/erlc`)** — Run in-game commands via `;` prefix or `/command` (restricted to configurable command channels), inspect paginated live player lists (`/players [team]`) and expanded server stats (`/serverinfo`), or use quick moderation commands (`/erlc kick`, `/erlc ban`, `/erlc hint`, `/erlc modcalls`) with automatic audit logging.
+- **Live ER:LC Log Feeds** — Optional background polling of ER:LC v2 **Join/Leave Logs**, **Kill Logs**, **In-Game Command Logs**, and **Mod Calls** with SQLite cursor deduplication so events are posted once without historical spam.
+
+### Support Tickets & Web Dashboard
+- **Components V2 Ticket System (`/ticket panel`, `/ticket close`, `/ticket add`, `/ticket remove`, `/ticket rename`, `/ticket unclaim`, `/ticket transfer`)** — Per-category role visibility & pings (**General**, **Internal Affairs**, **Executive**), optional **pre-open intake modal** (Roblox username, subject, details), configurable **1-per-category vs. 1-total** open ticket limit, and a **close confirmation & reason modal** to prevent accidental closures.
+- **Ticket Transcripts & Attachment Archiving** — Automatically captures closed ticket history, downloads attachments locally before Discord CDN links expire, logs closure details + transcript link to your log channel, and DMs the creator.
+- **Discord OAuth2 Web Dashboard** — Built-in `aiohttp` web server (`:8787`) featuring:
+  - Authenticated `/transcript/{id}` & archived attachment endpoints (redirects logged-out users through Discord OAuth2 and verifies live guild/category permissions; supports explicit HMAC `?share=` links).
+  - SQLite-persisted sessions, CSRF protection, and security headers (`CSP`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`).
+  - Full-text transcript search, category filtering, and pagination backed by SQLite indexing.
+  - Live ER:LC server status overview and an in-browser **Server Configuration & Banner Editor** for admins.
+
+### Staff Operations & Community Utilities
+- **Staff Shift & Activity Tracking (`/shift start`, `/shift end`, `/shift status`, `/shift active`, `/shift leaderboard`)** — Persistent SQLite shift tracking with 7-day, 30-day, and all-time leaderboards plus shift log embeds.
+- **Staff Feedback (`/staff feedback`, `/staff panel`)** — 1–5 star staff reviews with persistent **Report as Spam** moderation button.
+- **Join-to-Create Mod Scenes** — Automatically creates temporary `Mod Scene N` voice channels when staff join the configured lobby VC and deletes them when empty (including startup cleanup).
+- **Voice Channel Music Player (`/play`, `/playlist`, `/skip`, `/shuffle`, `/pause`, `/resume`, `/volume`, `/queue`, `/remove`, `/clear`, `/nowplaying`, `/loop`, `/stop`)** — Supports **Apple Music**, **Spotify**, **YouTube**, and text search with background track prefetching, **Loop modes** (`off` / `track` / `queue`), **paginated `/queue`**, optional **DJ roles**, and live voice channel controls.
+- **In-Server Setup & Customization (`/setup`, `/customize`, `/purge`, `/sync`)** — Ephemeral multi-page setup wizard (staff roles, channels, command channel restrictions, ticket roles, DJ roles, ER:LC live log feeds, shift logs) and per-server bot nickname/avatar customization with SSRF protection.
+
+### Production Hardening
+- **SQLite (`data/bot.db`)** persistence for guild configs (auto-migrating legacy `guilds.json`), dashboard sessions, transcript search index, staff shifts, and ER:LC log cursors.
+- **Soft-Delete Recovery** — Accidentally kicking the bot preserves server configuration for 7 days and automatically restores it if re-invited.
+- **Smart Command Sync** — Hashes the command tree and only calls Discord's global sync when commands actually change (or via `/sync` / `SYNC_COMMANDS_ON_STARTUP=1`).
+- **Global Error Handler, Rate-Limit Backoff & Fernet Encryption** — Clean ephemeral error responses, shared `aiohttp` sessions with `429 Retry-After` handling, and optional Fernet encryption at rest (`CONFIG_ENCRYPTION_KEY`).
 
 ---
 
 ## Installation & Setup
 
+### Option 1: Local Python / Poetry
 1. **Install dependencies:**
    ```bash
    poetry install
@@ -28,17 +47,13 @@ A modern Discord bot for **Emergency Response: Liberty County (ER:LC)** private 
    ```
 
 2. **Configure environment variables:**
-   Copy `.env.example` to `.env` and fill in your Discord bot token (and an optional Fernet key to encrypt `guilds.json` credentials on disk):
    ```bash
    cp .env.example .env
    ```
-   ```env
-   DISCORD_TOKEN=your_discord_bot_token_here
-   CONFIG_ENCRYPTION_KEY=
-   ```
+   Fill in `DISCORD_TOKEN`, `CONFIG_ENCRYPTION_KEY`, and (for the web dashboard) `DISCORD_CLIENT_SECRET`, `DASHBOARD_BASE_URL`, and `DASHBOARD_SESSION_SECRET`.
 
 3. **Enable Discord Bot Intents:**
-   In the [Discord Developer Portal](https://discord.com/developers/applications), enable **Message Content Intent** under **Bot -> Privileged Gateway Intents**.
+   In the [Discord Developer Portal](https://discord.com/developers/applications), enable **Message Content Intent** and **Server Members Intent** under **Bot → Privileged Gateway Intents**. For the web dashboard, add `<DASHBOARD_BASE_URL>/auth/callback` under **OAuth2 → Redirects**.
 
 4. **Start the bot:**
    ```bash
@@ -47,17 +62,32 @@ A modern Discord bot for **Emergency Response: Liberty County (ER:LC)** private 
    python bot.py
    ```
 
-5. **Configure your Discord server:**
-   - Run `/setup` in any channel (requires **Manage Server** permission).
-   - Select your allowed staff roles, your status & session announcements channel, optional ping roles, and submit your **ER:LC Server API Key** and **Bot Authorization Key**.
-   - Run `/customize` to configure the **Vote Threshold**, **SSU Start Times**, **Footer Notice**, and your three **1200×250 Banner URLs**.
+### Option 2: Docker Compose
+```bash
+cp .env.example .env
+touch guilds.json
+mkdir -p data
+docker compose up -d --build
+```
+The dashboard exposes a healthcheck endpoint at `http://localhost:8787/health`.
+
+---
+
+## Development & Testing
+
+```bash
+poetry run ruff check erlc_bot tests
+poetry run mypy erlc_bot
+poetry run pytest -v
+```
 
 ---
 
 ## Security Best Practices
 
-- **Never upload `.env` or `guilds.json` to cloud drives or Git repositories.** Both are excluded in `.gitignore`.
-- Set `CONFIG_ENCRYPTION_KEY` in `.env` so API keys stored in `guilds.json` are encrypted at rest with Fernet (`enc:v1:...`).
+- **Never commit `.env`, `guilds.json`, or `data/` to Git.** All are excluded in `.gitignore`.
+- Set `CONFIG_ENCRYPTION_KEY` in `.env` so ER:LC API keys are encrypted at rest with Fernet (`enc:v1:...`).
+- Set a strong random `DASHBOARD_SESSION_SECRET` and serve the dashboard behind HTTPS (e.g., Caddy / Nginx / Cloudflare Tunnel) so session cookies use the `Secure` flag.
 
 ---
 

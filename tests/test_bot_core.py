@@ -540,6 +540,7 @@ def test_bot_registers_staff_ticket_mod_scenes_and_hooks(tmp_path: Path) -> None
         bot.add_dynamic_items = _capture_dynamic_items  # type: ignore[method-assign]
         bot.tree.sync = AsyncMock(return_value=[])  # type: ignore[method-assign]
         bot.status_loop.start = MagicMock()  # type: ignore[method-assign]
+        bot.erlc_logs_loop.start = MagicMock()  # type: ignore[method-assign]
 
         await bot.setup_hook()
 
@@ -557,6 +558,33 @@ def test_bot_registers_staff_ticket_mod_scenes_and_hooks(tmp_path: Path) -> None
         assert isinstance(ticket_group, discord.app_commands.Group)
         assert ticket_group.get_command("panel") is not None
         assert ticket_group.get_command("close") is not None
+        assert ticket_group.get_command("add") is not None
+        assert ticket_group.get_command("remove") is not None
+        assert ticket_group.get_command("rename") is not None
+        assert ticket_group.get_command("unclaim") is not None
+        assert ticket_group.get_command("transfer") is not None
+
+        shift_group = bot.tree.get_command("shift")
+        assert isinstance(shift_group, discord.app_commands.Group)
+        assert shift_group.get_command("start") is not None
+        assert shift_group.get_command("end") is not None
+        assert shift_group.get_command("leaderboard") is not None
+
+        erlc_group = bot.tree.get_command("erlc")
+        assert isinstance(erlc_group, discord.app_commands.Group)
+        assert erlc_group.get_command("kick") is not None
+        assert erlc_group.get_command("ban") is not None
+
+        for expected_cmd in ("players", "serverinfo", "remove", "clear", "nowplaying", "loop", "sync"):
+            assert bot.tree.get_command(expected_cmd) is not None
+
+        # Smart sync skips second sync when tree hash has not changed
+        bot.tree.sync.assert_awaited_once()
+        bot.tree.sync.reset_mock()
+        await bot.sync_commands_if_needed()
+        bot.tree.sync.assert_not_awaited()
+        await bot.sync_commands_if_needed(force=True)
+        bot.tree.sync.assert_awaited_once()
 
         # Verify on_ready calls mod_scenes.cleanup_empty_scenes
         bot.mod_scenes.cleanup_empty_scenes = AsyncMock()  # type: ignore[method-assign]
@@ -663,6 +691,102 @@ def test_customize_bot_profile_modal_and_ssrf_guard(
         assert reloaded2 is not None
         assert reloaded2.bot_nickname is None
         assert reloaded2.bot_avatar_url is None
+
+        await bot.close()
+
+    asyncio.run(_run())
+
+
+def test_guild_soft_delete_restore_and_prune(tmp_path: Path) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        bot.config_store.set(
+            42,
+            GuildConfig(
+                allowed_role_ids=[10],
+                server_key="srv-key",
+                authorization="auth-key",
+            ),
+        )
+        fake_guild = SimpleNamespace(id=42)
+
+        # Leaving guild soft-deletes instead of wiping immediately
+        await bot.on_guild_remove(fake_guild)  # type: ignore[arg-type]
+        assert bot.config_store.get(42) is None
+        soft = bot.config_store.get(42, include_removed=True)
+        assert soft is not None and soft.removed_at is not None
+
+        # Re-joining restores full config intact
+        await bot.on_guild_join(fake_guild)  # type: ignore[arg-type]
+        restored = bot.config_store.get(42)
+        assert restored is not None
+        assert restored.server_key == "srv-key"
+        assert restored.removed_at is None
+
+        # Soft-delete older than grace period gets pruned
+        await bot.on_guild_remove(fake_guild)  # type: ignore[arg-type]
+        pruned = await bot.config_store.prune_soft_deleted_async(grace_seconds=0)
+        assert pruned == ["42"]
+        assert bot.config_store.get(42, include_removed=True) is None
+
+        await bot.close()
+
+    asyncio.run(_run())
+
+
+def test_global_app_command_error_handler_and_advanced_setup(tmp_path: Path) -> None:
+    from erlc_bot.views import SetupAdvancedView
+
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+
+        # 1. Global error handler sends clean ephemeral message
+        ix = MagicMock(spec=discord.Interaction)
+        ix.guild = SimpleNamespace(id=42)
+        ix.user = _make_member([10])
+        ix.command = SimpleNamespace(qualified_name="testcmd")
+        ix.response = SimpleNamespace(
+            is_done=lambda: False,
+            send_message=AsyncMock(),
+        )
+        ix.followup = SimpleNamespace(send=AsyncMock())
+
+        err = discord.app_commands.AppCommandError("boom")
+        await bot._on_app_command_error(ix, err)
+        ix.response.send_message.assert_awaited_once()
+        assert "Something went wrong" in ix.response.send_message.call_args.args[0]
+
+        # 2. SetupExtraChannelsView saves command_channel_ids and SetupAdvancedView saves DJ + feeds
+        cfg = GuildConfig(allowed_role_ids=[10], server_key="k", authorization="a")
+        bot.config_store.set(42, cfg)
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 42
+        guild.get_channel = MagicMock(return_value=None)
+
+        wizard = SetupWizardView(bot, guild, author_id=7, existing=cfg)
+        extra = SetupExtraChannelsView(wizard)
+        wizard.selected_command_channel_ids = [801, 802]
+        save_extra_ix = MagicMock(spec=discord.Interaction)
+        save_extra_ix.response = SimpleNamespace(edit_message=AsyncMock())
+        await extra.save_extra_channels.callback(save_extra_ix)
+        assert bot.config_store.get(42).command_channel_ids == [801, 802]  # type: ignore[union-attr]
+
+        adv = SetupAdvancedView(wizard)
+        wizard.selected_dj_role_ids = [901]
+        wizard.selected_erlc_log_channel_id = 902
+        wizard.selected_erlc_log_feeds = ["joinlogs", "modcalls"]
+        wizard.selected_shift_log_channel_id = 903
+        save_adv_ix = MagicMock(spec=discord.Interaction)
+        save_adv_ix.response = SimpleNamespace(edit_message=AsyncMock())
+        await adv.save_advanced.callback(save_adv_ix)
+
+        reloaded = ConfigStore(tmp_path / "guilds.json").get(42)
+        assert reloaded is not None
+        assert reloaded.command_channel_ids == [801, 802]
+        assert reloaded.dj_role_ids == [901]
+        assert reloaded.erlc_log_channel_id == 902
+        assert reloaded.erlc_log_feeds == ["joinlogs", "modcalls"]
+        assert reloaded.shift_log_channel_id == 903
 
         await bot.close()
 

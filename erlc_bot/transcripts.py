@@ -10,18 +10,29 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlparse
+from typing import TYPE_CHECKING, Any
 
 import discord
+
+from erlc_bot.utils import safe_http_url
+
+if TYPE_CHECKING:
+    from erlc_bot.database import BotDatabase, TranscriptIndexRow
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_TRANSCRIPTS_DIR = Path(__file__).resolve().parent.parent / "data" / "transcripts"
 DEFAULT_DASHBOARD_BASE_URL = "https://bot.joeysamf.dev"
 MAX_TRANSCRIPT_MESSAGES = 500
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB per archived attachment
+MAX_TOTAL_ATTACHMENT_BYTES = 40 * 1024 * 1024  # 40 MB per transcript
 _VALID_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+_VALID_ASSET_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+
+# Backward-compatible alias
+_safe_http_url = safe_http_url
 
 
 def get_dashboard_base_url(override: str | None = None) -> str:
@@ -38,20 +49,22 @@ def build_transcript_url(transcript_id: str, base_url: str | None = None) -> str
     return f"{get_dashboard_base_url(base_url)}/transcript/{transcript_id}"
 
 
-def _safe_http_url(url: Any) -> str | None:
-    if not isinstance(url, str):
-        return None
-    stripped = url.strip()
-    if not stripped:
-        return None
-    parsed = urlparse(stripped)
-    if parsed.scheme in {"http", "https"} and parsed.netloc:
-        return stripped
-    return None
-
-
 def _is_valid_transcript_id(transcript_id: str) -> bool:
     return bool(_VALID_ID_RE.fullmatch(transcript_id))
+
+
+def _is_valid_asset_name(asset_name: str) -> bool:
+    if not asset_name or ".." in asset_name or "/" in asset_name or "\\" in asset_name:
+        return False
+    return bool(_VALID_ASSET_RE.fullmatch(asset_name))
+
+
+def _sanitize_asset_filename(filename: str, index: int) -> str:
+    base = Path(filename).name
+    cleaned = _SAFE_FILENAME_RE.sub("_", base).strip("._")
+    if not cleaned:
+        cleaned = f"attachment_{index}"
+    return f"{index}_{cleaned}"[:120]
 
 
 def _format_iso_display(iso_value: str | None) -> str:
@@ -83,14 +96,32 @@ class TicketTranscript:
     closed_at: str
     created_at: str | None = None
     guild_icon_url: str | None = None
+    close_reason: str | None = None
     messages: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def message_count(self) -> int:
         return len(self.messages)
 
+    def build_search_text(self) -> str:
+        parts: list[str] = []
+        for msg in self.messages:
+            content = str(msg.get("content") or "").strip()
+            if content:
+                parts.append(content)
+            author = str(msg.get("author_name") or "").strip()
+            if author:
+                parts.append(author)
+            for emb in msg.get("embeds") or []:
+                if isinstance(emb, dict):
+                    if emb.get("title"):
+                        parts.append(str(emb["title"]))
+                    if emb.get("description"):
+                        parts.append(str(emb["description"]))
+        return " ".join(parts)[:20000]
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "transcript_id": self.transcript_id,
             "guild_id": self.guild_id,
             "guild_name": self.guild_name,
@@ -108,15 +139,20 @@ class TicketTranscript:
             "closed_at": self.closed_at,
             "messages": self.messages,
         }
+        if self.close_reason:
+            payload["close_reason"] = self.close_reason
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TicketTranscript:
         messages = data.get("messages")
+        raw_reason = data.get("close_reason")
+        close_reason = str(raw_reason).strip() or None if isinstance(raw_reason, str) else None
         return cls(
             transcript_id=str(data.get("transcript_id") or ""),
             guild_id=int(data.get("guild_id") or 0),
             guild_name=str(data.get("guild_name") or "Discord Server"),
-            guild_icon_url=_safe_http_url(data.get("guild_icon_url")),
+            guild_icon_url=safe_http_url(data.get("guild_icon_url")),
             channel_id=int(data.get("channel_id") or 0),
             channel_name=str(data.get("channel_name") or "ticket"),
             category_key=str(data.get("category_key") or "general"),
@@ -128,14 +164,19 @@ class TicketTranscript:
             closed_by_name=str(data.get("closed_by_name") or "Staff"),
             created_at=str(data["created_at"]) if data.get("created_at") else None,
             closed_at=str(data.get("closed_at") or datetime.now(timezone.utc).isoformat()),
+            close_reason=close_reason,
             messages=[m for m in messages if isinstance(m, dict)] if isinstance(messages, list) else [],
         )
 
 
-def _serialize_message(msg: Any) -> dict[str, Any]:
+def _serialize_message(
+    msg: Any,
+    *,
+    archived_attachments: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     author = getattr(msg, "author", None)
     avatar_asset = getattr(author, "display_avatar", None)
-    avatar_url = _safe_http_url(getattr(avatar_asset, "url", None))
+    avatar_url = safe_http_url(getattr(avatar_asset, "url", None))
     created_at = getattr(msg, "created_at", None)
     created_iso = (
         created_at.astimezone(timezone.utc).isoformat()
@@ -143,17 +184,20 @@ def _serialize_message(msg: Any) -> dict[str, Any]:
         else datetime.now(timezone.utc).isoformat()
     )
 
-    attachments: list[dict[str, Any]] = []
-    for att in getattr(msg, "attachments", None) or []:
-        url = _safe_http_url(getattr(att, "url", None))
-        if url:
-            attachments.append(
-                {
-                    "filename": str(getattr(att, "filename", "attachment")),
-                    "url": url,
-                    "content_type": str(getattr(att, "content_type", "") or ""),
-                }
-            )
+    if archived_attachments is not None:
+        attachments = archived_attachments
+    else:
+        attachments = []
+        for att in getattr(msg, "attachments", None) or []:
+            url = safe_http_url(getattr(att, "url", None))
+            if url:
+                attachments.append(
+                    {
+                        "filename": str(getattr(att, "filename", "attachment")),
+                        "url": url,
+                        "content_type": str(getattr(att, "content_type", "") or ""),
+                    }
+                )
 
     embeds: list[dict[str, Any]] = []
     for emb in getattr(msg, "embeds", None) or []:
@@ -196,10 +240,59 @@ def _serialize_message(msg: Any) -> dict[str, Any]:
 
 
 class TranscriptStore:
-    """Atomic JSON store for closed ticket transcripts."""
+    """Atomic JSON + SQLite-indexed store for closed ticket transcripts and archived attachments."""
 
-    def __init__(self, directory: Path = DEFAULT_TRANSCRIPTS_DIR) -> None:
+    def __init__(
+        self,
+        directory: Path = DEFAULT_TRANSCRIPTS_DIR,
+        *,
+        db: BotDatabase | None = None,
+    ) -> None:
         self.directory = directory
+        self.assets_dir = directory / "assets"
+        self.db = db
+        self._backfilled = False
+
+    def _index_transcript(self, transcript: TicketTranscript) -> None:
+        if self.db is None:
+            return
+        self.db.upsert_transcript_index(
+            transcript_id=transcript.transcript_id,
+            guild_id=transcript.guild_id,
+            guild_name=transcript.guild_name,
+            channel_id=transcript.channel_id,
+            channel_name=transcript.channel_name,
+            category_key=transcript.category_key,
+            category_label=transcript.category_label,
+            category_emoji=transcript.category_emoji,
+            owner_id=transcript.owner_id,
+            owner_name=transcript.owner_name,
+            closed_by_id=transcript.closed_by_id,
+            closed_by_name=transcript.closed_by_name,
+            close_reason=transcript.close_reason,
+            message_count=transcript.message_count,
+            created_at=transcript.created_at,
+            closed_at=transcript.closed_at,
+            search_text=transcript.build_search_text(),
+        )
+
+    def _ensure_index_backfilled(self) -> None:
+        if self.db is None or self._backfilled:
+            return
+        self._backfilled = True
+        if not self.directory.is_dir():
+            return
+        indexed = self.db.indexed_transcript_ids()
+        for path in self.directory.glob("*.json"):
+            tid = path.stem
+            if tid in indexed or not _is_valid_transcript_id(tid):
+                continue
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(raw, dict):
+                self._index_transcript(TicketTranscript.from_dict(raw))
 
     def _write_transcript(self, transcript: TicketTranscript) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -207,9 +300,81 @@ class TranscriptStore:
         tmp = target.with_suffix(".tmp")
         tmp.write_text(json.dumps(transcript.to_dict(), indent=2), encoding="utf-8")
         tmp.replace(target)
+        self._index_transcript(transcript)
+
+    def _write_asset_bytes(self, transcript_id: str, asset_name: str, data: bytes) -> None:
+        target_dir = self.assets_dir / transcript_id
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / asset_name
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(target)
+
+    def get_asset_path(self, transcript_id: str, asset_name: str) -> Path | None:
+        if not _is_valid_transcript_id(transcript_id) or not _is_valid_asset_name(asset_name):
+            return None
+        path = (self.assets_dir / transcript_id / asset_name).resolve()
+        base = self.assets_dir.resolve()
+        try:
+            path.relative_to(base)
+        except ValueError:
+            return None
+        return path if path.is_file() else None
 
     async def save_async(self, transcript: TicketTranscript) -> None:
         await asyncio.to_thread(self._write_transcript, transcript)
+
+    async def _archive_message_attachments(
+        self,
+        transcript_id: str,
+        msg: Any,
+        asset_counter: list[int],
+        total_bytes: list[int],
+    ) -> list[dict[str, Any]]:
+        attachments: list[dict[str, Any]] = []
+        for att in getattr(msg, "attachments", None) or []:
+            url = safe_http_url(getattr(att, "url", None))
+            if not url:
+                continue
+            filename = str(getattr(att, "filename", "attachment"))
+            content_type = str(getattr(att, "content_type", "") or "")
+            entry: dict[str, Any] = {
+                "filename": filename,
+                "url": url,
+                "content_type": content_type,
+            }
+
+            size = getattr(att, "size", None)
+            read_fn = getattr(att, "read", None)
+            within_limits = (
+                (not isinstance(size, int) or size <= MAX_ATTACHMENT_BYTES)
+                and total_bytes[0] < MAX_TOTAL_ATTACHMENT_BYTES
+            )
+            if callable(read_fn) and within_limits:
+                try:
+                    data = await read_fn()
+                    if (
+                        isinstance(data, (bytes, bytearray))
+                        and 0 < len(data) <= MAX_ATTACHMENT_BYTES
+                        and total_bytes[0] + len(data) <= MAX_TOTAL_ATTACHMENT_BYTES
+                    ):
+                        asset_counter[0] += 1
+                        asset_name = _sanitize_asset_filename(filename, asset_counter[0])
+                        await asyncio.to_thread(
+                            self._write_asset_bytes, transcript_id, asset_name, bytes(data)
+                        )
+                        total_bytes[0] += len(data)
+                        entry["asset_name"] = asset_name
+                except Exception as exc:
+                    logger.debug(
+                        "Could not archive attachment %s for transcript %s: %s",
+                        filename,
+                        transcript_id,
+                        exc,
+                    )
+
+            attachments.append(entry)
+        return attachments
 
     async def capture_and_save(
         self,
@@ -222,14 +387,22 @@ class TranscriptStore:
         category_label: str,
         category_emoji: str,
         closed_by: discord.abc.User,
+        close_reason: str | None = None,
         limit: int = MAX_TRANSCRIPT_MESSAGES,
     ) -> TicketTranscript:
+        transcript_id = secrets.token_urlsafe(16)
         messages: list[dict[str, Any]] = []
+        asset_counter = [0]
+        total_bytes = [0]
+
         history_fn = getattr(channel, "history", None)
         if callable(history_fn):
             try:
                 async for msg in history_fn(limit=limit, oldest_first=True):
-                    messages.append(_serialize_message(msg))
+                    archived = await self._archive_message_attachments(
+                        transcript_id, msg, asset_counter, total_bytes
+                    )
+                    messages.append(_serialize_message(msg, archived_attachments=archived))
             except (discord.HTTPException, TypeError, AttributeError) as exc:
                 logger.warning(
                     "Could not read full history for ticket channel %s: %s",
@@ -245,10 +418,11 @@ class TranscriptStore:
             else (messages[0]["created_at"] if messages else now_iso)
         )
         guild_icon = getattr(guild, "icon", None)
-        guild_icon_url = _safe_http_url(getattr(guild_icon, "url", None))
+        guild_icon_url = safe_http_url(getattr(guild_icon, "url", None))
+        cleaned_reason = (close_reason or "").strip() or None
 
         transcript = TicketTranscript(
-            transcript_id=secrets.token_urlsafe(16),
+            transcript_id=transcript_id,
             guild_id=int(guild.id),
             guild_name=str(getattr(guild, "name", None) or "Discord Server"),
             guild_icon_url=guild_icon_url,
@@ -263,6 +437,7 @@ class TranscriptStore:
             closed_by_name=str(getattr(closed_by, "display_name", None) or str(closed_by)),
             created_at=created_iso,
             closed_at=now_iso,
+            close_reason=cleaned_reason,
             messages=messages,
         )
         await self.save_async(transcript)
@@ -282,6 +457,112 @@ class TranscriptStore:
         if not isinstance(raw, dict):
             return None
         return TicketTranscript.from_dict(raw)
+
+    async def get_async(self, transcript_id: str) -> TicketTranscript | None:
+        return await asyncio.to_thread(self.get, transcript_id)
+
+    def _query_index_sync(
+        self,
+        guild_id: int,
+        *,
+        owner_id: int | None = None,
+        allowed_categories: set[str] | None = None,
+        viewer_user_id: int | None = None,
+        category_filter: str | None = None,
+        search_query: str | None = None,
+        page: int = 1,
+        per_page: int = 20,
+    ) -> tuple[list[TranscriptIndexRow], int]:
+        if self.db is not None:
+            self._ensure_index_backfilled()
+            return self.db.query_transcript_index(
+                guild_id,
+                owner_id=owner_id,
+                allowed_categories=allowed_categories,
+                viewer_user_id=viewer_user_id,
+                category_filter=category_filter,
+                search_query=search_query,
+                page=page,
+                per_page=per_page,
+            )
+
+        # Fallback if no SQLite DB is attached
+        from erlc_bot.database import TranscriptIndexRow
+
+        all_items = self.list_for_guild(guild_id, owner_id=owner_id, limit=500)
+        filtered: list[TranscriptIndexRow] = []
+        q = (search_query or "").strip().lower()
+        for t in all_items:
+            if (
+                allowed_categories is not None
+                and t.owner_id != viewer_user_id
+                and t.category_key not in allowed_categories
+            ):
+                continue
+            if category_filter and category_filter != "all" and t.category_key != category_filter:
+                continue
+            if q:
+                haystack = " ".join(
+                    [
+                        t.channel_name,
+                        t.owner_name,
+                        t.closed_by_name,
+                        t.close_reason or "",
+                        t.build_search_text(),
+                    ]
+                ).lower()
+                if q not in haystack:
+                    continue
+            filtered.append(
+                TranscriptIndexRow(
+                    transcript_id=t.transcript_id,
+                    guild_id=t.guild_id,
+                    guild_name=t.guild_name,
+                    channel_id=t.channel_id,
+                    channel_name=t.channel_name,
+                    category_key=t.category_key,
+                    category_label=t.category_label,
+                    category_emoji=t.category_emoji,
+                    owner_id=t.owner_id,
+                    owner_name=t.owner_name,
+                    closed_by_id=t.closed_by_id,
+                    closed_by_name=t.closed_by_name,
+                    close_reason=t.close_reason,
+                    message_count=t.message_count,
+                    created_at=t.created_at,
+                    closed_at=t.closed_at,
+                )
+            )
+        total = len(filtered)
+        safe_page = max(1, page)
+        safe_per_page = max(1, min(per_page, 100))
+        start = (safe_page - 1) * safe_per_page
+        return filtered[start : start + safe_per_page], total
+
+    async def list_for_guild_async(
+        self,
+        guild_id: int,
+        *,
+        owner_id: int | None = None,
+        allowed_categories: set[str] | None = None,
+        viewer_user_id: int | None = None,
+        category_filter: str | None = None,
+        search_query: str | None = None,
+        page: int = 1,
+        per_page: int = 20,
+    ) -> tuple[list[TranscriptIndexRow], int]:
+        """Non-blocking indexed query returning ``(page_rows, total_count)``."""
+        return await asyncio.to_thread(
+            self._query_index_sync,
+            guild_id,
+            owner_id=owner_id,
+            allowed_categories=allowed_categories,
+            viewer_user_id=viewer_user_id,
+            category_filter=category_filter,
+            search_query=search_query,
+            page=page,
+            per_page=per_page,
+        )
 
     def list_for_guild(
         self,
@@ -317,7 +598,11 @@ def _format_message_text(text: str) -> str:
     return escaped.replace("\n", "<br>")
 
 
-def render_transcript_html(transcript: TicketTranscript) -> str:
+def render_transcript_html(
+    transcript: TicketTranscript,
+    *,
+    share_query: str = "",
+) -> str:
     """Render a closed ticket transcript as a standalone Discord-dark HTML page."""
     guild_name = html.escape(transcript.guild_name)
     channel_name = html.escape(transcript.channel_name)
@@ -325,6 +610,11 @@ def render_transcript_html(transcript: TicketTranscript) -> str:
     owner_name = html.escape(transcript.owner_name)
     closed_by_name = html.escape(transcript.closed_by_name)
     closed_at_fmt = html.escape(_format_iso_display(transcript.closed_at))
+    close_reason_html = (
+        f'<div><div class="meta-label">Close Reason</div><div class="meta-val">{html.escape(transcript.close_reason)}</div></div>'
+        if transcript.close_reason
+        else ""
+    )
 
     guild_icon_html = ""
     if transcript.guild_icon_url:
@@ -338,7 +628,7 @@ def render_transcript_html(transcript: TicketTranscript) -> str:
         author_bot = bool(msg.get("author_bot"))
         bot_badge = '<span class="bot-badge">APP</span>' if author_bot else ""
         ts_str = html.escape(_format_iso_display(msg.get("created_at")))
-        avatar_url = _safe_http_url(msg.get("author_avatar"))
+        avatar_url = safe_http_url(msg.get("author_avatar"))
         if avatar_url:
             avatar_html = f'<img class="avatar" src="{html.escape(avatar_url)}" alt="">'
         else:
@@ -375,20 +665,26 @@ def render_transcript_html(transcript: TicketTranscript) -> str:
         for att in msg.get("attachments") or []:
             if not isinstance(att, dict):
                 continue
-            url = _safe_http_url(att.get("url"))
-            if not url:
-                continue
+            asset_name = att.get("asset_name")
+            if isinstance(asset_name, str) and _is_valid_asset_name(asset_name):
+                href = f"/transcript/{transcript.transcript_id}/asset/{asset_name}{share_query}"
+            else:
+                url = safe_http_url(att.get("url"))
+                if not url:
+                    continue
+                href = url
             fname = html.escape(str(att.get("filename") or "attachment"))
             ctype = str(att.get("content_type") or "").lower()
-            is_img = ctype.startswith("image/") or url.lower().split("?", 1)[0].endswith(_IMAGE_EXTS)
+            raw_check = str(att.get("filename") or href).lower().split("?", 1)[0]
+            is_img = ctype.startswith("image/") or raw_check.endswith(_IMAGE_EXTS)
             if is_img:
                 body_parts.append(
-                    f'<div class="attachment"><a href="{html.escape(url)}" target="_blank" rel="noopener noreferrer">'
-                    f'<img class="attachment-img" src="{html.escape(url)}" alt="{fname}"></a></div>'
+                    f'<div class="attachment"><a href="{html.escape(href)}" target="_blank" rel="noopener noreferrer">'
+                    f'<img class="attachment-img" src="{html.escape(href)}" alt="{fname}"></a></div>'
                 )
             else:
                 body_parts.append(
-                    f'<div class="attachment"><a class="attachment-link" href="{html.escape(url)}" '
+                    f'<div class="attachment"><a class="attachment-link" href="{html.escape(href)}" '
                     f'target="_blank" rel="noopener noreferrer">📎 {fname}</a></div>'
                 )
 
@@ -528,7 +824,7 @@ def render_transcript_html(transcript: TicketTranscript) -> str:
 <body>
   <div class="wrap">
     <div class="topbar">
-      <a href="/">← Ticket Dashboard</a>
+      <a href="/dashboard/{transcript.guild_id}">← Server Dashboard</a>
       <span class="muted" style="font-size:13px;">{transcript.message_count} message{"s" if transcript.message_count != 1 else ""}</span>
     </div>
     <div class="header-card">
@@ -542,6 +838,7 @@ def render_transcript_html(transcript: TicketTranscript) -> str:
         <div><div class="meta-label">Opened By</div><div class="meta-val">{owner_name}</div></div>
         <div><div class="meta-label">Closed By</div><div class="meta-val">{closed_by_name}</div></div>
         <div><div class="meta-label">Closed At</div><div class="meta-val">{closed_at_fmt}</div></div>
+        {close_reason_html}
       </div>
     </div>
     <div class="chat">

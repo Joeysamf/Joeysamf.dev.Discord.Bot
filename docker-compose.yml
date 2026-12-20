@@ -1,0 +1,12 @@
+services:
+  erlc-bot:
+    build: .
+    container_name: erlc-discord-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${DASHBOARD_PORT:-8787}:8787"
+    volumes:
+      - ./data:/app/data
+      - ./guilds.json:/app/guilds.json

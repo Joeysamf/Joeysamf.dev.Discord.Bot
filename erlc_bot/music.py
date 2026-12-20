@@ -31,6 +31,12 @@ MAX_VOLUME_PERCENT = 200
 VOLUME_STEP_PERCENT = 10
 IDLE_DISCONNECT_SECONDS = 180
 PREFETCH_STREAM_MAX_AGE_SECONDS = 3600
+LOOP_MODES = ("off", "track", "queue")
+LOOP_LABELS: dict[str, tuple[str, str]] = {
+    "off": ("Loop: Off", "🔁"),
+    "track": ("Loop: Track", "🔂"),
+    "queue": ("Loop: Queue", "🔁"),
+}
 
 
 @dataclass(slots=True)
@@ -51,14 +57,12 @@ SOURCE_COLOURS: dict[str, discord.Colour] = {
 PAUSED_COLOUR = discord.Colour.from_rgb(241, 196, 15)
 
 
-def _has_human_listeners(
+def _count_human_listeners(
     channel: discord.VoiceChannel | discord.StageChannel | None,
     bot_user: discord.abc.User | None,
-) -> bool:
-    """Return True if at least one non-bot user is currently in the voice channel."""
+) -> int:
     if channel is None:
-        return False
-
+        return 0
     guild = getattr(channel, "guild", None)
     fresh = guild.get_channel(channel.id) if guild is not None else None
     if isinstance(fresh, (discord.VoiceChannel, discord.StageChannel)):
@@ -67,17 +71,45 @@ def _has_human_listeners(
     bot_id = bot_user.id if bot_user is not None else None
     voice_states = getattr(channel, "voice_states", None)
     if isinstance(voice_states, dict) and voice_states:
+        count = 0
         for user_id in voice_states:
             if bot_id is not None and user_id == bot_id:
                 continue
             member = guild.get_member(user_id) if guild is not None else None
             if member is None or not member.bot:
-                return True
-        return False
+                count += 1
+        return count
 
     members = getattr(channel, "members", None)
     if isinstance(members, list):
-        return any(not m.bot and (bot_id is None or m.id != bot_id) for m in members)
+        return sum(1 for m in members if not m.bot and (bot_id is None or m.id != bot_id))
+    return 0
+
+
+def _has_human_listeners(
+    channel: discord.VoiceChannel | discord.StageChannel | None,
+    bot_user: discord.abc.User | None,
+) -> bool:
+    """Return True if at least one non-bot user is currently in the voice channel."""
+    return _count_human_listeners(channel, bot_user) > 0
+
+
+def is_music_controller(
+    member: discord.abc.User,
+    player: GuildMusicPlayer,
+) -> bool:
+    """Return True if ``member`` is allowed to control music playback (respects DJ roles)."""
+    if not isinstance(member, discord.Member):
+        return False
+    config = player.bot.config_store.get(player.guild_id)
+    if config is None or not getattr(config, "dj_role_ids", None):
+        return True
+    if config.is_dj(member):
+        return True
+    # Allow sole human listener in the VC to control playback even without DJ role
+    vc = player.voice_client
+    if vc is not None and _count_human_listeners(vc.channel, player.bot.user) <= 1:
+        return True
     return False
 
 
@@ -132,6 +164,8 @@ def build_now_playing_embed(player: GuildMusicPlayer) -> discord.Embed:
     else:
         queue_value = "Empty"
     embed.add_field(name="Up Next", value=queue_value, inline=True)
+    loop_label, loop_emoji = LOOP_LABELS.get(player.loop_mode, LOOP_LABELS["off"])
+    embed.add_field(name="Loop", value=f"{loop_emoji} {loop_label.split(': ', 1)[-1]}", inline=True)
 
     footer_parts: list[str] = []
     if track.playlist_title:
@@ -150,7 +184,7 @@ class VolumeModal(ui.Modal, title="Set Playback Volume"):
     def __init__(self, player: GuildMusicPlayer) -> None:
         super().__init__(timeout=120)
         self.player = player
-        self.volume_input = ui.TextInput(
+        self.volume_input: ui.TextInput[VolumeModal] = ui.TextInput(
             label=f"Volume ({MIN_VOLUME_PERCENT} - {MAX_VOLUME_PERCENT}%)",
             default=str(player.volume_percent),
             placeholder="75",
@@ -199,6 +233,15 @@ class NowPlayingView(ui.View):
         self.vol_up_button.disabled = vol >= MAX_VOLUME_PERCENT
         self.volume_modal_button.label = f"Volume ({vol}%)"
 
+        loop_label, loop_emoji = LOOP_LABELS.get(self.player.loop_mode, LOOP_LABELS["off"])
+        self.loop_button.label = loop_label
+        self.loop_button.emoji = loop_emoji
+        self.loop_button.style = (
+            discord.ButtonStyle.success
+            if self.player.loop_mode != "off"
+            else discord.ButtonStyle.secondary
+        )
+
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         vc = self.player.voice_client
         if vc is None or not vc.is_connected():
@@ -215,6 +258,13 @@ class NowPlayingView(ui.View):
         ):
             await interaction.response.send_message(
                 f"Join **{vc.channel.name}** to control playback.",
+                ephemeral=True,
+            )
+            return False
+
+        if not is_music_controller(interaction.user, self.player):
+            await interaction.response.send_message(
+                "You need a configured **DJ** or staff role to control playback while others are listening.",
                 ephemeral=True,
             )
             return False
@@ -323,6 +373,107 @@ class NowPlayingView(ui.View):
     ) -> None:
         await interaction.response.send_modal(VolumeModal(self.player))
 
+    @ui.button(label="Loop: Off", emoji="🔁", style=discord.ButtonStyle.secondary, row=1)
+    async def loop_button(
+        self, interaction: discord.Interaction, button: ui.Button[NowPlayingView]
+    ) -> None:
+        await self.player.cycle_loop_mode(refresh_message=False)
+        self.sync_button_states()
+        await interaction.response.edit_message(
+            embed=build_now_playing_embed(self.player),
+            view=self,
+        )
+
+
+def build_queue_page_embed(
+    player: GuildMusicPlayer, page: int = 1, per_page: int = 10
+) -> tuple[discord.Embed, int, int]:
+    """Build a paginated queue embed and return ``(embed, clamped_page, total_pages)``."""
+    upcoming = list(player.queue)
+    total_pages = max(1, (len(upcoming) + per_page - 1) // per_page)
+    clamped_page = max(1, min(page, total_pages))
+
+    lines: list[str] = []
+    if player.current is not None:
+        state = "⏸️ Paused" if player.is_paused() else "🎵 Now Playing"
+        lines.append(
+            f"**{state}:** {player.current.display_title} "
+            f"(`{player.current.formatted_duration}` • {player.current.source})"
+        )
+
+    if upcoming:
+        start = (clamped_page - 1) * per_page
+        page_items = upcoming[start : start + per_page]
+        lines.append(f"\n**Up Next ({len(upcoming)} track{'s' if len(upcoming) != 1 else ''}):**")
+        for offset, track in enumerate(page_items, start=start + 1):
+            lines.append(f"`{offset}.` {track.display_title} (`{track.formatted_duration}`)")
+
+    loop_label, loop_emoji = LOOP_LABELS.get(player.loop_mode, LOOP_LABELS["off"])
+    embed = discord.Embed(
+        title="📜 Music Queue",
+        description="\n".join(lines) or "The music queue is currently empty.",
+        colour=discord.Colour.blurple(),
+    )
+    embed.set_footer(
+        text=(
+            f"Page {clamped_page}/{total_pages} • Volume: {player.volume_percent}% • "
+            f"{loop_emoji} {loop_label}"
+        )
+    )
+    return embed, clamped_page, total_pages
+
+
+class QueuePaginationView(ui.View):
+    """Interactive pagination buttons for viewing long music queues."""
+
+    def __init__(
+        self,
+        player: GuildMusicPlayer,
+        *,
+        author_id: int,
+        page: int = 1,
+        per_page: int = 10,
+    ) -> None:
+        super().__init__(timeout=180)
+        self.player = player
+        self.author_id = author_id
+        self.page = page
+        self.per_page = per_page
+        self._sync_buttons()
+
+    def _sync_buttons(self) -> discord.Embed:
+        embed, clamped, total = build_queue_page_embed(
+            self.player, page=self.page, per_page=self.per_page
+        )
+        self.page = clamped
+        self.prev_button.disabled = clamped <= 1
+        self.next_button.disabled = clamped >= total
+        return embed
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Run `/queue` yourself to browse pages.", ephemeral=True
+            )
+            return False
+        return True
+
+    @ui.button(label="Previous", emoji="⬅️", style=discord.ButtonStyle.secondary)
+    async def prev_button(
+        self, interaction: discord.Interaction, button: ui.Button[QueuePaginationView]
+    ) -> None:
+        self.page = max(1, self.page - 1)
+        embed = self._sync_buttons()
+        await interaction.response.edit_message(embed=embed, view=self)
+
+    @ui.button(label="Next", emoji="➡️", style=discord.ButtonStyle.secondary)
+    async def next_button(
+        self, interaction: discord.Interaction, button: ui.Button[QueuePaginationView]
+    ) -> None:
+        self.page += 1
+        embed = self._sync_buttons()
+        await interaction.response.edit_message(embed=embed, view=self)
+
 
 class GuildMusicPlayer:
     """Manages audio playback, queue, volume, and VC chat embed for a single guild."""
@@ -340,6 +491,7 @@ class GuildMusicPlayer:
         self.queue: deque[Track] = deque()
         self.current: Track | None = None
         self.volume: float = DEFAULT_VOLUME
+        self.loop_mode: str = "off"
         self.voice_client: discord.VoiceClient | None = None
         self.fallback_channel: discord.abc.Messageable | None = None
         self.now_playing_message: discord.Message | None = None
@@ -354,6 +506,7 @@ class GuildMusicPlayer:
         self._prefetched_audio: _PrefetchedAudio | None = None
         self._last_voice_channel: discord.VoiceChannel | None = None
         self._last_voice_status: str | None = None
+        self._skip_requested: bool = False
 
     @staticmethod
     def _format_voice_status(track: Track, *, paused: bool = False) -> str:
@@ -638,9 +791,45 @@ class GuildMusicPlayer:
     def skip(self) -> Track | None:
         skipped = self.current
         if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
+            self._skip_requested = True
             self.voice_client.stop()
             return skipped
         return None
+
+    async def set_loop_mode(self, mode: str, *, refresh_message: bool = True) -> str:
+        normalized = mode.strip().lower()
+        if normalized not in LOOP_MODES:
+            normalized = "off"
+        self.loop_mode = normalized
+        if refresh_message and self.current is not None:
+            await self.refresh_now_playing()
+        return self.loop_mode
+
+    async def cycle_loop_mode(self, *, refresh_message: bool = True) -> str:
+        try:
+            idx = LOOP_MODES.index(self.loop_mode)
+        except ValueError:
+            idx = 0
+        next_mode = LOOP_MODES[(idx + 1) % len(LOOP_MODES)]
+        return await self.set_loop_mode(next_mode, refresh_message=refresh_message)
+
+    async def repost_now_playing(
+        self, target_channel: discord.abc.Messageable | None = None
+    ) -> discord.Message | None:
+        """Delete the old Now Playing message (if any) and post a fresh one."""
+        if self.current is None:
+            return None
+        old_msg = self.now_playing_message
+        self.now_playing_message = None
+        if old_msg is not None:
+            try:
+                await old_msg.delete()
+            except discord.HTTPException:
+                pass
+        if target_channel is not None:
+            self.fallback_channel = target_channel
+        await self._post_now_playing()
+        return self.now_playing_message
 
     async def shuffle_queue(self, *, refresh_message: bool = True) -> int:
         if len(self.queue) < 2:
@@ -931,6 +1120,7 @@ class GuildMusicPlayer:
                             )
                         self.bot.loop.call_soon_threadsafe(done_event.set)
 
+                    self._skip_requested = False
                     try:
                         self.voice_client.play(transformed, after=_after_playback)
                     except discord.ClientException:
@@ -947,7 +1137,15 @@ class GuildMusicPlayer:
                     self._schedule_prefetch()
                     await self._post_now_playing()
                     await track_done.wait()
+                    was_skipped = self._skip_requested
+                    self._skip_requested = False
                     self.current = None
+
+                    if not was_skipped and self.is_connected():
+                        if self.loop_mode == "track":
+                            self.queue.appendleft(track)
+                        elif self.loop_mode == "queue":
+                            self.queue.append(track)
                 finally:
                     self._cleanup_temp_file(temp_path)
                     if self._current_temp_file == temp_path:
@@ -970,6 +1168,8 @@ class GuildMusicPlayer:
     async def stop_and_disconnect(self, *, finished_note: str | None = None) -> None:
         self.queue.clear()
         self.current = None
+        self.loop_mode = "off"
+        self._skip_requested = False
         await self._cancel_prefetch_and_wait()
 
         current_task = asyncio.current_task()
