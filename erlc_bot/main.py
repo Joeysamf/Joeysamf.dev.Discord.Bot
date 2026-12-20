@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,8 +52,11 @@ ERLC_LOGS_POLL_SECONDS = 45
 COMMAND_DELETE_DELAY_SECONDS = 5.0
 STATUS_LOOP_CONCURRENCY = 8
 ERLC_LOGS_CONCURRENCY = 6
+# Exit code (BSD EX_CONFIG) used for non-retryable config/auth errors so
+# systemd's RestartPreventExitStatus=78 halts immediately instead of looping.
+EXIT_CODE_FATAL_CONFIG = 78
 
-__all__ = ["ErlcBot", "main", "normalize_erlc_command"]
+__all__ = ["EXIT_CODE_FATAL_CONFIG", "ErlcBot", "main", "normalize_erlc_command"]
 
 
 class ErlcBot(commands.Bot):
@@ -611,9 +615,24 @@ class ErlcBot(commands.Bot):
 def main() -> None:
     token = os.getenv("DISCORD_TOKEN", "").strip()
     if not token:
-        raise RuntimeError("DISCORD_TOKEN must be set in .env.")
+        logger.error("DISCORD_TOKEN must be set in .env; aborting startup.")
+        sys.exit(EXIT_CODE_FATAL_CONFIG)
     bot = ErlcBot()
-    bot.run(token, log_handler=None)
+    try:
+        bot.run(token, log_handler=None)
+    except discord.PrivilegedIntentsRequired:
+        logger.error(
+            "Discord rejected privileged intents. Enable the required Privileged Gateway "
+            "Intents in the Discord Developer Portal (or set DISCORD_MEMBERS_INTENT=0 in .env); "
+            "aborting without restart."
+        )
+        sys.exit(EXIT_CODE_FATAL_CONFIG)
+    except discord.LoginFailure:
+        logger.error(
+            "Discord rejected DISCORD_TOKEN (401 Unauthorized). Update DISCORD_TOKEN in .env; "
+            "aborting without restart."
+        )
+        sys.exit(EXIT_CODE_FATAL_CONFIG)
 
 
 if __name__ == "__main__":

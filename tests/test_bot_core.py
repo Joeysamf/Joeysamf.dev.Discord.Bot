@@ -791,3 +791,30 @@ def test_global_app_command_error_handler_and_advanced_setup(tmp_path: Path) -> 
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_main_exits_with_fatal_config_code_on_auth_or_intent_errors(monkeypatch) -> None:
+    import pytest
+
+    from erlc_bot import main as main_mod
+
+    # 1. Missing token
+    monkeypatch.delenv("DISCORD_TOKEN", raising=False)
+    with pytest.raises(SystemExit) as exc_info:
+        main_mod.main()
+    assert exc_info.value.code == main_mod.EXIT_CODE_FATAL_CONFIG
+
+    # 2. PrivilegedIntentsRequired
+    monkeypatch.setenv("DISCORD_TOKEN", "dummy-token")
+    fake_bot = MagicMock()
+    fake_bot.run.side_effect = discord.PrivilegedIntentsRequired(None)
+    monkeypatch.setattr(main_mod, "ErlcBot", lambda: fake_bot)
+    with pytest.raises(SystemExit) as exc_info:
+        main_mod.main()
+    assert exc_info.value.code == main_mod.EXIT_CODE_FATAL_CONFIG
+
+    # 3. LoginFailure
+    fake_bot.run.side_effect = discord.LoginFailure("Improper token")
+    with pytest.raises(SystemExit) as exc_info:
+        main_mod.main()
+    assert exc_info.value.code == main_mod.EXIT_CODE_FATAL_CONFIG
