@@ -182,9 +182,36 @@ class ErlcBot(commands.Bot):
         self.db.close()
         await super().close()
 
+    async def clear_stale_guild_commands_once(self) -> int:
+        """One-time cleanup of legacy guild-scoped commands that duplicated globals."""
+        if not self.guilds:
+            return 0
+        if await self.db.run(self.db.get_meta, "guild_commands_cleared_v1") == "1":
+            return 0
+
+        cleared = 0
+        all_ok = True
+        for guild in self.guilds:
+            try:
+                self.tree.clear_commands(guild=guild)
+                await self.tree.sync(guild=guild)
+                cleared += 1
+            except discord.HTTPException as exc:
+                all_ok = False
+                logger.warning(
+                    "Could not clear legacy guild-scoped commands for guild %s: %s",
+                    guild.id,
+                    exc,
+                )
+        if all_ok:
+            await self.db.run(self.db.set_meta, "guild_commands_cleared_v1", "1")
+            logger.info("Cleared legacy guild-scoped slash commands in %d guild(s).", cleared)
+        return cleared
+
     async def on_ready(self) -> None:
         assert self.user is not None
         logger.info("Logged in as %s (%s)", self.user, self.user.id)
+        await self.clear_stale_guild_commands_once()
         await self.mod_scenes.cleanup_empty_scenes()
         pruned = await self.config_store.prune_soft_deleted_async()
         if pruned:

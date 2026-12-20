@@ -1,4 +1,4 @@
-"""Admin & moderation utility commands (/setup, /customize, /purge, /sync)."""
+"""Admin & moderation utility commands (/setup, /customize, /purge)."""
 
 from __future__ import annotations
 
@@ -133,53 +133,3 @@ def register_admin_commands(bot: ErlcBot) -> None:
         await interaction.edit_original_response(
             content=f"🗑️ Purged **{count}** message{'s' if count != 1 else ''}."
         )
-
-    @bot.tree.command(
-        name="sync",
-        description="Sync slash commands for this server or globally (Manage Server / Bot Owner)",
-    )
-    @app_commands.describe(scope="Sync commands to this server immediately or globally")
-    @app_commands.choices(
-        scope=[
-            app_commands.Choice(name="This Server (Instant)", value="guild"),
-            app_commands.Choice(name="Global (Bot Owner Only)", value="global"),
-        ]
-    )
-    @app_commands.guild_only()
-    @app_commands.default_permissions(manage_guild=True)
-    async def sync_cmd(
-        interaction: discord.Interaction,
-        scope: str = "guild",
-    ) -> None:
-        assert interaction.guild is not None
-        is_owner = await bot.is_owner(interaction.user)
-        is_admin = (
-            isinstance(interaction.user, discord.Member)
-            and interaction.user.guild_permissions.manage_guild
-        )
-        if not (is_owner or is_admin):
-            await interaction.response.send_message(
-                "You need **Manage Server** permission to sync commands.",
-                ephemeral=True,
-            )
-            return
-
-        if scope == "global" and not is_owner:
-            await interaction.response.send_message(
-                "Only the bot owner can trigger a global command sync.",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        if scope == "global":
-            synced = await bot.sync_commands_if_needed(force=True)
-            await interaction.edit_original_response(
-                content=f"✅ Synced **{len(synced)}** global slash commands."
-            )
-        else:
-            bot.tree.copy_global_to(guild=interaction.guild)
-            synced = await bot.tree.sync(guild=interaction.guild)
-            await interaction.edit_original_response(
-                content=f"✅ Synced **{len(synced)}** slash commands to **{interaction.guild.name}**."
-            )

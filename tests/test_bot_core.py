@@ -575,8 +575,9 @@ def test_bot_registers_staff_ticket_mod_scenes_and_hooks(tmp_path: Path) -> None
         assert erlc_group.get_command("kick") is not None
         assert erlc_group.get_command("ban") is not None
 
-        for expected_cmd in ("players", "serverinfo", "remove", "clear", "nowplaying", "loop", "sync"):
+        for expected_cmd in ("players", "serverinfo", "remove", "clear", "nowplaying", "loop"):
             assert bot.tree.get_command(expected_cmd) is not None
+        assert bot.tree.get_command("sync") is None
 
         # Smart sync skips second sync when tree hash has not changed
         bot.tree.sync.assert_awaited_once()
@@ -818,3 +819,29 @@ def test_main_exits_with_fatal_config_code_on_auth_or_intent_errors(monkeypatch)
     with pytest.raises(SystemExit) as exc_info:
         main_mod.main()
     assert exc_info.value.code == main_mod.EXIT_CODE_FATAL_CONFIG
+
+
+def test_clear_stale_guild_commands_once(tmp_path: Path) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        guild = SimpleNamespace(id=777)
+        bot._connection._guilds[777] = guild  # type: ignore[assignment]
+        bot.tree.clear_commands = MagicMock()  # type: ignore[method-assign]
+        bot.tree.sync = AsyncMock(return_value=[])  # type: ignore[method-assign]
+
+        first = await bot.clear_stale_guild_commands_once()
+        assert first == 1
+        bot.tree.clear_commands.assert_called_once_with(guild=guild)
+        bot.tree.sync.assert_awaited_once_with(guild=guild)
+
+        # Second call is a no-op because the cleanup marker is stored in SQLite
+        bot.tree.clear_commands.reset_mock()
+        bot.tree.sync.reset_mock()
+        second = await bot.clear_stale_guild_commands_once()
+        assert second == 0
+        bot.tree.clear_commands.assert_not_called()
+        bot.tree.sync.assert_not_awaited()
+
+        await bot.close()
+
+    asyncio.run(_run())

@@ -26,12 +26,12 @@ A modern, production-hardened Discord bot for **Emergency Response: Liberty Coun
 - **Staff Feedback (`/staff feedback`, `/staff panel`)** — 1–5 star staff reviews with persistent **Report as Spam** moderation button.
 - **Join-to-Create Mod Scenes** — Automatically creates temporary `Mod Scene N` voice channels when staff join the configured lobby VC and deletes them when empty (including startup cleanup).
 - **Voice Channel Music Player (`/play`, `/playlist`, `/skip`, `/shuffle`, `/pause`, `/resume`, `/volume`, `/queue`, `/remove`, `/clear`, `/nowplaying`, `/loop`, `/stop`)** — Supports **Apple Music**, **Spotify**, **YouTube**, and text search with background track prefetching, **Loop modes** (`off` / `track` / `queue`), **paginated `/queue`**, optional **DJ roles**, and live voice channel controls.
-- **In-Server Setup & Customization (`/setup`, `/customize`, `/purge`, `/sync`)** — Ephemeral multi-page setup wizard (staff roles, channels, command channel restrictions, ticket roles, DJ roles, ER:LC live log feeds, shift logs) and per-server bot nickname/avatar customization with SSRF protection.
+- **In-Server Setup & Customization (`/setup`, `/customize`, `/purge`)** — Ephemeral multi-page setup wizard (staff roles, channels, command channel restrictions, ticket roles, DJ roles, ER:LC live log feeds, shift logs) and per-server bot nickname/avatar customization with SSRF protection.
 
 ### Production Hardening
 - **SQLite (`data/bot.db`)** persistence for guild configs (auto-migrating legacy `guilds.json`), dashboard sessions, transcript search index, staff shifts, and ER:LC log cursors.
 - **Soft-Delete Recovery** — Accidentally kicking the bot preserves server configuration for 7 days and automatically restores it if re-invited.
-- **Smart Command Sync** — Hashes the command tree and only calls Discord's global sync when commands actually change (or via `/sync` / `SYNC_COMMANDS_ON_STARTUP=1`).
+- **Smart Command Sync** — Hashes the command tree and only calls Discord's global sync when commands actually change (or when `SYNC_COMMANDS_ON_STARTUP=1`).
 - **Global Error Handler, Rate-Limit Backoff & Fernet Encryption** — Clean ephemeral error responses, shared `aiohttp` sessions with `429 Retry-After` handling, and optional Fernet encryption at rest (`CONFIG_ENCRYPTION_KEY`).
 
 ---
