@@ -1,4 +1,4 @@
-"""Admin & moderation utility commands (/setup, /customize, /purge, /activate, /license)."""
+"""Admin & moderation utility commands (/setup, /customize, /upload, /purge, /activate, /license)."""
 
 from __future__ import annotations
 
@@ -7,37 +7,53 @@ from typing import TYPE_CHECKING
 import discord
 from discord import app_commands
 
+from erlc_bot.config import GuildConfig
 from erlc_bot.emojis import em
 from erlc_bot.licensing import ALL_FEATURES, FEATURE_LABELS
+from erlc_bot.permissions import is_mod_manager
+from erlc_bot.uploads import save_uploaded_attachment
 from erlc_bot.utils import is_bot_owner
-from erlc_bot.views import CustomizeHubView, SetupWizardView
+from erlc_bot.views import (
+    CustomizeHubView,
+    V4SetupFlowView,
+    apply_uploaded_image_to_config,
+    get_upload_public_base_url,
+)
 
 if TYPE_CHECKING:
     from erlc_bot.main import ErlcBot
+
+UPLOAD_SLOT_CHOICES: list[app_commands.Choice[str]] = [
+    app_commands.Choice(name="Status Banner", value="status_banner"),
+    app_commands.Choice(name="Vote Banner", value="vote_banner"),
+    app_commands.Choice(name="Session Startup Banner", value="session_banner"),
+    app_commands.Choice(name="Shutdown Banner", value="shutdown_banner"),
+    app_commands.Choice(name="SSU Reminder Banner", value="reminder_banner"),
+    app_commands.Choice(name="Ticket Banner", value="ticket_banner"),
+    app_commands.Choice(name="Ticket Logo", value="ticket_logo"),
+    app_commands.Choice(name="Bot Profile Picture", value="bot_avatar"),
+]
 
 
 def register_admin_commands(bot: ErlcBot) -> None:
     @bot.tree.command(
         name="setup",
-        description="Configure ER:LC keys, staff roles, channels, DJ roles, log feeds, and tickets",
+        description="Configure ER:LC features, 3-tier permissions, channels, tickets, and branding",
     )
     @app_commands.guild_only()
     async def setup_cmd(interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
-        if not is_bot_owner(interaction.user, bot) and (
-            not isinstance(interaction.user, discord.Member)
-            or not interaction.user.guild_permissions.manage_guild
-        ):
+        existing = bot.config_store.get(interaction.guild.id)
+        if not is_mod_manager(interaction.user, existing, bot):
             await interaction.response.send_message(
-                "You need **Manage Server** permission to run `/setup`.",
+                "You need **Manage Server** permission or a **Mod Manager** role to run `/setup`.",
                 ephemeral=True,
             )
             return
 
-        existing = bot.config_store.get(interaction.guild.id)
-        wizard = SetupWizardView(bot, interaction.guild, interaction.user.id, existing)
+        wizard = V4SetupFlowView(bot, interaction.guild, interaction.user.id, existing)
         await interaction.response.send_message(
-            wizard.main_prompt(),
+            wizard.build_prompt(),
             view=wizard,
             ephemeral=True,
         )
@@ -56,12 +72,9 @@ def register_admin_commands(bot: ErlcBot) -> None:
                 ephemeral=True,
             )
             return
-        if not is_bot_owner(interaction.user, bot) and (
-            not isinstance(interaction.user, discord.Member)
-            or not config.is_authorized(interaction.user)
-        ):
+        if not is_mod_manager(interaction.user, config, bot):
             await interaction.response.send_message(
-                "You are not authorized to customize ER:LC cards.",
+                "You need **Manage Server** permission or a **Mod Manager** role to customize ER:LC cards.",
                 ephemeral=True,
             )
             return
@@ -73,6 +86,64 @@ def register_admin_commands(bot: ErlcBot) -> None:
             view=hub,
             ephemeral=True,
         )
+
+    @bot.tree.command(
+        name="upload",
+        description="Upload a banner, ticket logo, or bot profile picture directly from your device",
+    )
+    @app_commands.describe(
+        slot="Which image slot to update",
+        image="Image file to upload (PNG, JPG, GIF, or WebP, max 8 MB)",
+    )
+    @app_commands.choices(slot=UPLOAD_SLOT_CHOICES)
+    @app_commands.guild_only()
+    async def upload_cmd(
+        interaction: discord.Interaction,
+        slot: app_commands.Choice[str],
+        image: discord.Attachment,
+    ) -> None:
+        assert interaction.guild is not None
+        existing = bot.config_store.get(interaction.guild.id)
+        if not is_mod_manager(interaction.user, existing, bot):
+            await interaction.response.send_message(
+                "You need **Manage Server** permission or a **Mod Manager** role to run `/upload`.",
+                ephemeral=True,
+            )
+            return
+
+        slot_value = slot.value if isinstance(slot, app_commands.Choice) else str(slot)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        try:
+            url, raw_bytes = await save_uploaded_attachment(
+                image,
+                interaction.guild.id,
+                slot_value,
+                public_base_url=get_upload_public_base_url(),
+            )
+        except ValueError as exc:
+            await interaction.edit_original_response(
+                content=f"{em('failure', '❌')} {exc}"
+            )
+            return
+        except Exception:
+            await interaction.edit_original_response(
+                content=f"{em('failure', '❌')} Could not read the uploaded image attachment. Please try again."
+            )
+            return
+
+        config = existing if existing is not None else GuildConfig()
+        ok, message = await apply_uploaded_image_to_config(
+            bot,
+            interaction.guild,
+            config,
+            slot_value,
+            url,
+            raw_bytes,
+            actor_label=str(interaction.user),
+        )
+        prefix = "" if ok else f"{em('failure', '❌')} "
+        await interaction.edit_original_response(content=f"{prefix}{message}")
 
     @bot.tree.command(
         name="purge",

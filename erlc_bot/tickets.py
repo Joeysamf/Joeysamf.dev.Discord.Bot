@@ -13,6 +13,7 @@ from discord import app_commands, ui
 
 from erlc_bot.config import GuildConfig
 from erlc_bot.emojis import btn_emoji, em
+from erlc_bot.permissions import is_mod_manager
 from erlc_bot.transcripts import build_transcript_url
 from erlc_bot.utils import is_bot_owner, is_valid_http_url, resolve_log_channel
 
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 TICKET_ACCENT_COLOUR = discord.Colour.from_rgb(235, 88, 22)
 
 _TICKET_OWNER_RE = re.compile(r"ticket_owner:(?P<owner_id>\d+)")
-_TICKET_CATEGORY_RE = re.compile(r"category:(?P<category>[a-z0-9_]+)")
+_TICKET_CATEGORY_RE = re.compile(r"category:(?P<category>[a-z0-9_-]+)")
 _CHANNEL_SANITIZE_RE = re.compile(r"[^a-z0-9]+")
 
 _TICKET_CREATION_LOCKS: dict[tuple[int, int], asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -81,14 +82,60 @@ _TICKET_CATEGORY_APP_EMOJIS: dict[str, str] = {
 }
 
 
+def get_guild_ticket_categories(
+    config: GuildConfig | None,
+) -> dict[str, TicketCategoryInfo]:
+    """Return custom ticket categories configured for a guild, or the 3 defaults."""
+    if config is not None and config.ticket_categories:
+        custom: dict[str, TicketCategoryInfo] = {}
+        for entry in config.ticket_categories:
+            if not isinstance(entry, dict):
+                continue
+            raw_key = str(entry.get("key") or "").strip().lower()
+            label = str(entry.get("label") or "").strip()
+            if not raw_key or not label or raw_key in custom:
+                continue
+            raw_slug = str(entry.get("short_slug") or "").strip()
+            short_slug = (
+                sanitize_username(raw_slug, fallback="support")[:16]
+                if raw_slug
+                else sanitize_username(raw_key, fallback="support")[:16]
+            )
+            emoji = str(entry.get("emoji") or "").strip() or "🎫"
+            description = (
+                str(entry.get("description") or "").strip()
+                or f"Open a **{label}** ticket."
+            )
+            select_desc = (
+                str(entry.get("select_description") or "").strip() or description
+            )[:100]
+            custom[raw_key] = TicketCategoryInfo(
+                key=raw_key,
+                short_slug=short_slug,
+                label=label[:100],
+                emoji=emoji,
+                description=description,
+                select_description=select_desc,
+            )
+        if custom:
+            return custom
+    return dict(TICKET_CATEGORIES)
+
+
 def _category_discord_emoji(category: TicketCategoryInfo) -> str:
+    default_cat = TICKET_CATEGORIES.get(category.key)
     app_name = _TICKET_CATEGORY_APP_EMOJIS.get(category.key)
-    return em(app_name, category.emoji) if app_name else category.emoji
+    if app_name and default_cat is not None and category.emoji == default_cat.emoji:
+        return em(app_name, category.emoji)
+    return category.emoji
 
 
 def _category_select_emoji(category: TicketCategoryInfo) -> discord.PartialEmoji | str:
+    default_cat = TICKET_CATEGORIES.get(category.key)
     app_name = _TICKET_CATEGORY_APP_EMOJIS.get(category.key)
-    return btn_emoji(app_name, category.emoji) if app_name else category.emoji
+    if app_name and default_cat is not None and category.emoji == default_cat.emoji:
+        return btn_emoji(app_name, category.emoji)
+    return category.emoji
 
 
 def sanitize_username(username: str, fallback: str = "user") -> str:
@@ -99,8 +146,13 @@ def sanitize_username(username: str, fallback: str = "user") -> str:
     return cleaned[:48].rstrip("-") or "user"
 
 
-def build_ticket_channel_name(category_key: str, user: discord.abc.User) -> str:
-    category = TICKET_CATEGORIES.get(category_key)
+def build_ticket_channel_name(
+    category_key: str,
+    user: discord.abc.User,
+    config: GuildConfig | None = None,
+) -> str:
+    categories = get_guild_ticket_categories(config)
+    category = categories.get(category_key)
     short = category.short_slug if category else sanitize_username(category_key, "support")
     raw_name = getattr(user, "name", None) or getattr(user, "display_name", None) or str(user.id)
     user_slug = sanitize_username(str(raw_name), fallback=str(user.id))
@@ -167,19 +219,35 @@ def _is_staff_authorized(
     member: discord.abc.User,
     config: GuildConfig | None,
     category_key: str | None = None,
+    bot: Any = None,
 ) -> bool:
-    if is_bot_owner(member):
+    if is_mod_manager(member, config, bot=bot):
         return True
     if not isinstance(member, discord.Member):
         return False
-    if bool(member.guild_permissions.manage_guild):
-        return True
     if config is not None and category_key is not None:
         cat_roles = _get_category_ticket_role_ids(config, category_key)
         if cat_roles:
             return any(role.id in cat_roles for role in member.roles)
     if config is not None:
         return config.is_authorized(member)
+    return False
+
+
+def _can_post_ticket_panel(
+    member: discord.abc.User,
+    config: GuildConfig | None,
+    bot: Any = None,
+) -> bool:
+    """Mod Managers (or legacy staff when no Mod Manager roles/users are configured) may post panels."""
+    if is_mod_manager(member, config, bot=bot):
+        return True
+    if (
+        config is not None
+        and not config.mod_manager_role_ids
+        and not config.mod_manager_user_ids
+    ):
+        return _is_staff_authorized(member, config, bot=bot)
     return False
 
 
@@ -269,11 +337,19 @@ def build_ticket_overwrites(
 
     # Use category-specific ticket roles if configured; otherwise fall back to general staff roles
     category_role_ids = _get_category_ticket_role_ids(config, category_key)
-    staff_role_ids = (
-        category_role_ids
-        if category_role_ids
-        else (getattr(config, "allowed_role_ids", None) if config is not None else None)
-    )
+    if category_role_ids:
+        staff_role_ids: list[int] = list(dict.fromkeys(category_role_ids))
+    elif config is not None:
+        combined: list[int] = []
+        for attr in ("allowed_role_ids", "admin_role_ids", "mod_manager_role_ids"):
+            raw = getattr(config, attr, None)
+            if isinstance(raw, list):
+                combined.extend(
+                    rid for rid in raw if isinstance(rid, int) and not isinstance(rid, bool)
+                )
+        staff_role_ids = list(dict.fromkeys(combined))
+    else:
+        staff_role_ids = []
     if staff_role_ids and hasattr(guild, "get_role"):
         for role_id in staff_role_ids:
             role = guild.get_role(role_id)
@@ -360,7 +436,9 @@ async def create_ticket_for_interaction(
         )
         return
 
-    category = TICKET_CATEGORIES.get(category_key)
+    config = bot.config_store.get(guild_id)
+    categories = get_guild_ticket_categories(config)
+    category = categories.get(category_key)
     if category is None:
         await interaction.response.send_message(
             "Unknown ticket category selected. Please try again.",
@@ -393,7 +471,7 @@ async def create_ticket_for_interaction(
             return
 
         target_category = _resolve_ticket_category(guild, config, interaction.channel)
-        channel_name = build_ticket_channel_name(category.key, user)
+        channel_name = build_ticket_channel_name(category.key, user, config=config)
         topic = format_ticket_topic(user.id, category.key)
         overwrites = build_ticket_overwrites(guild, user, config, category_key=category.key)
 
@@ -612,7 +690,7 @@ async def finalize_ticket_closure(
             ephemeral=True,
         )
 
-    category = TICKET_CATEGORIES.get(category_key)
+    category = get_guild_ticket_categories(config).get(category_key)
     category_label = category.label if category else category_key
     category_emoji = category.emoji if category else "🎫"
 
@@ -759,7 +837,7 @@ async def _log_ticket_closure(
     if log_channel is None:
         return
 
-    category = TICKET_CATEGORIES.get(category_key)
+    category = get_guild_ticket_categories(config).get(category_key)
     category_display = (
         f"{category.emoji} {category.label}" if category else category_key
     )
@@ -824,7 +902,7 @@ async def _dm_ticket_transcript(
     if not hasattr(owner_user, "send"):
         return
 
-    category = TICKET_CATEGORIES.get(category_key)
+    category = get_guild_ticket_categories(config).get(category_key)
     category_display = (
         f"{category.emoji} {category.label}" if category else category_key
     )
@@ -948,15 +1026,20 @@ class TicketCategorySelect(
 ):
     """Persistent category dropdown for opening support tickets."""
 
-    def __init__(self, guild_id: int) -> None:
+    def __init__(
+        self,
+        guild_id: int,
+        categories: dict[str, TicketCategoryInfo] | None = None,
+    ) -> None:
+        cats = categories if categories else TICKET_CATEGORIES
         options = [
             discord.SelectOption(
-                label=cat.label,
-                value=cat.key,
+                label=cat.label[:100],
+                value=cat.key[:100],
                 emoji=_category_select_emoji(cat),
-                description=cat.select_description,
+                description=cat.select_description[:100] if cat.select_description else None,
             )
-            for cat in TICKET_CATEGORIES.values()
+            for cat in list(cats.values())[:25]
         ]
         super().__init__(
             ui.Select(
@@ -976,7 +1059,13 @@ class TicketCategorySelect(
         item: ui.Select[Any],
         match: re.Match[str],
     ) -> TicketCategorySelect:
-        return cls(guild_id=int(match["guild_id"]))
+        guild_id = int(match["guild_id"])
+        config = None
+        client = getattr(interaction, "client", None)
+        store = getattr(client, "config_store", None)
+        if store is not None and hasattr(store, "get"):
+            config = store.get(guild_id)
+        return cls(guild_id=guild_id, categories=get_guild_ticket_categories(config))
 
     async def callback(self, interaction: discord.Interaction) -> None:
         values = list(self.item.values) if self.item.values else []
@@ -1008,15 +1097,15 @@ class TicketCategorySelect(
             )
             return
 
-        category = TICKET_CATEGORIES.get(category_key)
+        config = bot.config_store.get(self.guild_id)
+        categories = get_guild_ticket_categories(config)
+        category = categories.get(category_key)
         if category is None:
             await interaction.response.send_message(
                 "Unknown ticket category selected. Please try again.",
                 ephemeral=True,
             )
             return
-
-        config = bot.config_store.get(self.guild_id)
         per_category = bool(getattr(config, "ticket_per_category_limit", False))
         existing = find_existing_ticket_channel(
             interaction.guild,
@@ -1206,9 +1295,10 @@ class TicketPanelView(ui.LayoutView):
         else:
             main_children.append(ui.TextDisplay(intro_text))
 
+        categories = get_guild_ticket_categories(config)
         categories_body = "\n\n".join(
             f"{_category_discord_emoji(cat)} **{cat.label}**\n{cat.description}"
-            for cat in TICKET_CATEGORIES.values()
+            for cat in categories.values()
         )
         main_children.append(ui.TextDisplay(categories_body))
 
@@ -1224,7 +1314,9 @@ class TicketPanelView(ui.LayoutView):
         )
 
         # 3. Persistent category select menu underneath
-        self.add_item(ui.ActionRow(TicketCategorySelect(guild_id=guild_id)))
+        self.add_item(
+            ui.ActionRow(TicketCategorySelect(guild_id=guild_id, categories=categories))
+        )
 
 
 def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
@@ -1254,7 +1346,7 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
             return
 
         config = bot.config_store.get(interaction.guild.id)
-        if not _is_staff_authorized(interaction.user, config):
+        if not _can_post_ticket_panel(interaction.user, config, bot):
             await interaction.response.send_message(
                 "You are not authorized to post the ticket support panel.",
                 ephemeral=True,
