@@ -57,7 +57,7 @@ def register_session_commands(bot: ErlcBot) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
         async with bot.session_locks[interaction.guild.id]:
             data = await bot.erlc.fetch_server_status(
-                config.authorization, config.server_key
+                config.resolve_authorization(), config.server_key
             )
             server_name = config.resolve_server_name(data)
             join_key = config.resolve_join_key(data)
@@ -143,7 +143,7 @@ def register_session_commands(bot: ErlcBot) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
         async with bot.session_locks[interaction.guild.id]:
             data = await bot.erlc.fetch_server_status(
-                config.authorization, config.server_key, use_cache=False
+                config.resolve_authorization(), config.server_key, use_cache=False
             )
             if data is None:
                 await interaction.edit_original_response(
@@ -229,14 +229,14 @@ def register_session_commands(bot: ErlcBot) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
         async with bot.session_locks[interaction.guild.id]:
             data = await bot.erlc.fetch_server_status(
-                config.authorization, config.server_key
+                config.resolve_authorization(), config.server_key
             )
             join_key = config.resolve_join_key(data)
             if join_key:
                 config.session_join_key = join_key
 
             ok, err = await bot.erlc.run_command(
-                config.authorization, config.server_key, ":shutdown"
+                config.resolve_authorization(), config.server_key, ":shutdown"
             )
             if not ok:
                 await interaction.edit_original_response(content=err)

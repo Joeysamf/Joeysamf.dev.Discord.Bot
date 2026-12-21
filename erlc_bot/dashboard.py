@@ -982,7 +982,7 @@ class TicketDashboardServer:
         if config is None or not config.has_credentials():
             return ""
         data = await self.bot.erlc.fetch_server_status(
-            config.authorization, config.server_key, use_cache=True
+            config.resolve_authorization(), config.server_key, use_cache=True
         )
         if not isinstance(data, dict):
             return '<div class="alert">ER:LC server status is currently unavailable (server offline or API unreachable).</div>'

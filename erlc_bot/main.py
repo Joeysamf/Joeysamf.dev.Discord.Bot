@@ -520,7 +520,7 @@ class ErlcBot(commands.Bot):
             return
 
         ok, error_message = await self.erlc.run_command(
-            config.authorization, config.server_key, command
+            config.resolve_authorization(), config.server_key, command
         )
         if ok:
             self.license.record_usage(
@@ -705,7 +705,7 @@ class ErlcBot(commands.Bot):
             prefetched_data
             if prefetched_data is not None
             else await self.erlc.fetch_server_status(
-                config.authorization, config.server_key
+                config.resolve_authorization(), config.server_key
             )
         )
         if data is None:
@@ -786,7 +786,7 @@ class ErlcBot(commands.Bot):
 
             if vote_count >= threshold:
                 data = await self.erlc.fetch_server_status(
-                    config.authorization, config.server_key, use_cache=False
+                    config.resolve_authorization(), config.server_key, use_cache=False
                 )
                 if data is not None:
                     server_name = config.resolve_server_name(data)

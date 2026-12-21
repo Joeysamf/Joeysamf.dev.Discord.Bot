@@ -194,7 +194,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
 
         await interaction.response.defer(ephemeral=True, thinking=True)
         ok, error_message = await bot.erlc.run_command(
-            config.authorization, config.server_key, normalized
+            config.resolve_authorization(), config.server_key, normalized
         )
         if ok:
             await bot._log_ingame_command(
@@ -229,7 +229,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
 
         await interaction.response.defer(ephemeral=True, thinking=True)
         data = await bot.erlc.fetch_server_status(
-            config.authorization, config.server_key, use_cache=True
+            config.resolve_authorization(), config.server_key, use_cache=True
         )
         if data is None:
             await interaction.edit_original_response(
@@ -284,7 +284,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
 
         await interaction.response.defer(ephemeral=True, thinking=True)
         data = await bot.erlc.fetch_server_details(
-            config.authorization, config.server_key
+            config.resolve_authorization(), config.server_key
         )
         if data is None:
             await interaction.edit_original_response(
@@ -348,7 +348,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
         cleaned_reason = (reason or "").strip().replace("\n", " ")
         cmd = f":kick {cleaned_player}" + (f" {cleaned_reason}" if cleaned_reason else "")
         await interaction.response.defer(ephemeral=True, thinking=True)
-        ok, err_msg = await bot.erlc.run_command(config.authorization, config.server_key, cmd)
+        ok, err_msg = await bot.erlc.run_command(config.resolve_authorization(), config.server_key, cmd)
         if ok:
             await bot._log_ingame_command(interaction.guild, config, interaction.user, cmd)
             await interaction.edit_original_response(content=f"✅ Kicked **{cleaned_player}** (`{cmd}`).")
@@ -369,7 +369,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
         cleaned_player = player.strip().replace("\n", " ")
         cmd = f":ban {cleaned_player}"
         await interaction.response.defer(ephemeral=True, thinking=True)
-        ok, err_msg = await bot.erlc.run_command(config.authorization, config.server_key, cmd)
+        ok, err_msg = await bot.erlc.run_command(config.resolve_authorization(), config.server_key, cmd)
         if ok:
             await bot._log_ingame_command(interaction.guild, config, interaction.user, cmd)
             await interaction.edit_original_response(content=f"🔨 Banned **{cleaned_player}** (`{cmd}`).")
@@ -386,7 +386,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
             return
         cmd = f":h {message.strip()}"
         await interaction.response.defer(ephemeral=True, thinking=True)
-        ok, err_msg = await bot.erlc.run_command(config.authorization, config.server_key, cmd)
+        ok, err_msg = await bot.erlc.run_command(config.resolve_authorization(), config.server_key, cmd)
         if ok:
             await bot._log_ingame_command(interaction.guild, config, interaction.user, cmd)
             await interaction.edit_original_response(content=f"📢 Sent hint: `{cmd}`")
@@ -401,7 +401,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
             await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        calls = await bot.erlc.fetch_mod_calls(config.authorization, config.server_key)
+        calls = await bot.erlc.fetch_mod_calls(config.resolve_authorization(), config.server_key)
         if not calls:
             await interaction.edit_original_response(content="No recent mod calls found.")
             return

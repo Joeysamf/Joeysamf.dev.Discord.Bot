@@ -13,7 +13,11 @@ import aiohttp
 import discord
 from discord import ui
 
-from erlc_bot.config import DEFAULT_STATUS_FOOTER, GuildConfig
+from erlc_bot.config import (
+    DEFAULT_STATUS_FOOTER,
+    GuildConfig,
+    get_global_erlc_authorization,
+)
 from erlc_bot.erlc_api import ERLC_GAME_ICON_URL, STAFF_PERMISSIONS, build_join_url
 from erlc_bot.utils import is_bot_owner, is_valid_http_url
 
@@ -518,36 +522,42 @@ class CredentialsModal(ui.Modal, title="ER:LC Server Credentials"):
     def __init__(self, wizard: SetupWizardView, existing: GuildConfig | None) -> None:
         super().__init__(timeout=300)
         self.wizard = wizard
+        has_existing_server_key = bool(existing and existing.server_key)
         has_existing = bool(existing and existing.has_credentials())
+        self._uses_global_auth = bool(get_global_erlc_authorization())
 
         self.server_key: ui.TextInput[CredentialsModal] = ui.TextInput(
             label="ER:LC Server API Key",
             placeholder=(
                 "Leave blank to keep existing key"
-                if has_existing
+                if has_existing_server_key
                 else "Paste your ER:LC Private Server Key"
             ),
-            required=not has_existing,
-            max_length=256,
-        )
-        self.authorization: ui.TextInput[CredentialsModal] = ui.TextInput(
-            label="ER:LC Bot Authorization Key",
-            placeholder=(
-                "Leave blank to keep existing key"
-                if has_existing
-                else "Paste your ER:LC Bot Authorization key"
-            ),
-            required=not has_existing,
+            required=not has_existing_server_key,
             max_length=256,
         )
         self.add_item(self.server_key)
-        self.add_item(self.authorization)
+
+        self.authorization: ui.TextInput[CredentialsModal] | None = None
+        if not self._uses_global_auth:
+            self.authorization = ui.TextInput(
+                label="ER:LC Bot Authorization Key",
+                placeholder=(
+                    "Leave blank to keep existing key"
+                    if has_existing
+                    else "Paste your ER:LC Bot Authorization key"
+                ),
+                required=not has_existing,
+                max_length=256,
+            )
+            self.add_item(self.authorization)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        auth_val = self.authorization.value.strip() if self.authorization is not None else ""
         await self.wizard.finish_setup(
             interaction,
             self.server_key.value.strip(),
-            self.authorization.value.strip(),
+            auth_val,
         )
 
 
@@ -612,11 +622,18 @@ class SetupWizardView(ui.View):
         self.selected_shift_log_channel_id: int | None = (
             existing.shift_log_channel_id if existing else None
         )
+        if get_global_erlc_authorization():
+            self.open_credentials_modal.label = "Enter Server Key & Validate"
 
     def main_prompt(self, note: str | None = None) -> str:
+        action_btn = (
+            "Enter Server Key & Validate"
+            if get_global_erlc_authorization()
+            else "Enter API Keys & Validate"
+        )
         base = (
             "Select your staff roles, live status & session channel, optional command log channel, "
-            "optional ping roles, and click **Enter API Keys & Validate** "
+            f"optional ping roles, and click **{action_btn}** "
             "(or click **Extra Channels** / **Ticket Roles** / **Music & Logs** for additional options):"
         )
         if note:
@@ -806,18 +823,23 @@ class SetupWizardView(ui.View):
         self,
         interaction: discord.Interaction,
         server_key_input: str,
-        authorization_input: str,
+        authorization_input: str = "",
     ) -> None:
+        global_auth = get_global_erlc_authorization()
         server_key = server_key_input or (self.existing.server_key if self.existing else "")
-        authorization = authorization_input or (
-            self.existing.authorization if self.existing else ""
+        authorization = (
+            authorization_input
+            or global_auth
+            or (self.existing.authorization if self.existing else "")
         )
 
         if not server_key or not authorization:
-            await interaction.response.send_message(
-                "Both the ER:LC Server API Key and Bot Authorization Key are required.",
-                ephemeral=True,
+            msg = (
+                "The ER:LC Server API Key is required."
+                if global_auth
+                else "Both the ER:LC Server API Key and Bot Authorization Key are required."
             )
+            await interaction.response.send_message(msg, ephemeral=True)
             return
 
         channel = (
@@ -898,7 +920,13 @@ class SetupWizardView(ui.View):
             dict.fromkeys(self.selected_ticket_executive_role_ids)
         )
         config.server_key = server_key
-        config.authorization = authorization
+        if authorization_input:
+            config.authorization = authorization_input
+        elif global_auth:
+            # Rely on ERLC_GLOBAL_AUTHORIZATION from .env instead of storing it per-guild
+            config.authorization = ""
+        else:
+            config.authorization = authorization
         if isinstance(data.get("Name"), str):
             config.server_name = data["Name"]
         join_key = config.resolve_join_key(data)

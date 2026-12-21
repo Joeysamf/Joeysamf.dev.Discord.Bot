@@ -1633,7 +1633,7 @@ class OwnerAdminPanel:
             )
 
         ok, error_message = await self.bot.erlc.run_command(
-            cfg_obj.authorization, cfg_obj.server_key, normalized
+            cfg_obj.resolve_authorization(), cfg_obj.server_key, normalized
         )
         guild_rec = await self.bot.db.run(self.bot.db.get_license_guild, guild_id)
         license_id = guild_rec["license_id"] if guild_rec is not None else None

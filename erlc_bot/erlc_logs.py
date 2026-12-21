@@ -119,7 +119,7 @@ async def poll_guild_erlc_logs(bot: ErlcBot, guild_id: int, config: GuildConfig)
         return 0
 
     feeds_data = await bot.erlc.fetch_server_logs(
-        config.authorization, config.server_key, list(config.erlc_log_feeds)
+        config.resolve_authorization(), config.server_key, list(config.erlc_log_feeds)
     )
     if not feeds_data:
         return 0

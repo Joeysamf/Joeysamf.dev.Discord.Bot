@@ -893,3 +893,65 @@ def test_on_guild_join_sends_welcome_dm_to_server_owner(tmp_path: Path) -> None:
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_global_erlc_authorization_hides_auth_input_in_setup_modal(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from erlc_bot.views import CredentialsModal
+
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        bot.erlc.validate_credentials = AsyncMock(  # type: ignore[method-assign]
+            return_value=(True, {"Name": "Global Auth RP", "JoinKey": "ABCD1"})
+        )
+        bot.update_guild_status = AsyncMock()  # type: ignore[method-assign]
+
+        text_ch = MagicMock(spec=discord.TextChannel)
+        text_ch.id = 555
+        text_ch.mention = "<#555>"
+        text_ch.permissions_for = MagicMock(
+            return_value=SimpleNamespace(
+                view_channel=True, send_messages=True, embed_links=True
+            )
+        )
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 777
+        guild.me = MagicMock(spec=discord.Member)
+        guild.get_channel = MagicMock(return_value=text_ch)
+
+        # 1. With ERLC_GLOBAL_AUTHORIZATION unset -> modal asks for both keys
+        monkeypatch.delenv("ERLC_GLOBAL_AUTHORIZATION", raising=False)
+        wizard_no_global = SetupWizardView(bot, guild, author_id=1, existing=None)
+        modal_both = CredentialsModal(wizard_no_global, existing=None)
+        assert modal_both.authorization is not None
+        assert len(modal_both.children) == 2
+
+        # 2. With ERLC_GLOBAL_AUTHORIZATION set -> modal hides Bot Authorization Key
+        monkeypatch.setenv("ERLC_GLOBAL_AUTHORIZATION", "global-bot-auth-xyz")
+        wizard_global = SetupWizardView(bot, guild, author_id=1, existing=None)
+        assert wizard_global.open_credentials_modal.label == "Enter Server Key & Validate"
+        modal_single = CredentialsModal(wizard_global, existing=None)
+        assert modal_single.authorization is None
+        assert len(modal_single.children) == 1
+
+        wizard_global.selected_role_ids = [10]
+        wizard_global.selected_channel_id = 555
+        ix = MagicMock(spec=discord.Interaction)
+        ix.response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
+        ix.followup = SimpleNamespace(send=AsyncMock())
+
+        await wizard_global.finish_setup(ix, "per-server-key-123", "")
+        bot.erlc.validate_credentials.assert_awaited_once_with(
+            "global-bot-auth-xyz", "per-server-key-123"
+        )
+        saved = bot.config_store.get(777)
+        assert saved is not None
+        assert saved.server_key == "per-server-key-123"
+        assert saved.authorization == ""
+        assert saved.resolve_authorization() == "global-bot-auth-xyz"
+        assert saved.has_credentials() is True
+
+        await bot.close()
+
+    asyncio.run(_run())

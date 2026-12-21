@@ -34,6 +34,11 @@ DEFAULT_STATUS_FOOTER = (
 )
 
 
+def get_global_erlc_authorization() -> str:
+    """Return the bot-wide ER:LC PRC Authorization key from ``ERLC_GLOBAL_AUTHORIZATION``."""
+    return os.getenv("ERLC_GLOBAL_AUTHORIZATION", "").strip()
+
+
 def _as_int_list(value: object) -> list[int]:
     if not isinstance(value, list):
         return []
@@ -303,11 +308,15 @@ class GuildConfig:
             payload["erlc_log_feeds"] = self.erlc_log_feeds
         return payload
 
+    def resolve_authorization(self) -> str:
+        """Return per-guild authorization if set, otherwise fall back to ERLC_GLOBAL_AUTHORIZATION."""
+        return self.authorization or get_global_erlc_authorization()
+
     def has_credentials(self) -> bool:
-        return bool(self.server_key and self.authorization)
+        return bool(self.server_key and self.resolve_authorization())
 
     def credential_pair(self) -> tuple[str, str]:
-        return (self.authorization, self.server_key)
+        return (self.resolve_authorization(), self.server_key)
 
     def is_authorized(self, member: discord.Member) -> bool:
         if is_bot_owner(member):
