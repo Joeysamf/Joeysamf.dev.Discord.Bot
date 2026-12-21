@@ -61,7 +61,7 @@ SECURITY_HEADERS = {
         "script-src 'self' 'unsafe-inline'; "
         "frame-ancestors 'none'; "
         "base-uri 'self'; "
-        "form-action 'self'"
+        "form-action 'self' https://discord.gg https://discord.com"
     ),
 }
 

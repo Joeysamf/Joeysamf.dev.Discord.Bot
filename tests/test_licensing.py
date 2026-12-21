@@ -642,3 +642,139 @@ def test_bot_owner_can_run_any_command_in_any_guild_without_guild_perms(
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_admin_panel_join_server_invite_button_and_endpoint(tmp_path: Path) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(
+            config_path=tmp_path / "guilds.json",
+            enable_dashboard=True,
+            license_mode="server",
+            license_owner_ids={777001},
+        )
+        assert bot.dashboard is not None
+
+        # Set up a hosted guild with a text channel that can create a single-use invite
+        text_ch = MagicMock(spec=discord.TextChannel)
+        text_ch.id = 5001
+        text_ch.permissions_for = MagicMock(
+            return_value=SimpleNamespace(create_instant_invite=True)
+        )
+        text_ch.create_invite = AsyncMock(
+            return_value=SimpleNamespace(url="https://discord.gg/abc12345", code="abc12345")
+        )
+
+        hosted_guild = _make_guild_stub(6001, "Hosted Invite Test", member_count=25)
+        hosted_guild.vanity_url_code = None
+        hosted_guild.system_channel = None
+        hosted_guild.rules_channel = None
+        hosted_guild.text_channels = [text_ch]
+        hosted_guild.voice_channels = []
+        hosted_guild.me = MagicMock(spec=discord.Member)
+        hosted_guild.invites = AsyncMock(return_value=[])
+        bot._connection._guilds[6001] = hosted_guild  # type: ignore[assignment]
+
+        runner = web.AppRunner(bot.dashboard.app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        base_url = f"http://127.0.0.1:{port}"
+
+        try:
+            owner_sess = DashboardSession(
+                session_id="sid-owner-inv",
+                user_id=777001,
+                username="joey",
+                global_name="Joey",
+                avatar_url=None,
+                guilds=[],
+                expires_at=time.time() + 3600,
+                csrf_token="csrf-inv-ok",
+            )
+            other_sess = DashboardSession(
+                session_id="sid-other-inv",
+                user_id=888002,
+                username="other",
+                global_name="Other",
+                avatar_url=None,
+                guilds=[],
+                expires_at=time.time() + 3600,
+                csrf_token="csrf-inv-other",
+            )
+            await bot.dashboard._save_session(owner_sess)
+            await bot.dashboard._save_session(other_sess)
+            owner_cookie = {
+                SESSION_COOKIE_NAME: bot.dashboard._sign_token(owner_sess.session_id)
+            }
+            other_cookie = {
+                SESSION_COOKIE_NAME: bot.dashboard._sign_token(other_sess.session_id)
+            }
+
+            async with aiohttp.ClientSession() as http:
+                # 1. Join Server button appears on /admin/servers and /admin/servers/6001
+                async with http.get(f"{base_url}/admin/servers", cookies=owner_cookie) as r:
+                    assert r.status == 200
+                    assert "/admin/servers/6001/invite" in await r.text()
+                async with http.get(f"{base_url}/admin/servers/6001", cookies=owner_cookie) as r:
+                    assert r.status == 200
+                    assert "/admin/servers/6001/invite" in await r.text()
+
+                # 2. Non-owner and bad CSRF are rejected with 403
+                async with http.post(
+                    f"{base_url}/admin/servers/6001/invite",
+                    cookies=other_cookie,
+                    data={"csrf_token": other_sess.csrf_token},
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 403
+                async with http.post(
+                    f"{base_url}/admin/servers/6001/invite",
+                    cookies=owner_cookie,
+                    data={"csrf_token": "wrong"},
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 403
+
+                # 3. Owner gets 302 redirect straight to the single-use Discord invite
+                async with http.post(
+                    f"{base_url}/admin/servers/6001/invite",
+                    cookies=owner_cookie,
+                    data={"csrf_token": owner_sess.csrf_token},
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 302
+                    assert r.headers["Location"] == "https://discord.gg/abc12345"
+                text_ch.create_invite.assert_awaited_once()
+
+                # 4. Vanity URL takes precedence without creating a new invite
+                text_ch.create_invite.reset_mock()
+                hosted_guild.vanity_url_code = "myvanity"
+                async with http.post(
+                    f"{base_url}/admin/servers/6001/invite",
+                    cookies=owner_cookie,
+                    data={"csrf_token": owner_sess.csrf_token},
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 302
+                    assert r.headers["Location"] == "https://discord.gg/myvanity"
+                text_ch.create_invite.assert_not_awaited()
+
+                # 5. Missing invite permissions redirects back with error banner
+                hosted_guild.vanity_url_code = None
+                text_ch.permissions_for = MagicMock(
+                    return_value=SimpleNamespace(create_instant_invite=False)
+                )
+                async with http.post(
+                    f"{base_url}/admin/servers/6001/invite",
+                    cookies=owner_cookie,
+                    data={"csrf_token": owner_sess.csrf_token},
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 302
+                    assert "/admin/servers/6001?err=" in r.headers["Location"]
+        finally:
+            await runner.cleanup()
+            await bot.close()
+
+    asyncio.run(_run())
