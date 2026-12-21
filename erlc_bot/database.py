@@ -234,6 +234,21 @@ class BotDatabase:
                 ON license_audit_log(license_id, timestamp DESC);
             CREATE INDEX IF NOT EXISTS idx_license_audit_guild
                 ON license_audit_log(guild_id, timestamp DESC);
+
+            CREATE TABLE IF NOT EXISTS update_notice_drafts (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                preview TEXT NOT NULL,
+                action_required TEXT NOT NULL DEFAULT '',
+                changelog_url TEXT NOT NULL DEFAULT '',
+                default_scope TEXT NOT NULL DEFAULT 'licensed',
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_by TEXT NOT NULL DEFAULT 'agent',
+                created_at REAL NOT NULL,
+                published_at REAL NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_update_drafts_status_created
+                ON update_notice_drafts(status, created_at DESC);
             """
         )
         self._conn.commit()
@@ -1540,6 +1555,147 @@ class BotDatabase:
                 }
             )
         return result
+
+    # ------------------------------------------------------------------
+    # Pending Update Notice Drafts
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_update_draft(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "title": str(row["title"]),
+            "preview": str(row["preview"]),
+            "action_required": str(row["action_required"]),
+            "changelog_url": str(row["changelog_url"]),
+            "default_scope": str(row["default_scope"]),
+            "status": str(row["status"]),
+            "created_by": str(row["created_by"]),
+            "created_at": float(row["created_at"]),
+            "published_at": float(row["published_at"]) if row["published_at"] is not None else None,
+        }
+
+    def create_update_draft(
+        self,
+        *,
+        draft_id: str,
+        title: str,
+        preview: str,
+        action_required: str = "",
+        changelog_url: str = "",
+        default_scope: str = "licensed",
+        created_by: str = "agent",
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        ts = time.time() if now is None else now
+        scope = default_scope if default_scope in ("licensed", "all") else "licensed"
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO update_notice_drafts (
+                    id, title, preview, action_required, changelog_url,
+                    default_scope, status, created_by, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                """,
+                (
+                    draft_id,
+                    title.strip()[:180],
+                    preview.strip()[:3000],
+                    action_required.strip()[:1000],
+                    changelog_url.strip()[:500],
+                    scope,
+                    created_by.strip()[:80] or "agent",
+                    ts,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM update_notice_drafts WHERE id = ?", (draft_id,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_update_draft(row)
+
+    def get_update_draft(self, draft_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM update_notice_drafts WHERE id = ?", (draft_id,)
+            ).fetchone()
+        return self._row_to_update_draft(row) if row is not None else None
+
+    def list_update_drafts(
+        self, *, status: str | None = "pending", limit: int = 25
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if status is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM update_notice_drafts WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+                    (status, int(limit)),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM update_notice_drafts ORDER BY created_at DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+        return [self._row_to_update_draft(r) for r in rows]
+
+    def count_pending_update_drafts(self) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM update_notice_drafts WHERE status = 'pending'"
+            ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    def update_draft_status(
+        self,
+        draft_id: str,
+        status: str,
+        *,
+        title: str | None = None,
+        preview: str | None = None,
+        action_required: str | None = None,
+        changelog_url: str | None = None,
+        published_at: float | None = None,
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM update_notice_drafts WHERE id = ?", (draft_id,)
+            ).fetchone()
+            if existing is None:
+                return None
+            self._conn.execute(
+                """
+                UPDATE update_notice_drafts
+                SET status = ?,
+                    title = ?,
+                    preview = ?,
+                    action_required = ?,
+                    changelog_url = ?,
+                    published_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    (title.strip()[:180] if title is not None else existing["title"]),
+                    (preview.strip()[:3000] if preview is not None else existing["preview"]),
+                    (
+                        action_required.strip()[:1000]
+                        if action_required is not None
+                        else existing["action_required"]
+                    ),
+                    (
+                        changelog_url.strip()[:500]
+                        if changelog_url is not None
+                        else existing["changelog_url"]
+                    ),
+                    published_at if published_at is not None else existing["published_at"],
+                    draft_id,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM update_notice_drafts WHERE id = ?", (draft_id,)
+            ).fetchone()
+        return self._row_to_update_draft(row) if row is not None else None
 
     # ------------------------------------------------------------------
     # Async offload convenience

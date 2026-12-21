@@ -424,6 +424,13 @@ class OwnerAdminPanel:
         )
 
     def _admin_subnav(self, active: str) -> str:
+        pending_drafts = self.bot.db.count_pending_update_drafts()
+        updates_label = (
+            f"📢 Broadcast Update ({pending_drafts})"
+            if pending_drafts > 0
+            else "📢 Broadcast Update"
+        )
+
         def _btn(href: str, label: str, tab: str) -> str:
             cls = "btn btn-accent" if active == tab else "btn btn-ghost"
             return f'<a class="{cls}" href="{href}">{label}</a>'
@@ -437,7 +444,7 @@ class OwnerAdminPanel:
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             {_btn("/admin", "🔑 License Keys", "keys")}
             {_btn("/admin/servers", "🖥️ All Discord Servers", "servers")}
-            {_btn("/admin/updates", "📢 Broadcast Update", "updates")}
+            {_btn("/admin/updates", updates_label, "updates")}
           </div>
         </div>
         """
@@ -1814,6 +1821,9 @@ class OwnerAdminPanel:
         session = await self._require_owner(request)
         licensed_targets = self._collect_broadcast_targets("licensed")
         all_targets = self._collect_broadcast_targets("all")
+        pending_drafts = await self.bot.db.run(
+            self.bot.db.list_update_drafts, status="pending", limit=25
+        )
         history = await self.bot.db.run(
             self.bot.db.list_license_audit,
             action="admin_update_broadcast",
@@ -1825,6 +1835,71 @@ class OwnerAdminPanel:
             banner = f'<div class="alert alert-ok">{html.escape(request.query["msg"])}</div>'
         elif request.query.get("err"):
             banner = f'<div class="alert">{html.escape(request.query["err"])}</div>'
+
+        draft_cards: list[str] = []
+        for d in pending_drafts:
+            did = html.escape(d["id"])
+            sel_lic = "selected" if d["default_scope"] == "licensed" else ""
+            sel_all = "selected" if d["default_scope"] == "all" else ""
+            draft_cards.append(
+                f"""
+                <div class="card" style="border-color:rgba(235,88,22,.6);margin-bottom:16px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <div>
+                      <span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(235,88,22,.18);color:#fdba74;margin-right:6px;">PENDING APPROVAL</span>
+                      <span class="muted" style="font-size:12px;">Drafted {html.escape(_fmt_ago(d['created_at']))} by <code>{html.escape(d['created_by'])}</code></span>
+                    </div>
+                    <form method="post" action="/admin/updates/drafts/{did}/dismiss" style="display:inline;" onsubmit="return confirm('Dismiss this update draft without sending?');">
+                      <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
+                      <button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;color:#fca5a5;" type="submit">🗑️ Dismiss</button>
+                    </form>
+                  </div>
+                  <form method="post" action="/admin/updates/drafts/{did}/publish" style="display:flex;flex-direction:column;gap:12px;">
+                    <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;">
+                      <label style="display:flex;flex-direction:column;gap:5px;font-size:13px;">
+                        <span>Update Title / Version</span>
+                        <input type="text" name="title" required maxlength="180" value="{html.escape(d['title'])}" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                      </label>
+                      <label style="display:flex;flex-direction:column;gap:5px;font-size:13px;">
+                        <span>Target Audience (when approving)</span>
+                        <select name="scope" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                          <option value="licensed" {sel_lic}>✅ Licensed / Active Server Owners ({len(licensed_targets)})</option>
+                          <option value="all" {sel_all}>🌐 All Hosted Server Owners ({len(all_targets)})</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label style="display:flex;flex-direction:column;gap:5px;font-size:13px;">
+                      <span>Quick Preview / What's New</span>
+                      <textarea name="preview" required rows="5" maxlength="3000" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:inherit;font-size:13px;">{html.escape(d['preview'])}</textarea>
+                    </label>
+                    <label style="display:flex;flex-direction:column;gap:5px;font-size:13px;">
+                      <span>Action Required in <code>/setup</code> or Elsewhere (optional)</span>
+                      <textarea name="action_required" rows="3" maxlength="1000" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:inherit;font-size:13px;">{html.escape(d['action_required'])}</textarea>
+                    </label>
+                    <label style="display:flex;flex-direction:column;gap:5px;font-size:13px;">
+                      <span>Changelog / Release URL (optional)</span>
+                      <input type="url" name="changelog_url" value="{html.escape(d['changelog_url'])}" placeholder="https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                    </label>
+                    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                      <button class="btn btn-accent" type="submit" name="mode" value="publish" onclick="return confirm('Approve and send this update notice to all selected server owners?');">✅ Approve &amp; Publish</button>
+                      <button class="btn btn-ghost" type="submit" name="mode" value="test">🧪 Test DM to Me First</button>
+                    </div>
+                  </form>
+                </div>
+                """
+            )
+
+        pending_section = (
+            f"""
+            <div style="margin-bottom:24px;">
+              <h3 style="margin:0 0 12px;">📝 Pending Update Notices ({len(pending_drafts)} Awaiting Approval)</h3>
+              {"".join(draft_cards)}
+            </div>
+            """
+            if draft_cards
+            else ""
+        )
 
         history_rows = "".join(
             f"""
@@ -1843,49 +1918,53 @@ class OwnerAdminPanel:
         {self._admin_subnav("updates")}
         {banner}
         <div class="stats-grid">
-          <div class="stat-card"><div class="stat-label">Hosted Servers</div><div class="stat-value">{len(self.bot.guilds)}</div></div>
+          <div class="stat-card"><div class="stat-label">Pending Drafts</div><div class="stat-value">{len(pending_drafts)}</div></div>
           <div class="stat-card"><div class="stat-label">Unique Active Server Owners</div><div class="stat-value">{len(licensed_targets)}</div></div>
           <div class="stat-card"><div class="stat-label">All Unique Server Owners</div><div class="stat-value">{len(all_targets)}</div></div>
           <div class="stat-card"><div class="stat-label">Current Bot Version</div><div class="stat-value">v{html.escape(__version__)}</div></div>
         </div>
 
+        {pending_section}
+
         <div class="card" style="margin-bottom:24px;">
-          <h3 style="margin:0 0 8px;">📢 Send Major Update Notice to Server Owners</h3>
-          <p class="muted" style="margin:0 0 14px;font-size:13px;">
-            DMs each unique server owner once (deduplicated across servers they own) with a preview of your update and any <code>/setup</code> or <code>/customize</code> changes they need to make.
-          </p>
-          <form method="post" action="/admin/updates/broadcast" style="display:flex;flex-direction:column;gap:14px;">
-            <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;">
+          <details {"" if pending_drafts else "open"}>
+            <summary style="cursor:pointer;font-weight:700;font-size:16px;">✍️ Compose Manual Update Notice</summary>
+            <p class="muted" style="margin:8px 0 14px;font-size:13px;">
+              DMs each unique server owner once (deduplicated across servers they own) with a preview of your update and any <code>/setup</code> or <code>/customize</code> changes they need to make.
+            </p>
+            <form method="post" action="/admin/updates/broadcast" style="display:flex;flex-direction:column;gap:14px;">
+              <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;">
+                <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+                  <span>Update Title / Version</span>
+                  <input type="text" name="title" required maxlength="180" placeholder="e.g. v{html.escape(__version__)} — Live ER:LC Feeds &amp; Dashboard Upgrades" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                </label>
+                <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+                  <span>Recipients</span>
+                  <select name="scope" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                    <option value="owner_test" selected>🧪 Test Send to Me Only (Preview DM)</option>
+                    <option value="licensed">✅ Licensed / Active Server Owners ({len(licensed_targets)})</option>
+                    <option value="all">🌐 All Hosted Server Owners ({len(all_targets)})</option>
+                  </select>
+                </label>
+              </div>
               <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
-                <span>Update Title / Version</span>
-                <input type="text" name="title" required maxlength="180" placeholder="e.g. v{html.escape(__version__)} — Live ER:LC Feeds &amp; Dashboard Upgrades" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <span>Quick Preview / What's New</span>
+                <textarea name="preview" required rows="5" maxlength="3000" placeholder="• Added live ER:LC join/kill/modcall log feeds&#10;• Upgraded music player with loop modes &amp; DJ roles&#10;• New web dashboard settings editor" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:inherit;font-size:13px;"></textarea>
               </label>
               <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
-                <span>Recipients</span>
-                <select name="scope" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
-                  <option value="owner_test" selected>🧪 Test Send to Me Only (Preview DM)</option>
-                  <option value="licensed">✅ Licensed / Active Server Owners ({len(licensed_targets)})</option>
-                  <option value="all">🌐 All Hosted Server Owners ({len(all_targets)})</option>
-                </select>
+                <span>Action Required in <code>/setup</code> or Elsewhere (optional)</span>
+                <textarea name="action_required" rows="4" maxlength="1000" placeholder="• Run /setup → Music &amp; Logs to select your ER:LC log channel and feeds&#10;• Run /customize to update your ticket banner (optional)" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:inherit;font-size:13px;"></textarea>
               </label>
-            </div>
-            <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
-              <span>Quick Preview / What's New</span>
-              <textarea name="preview" required rows="5" maxlength="3000" placeholder="• Added live ER:LC join/kill/modcall log feeds&#10;• Upgraded music player with loop modes &amp; DJ roles&#10;• New web dashboard settings editor" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:inherit;font-size:13px;"></textarea>
-            </label>
-            <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
-              <span>Action Required in <code>/setup</code> or Elsewhere (optional)</span>
-              <textarea name="action_required" rows="4" maxlength="1000" placeholder="• Run /setup → Music &amp; Logs to select your ER:LC log channel and feeds&#10;• Run /customize to update your ticket banner (optional)" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:inherit;font-size:13px;"></textarea>
-            </label>
-            <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
-              <span>Changelog / Release URL (optional)</span>
-              <input type="url" name="changelog_url" placeholder="https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
-            </label>
-            <div>
-              <button class="btn btn-accent" type="submit" onclick="var sel=this.form.scope.value;if(sel!=='owner_test'){{return confirm('Send this update DM to all selected server owners?');}}return true;">📢 Send Update Notice</button>
-            </div>
-          </form>
+              <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+                <span>Changelog / Release URL (optional)</span>
+                <input type="url" name="changelog_url" placeholder="https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+              </label>
+              <div>
+                <button class="btn btn-accent" type="submit" onclick="var sel=this.form.scope.value;if(sel!=='owner_test'){{return confirm('Send this update DM to all selected server owners?');}}return true;">📢 Send Update Notice</button>
+              </div>
+            </form>
+          </details>
         </div>
 
         <div class="card" style="overflow-x:auto;">
@@ -1908,34 +1987,16 @@ class OwnerAdminPanel:
             title="Broadcast Update — Owner Panel", body_html=body, session=session
         )
 
-    async def handle_updates_broadcast(self, request: web.Request) -> web.StreamResponse:
-        session = await self._require_owner(request)
-        form = await request.post()
-        self._verify_csrf(session, str(form.get("csrf_token", "")).strip())
-
-        title = str(form.get("title", "")).strip()[:180]
-        preview = str(form.get("preview", "")).strip()[:3000]
-        action_required = str(form.get("action_required", "")).strip()[:1000]
-        raw_url = str(form.get("changelog_url", "")).strip()
-        scope = str(form.get("scope", "owner_test")).strip()
-        if scope not in ("owner_test", "licensed", "all"):
-            scope = "owner_test"
-
-        if not title or not preview:
-            raise web.HTTPFound(
-                f"/admin/updates?err={quote('Both Update Title and Quick Preview are required.')}",
-                headers=NO_STORE_HEADERS,
-            )
-
-        changelog_url: str | None = None
-        if raw_url:
-            if not is_valid_http_url(raw_url):
-                raise web.HTTPFound(
-                    f"/admin/updates?err={quote('Changelog URL must be a valid http:// or https:// link.')}",
-                    headers=NO_STORE_HEADERS,
-                )
-            changelog_url = raw_url
-
+    async def _deliver_update_notice(
+        self,
+        *,
+        session: DashboardSession,
+        title: str,
+        preview: str,
+        action_required: str,
+        changelog_url: str | None,
+        scope: str,
+    ) -> tuple[int, int, int]:
         if scope == "owner_test":
             targets: dict[int, tuple[Any, list[str]]] = {
                 session.user_id: (None, ["Owner Preview"])
@@ -1944,10 +2005,7 @@ class OwnerAdminPanel:
             targets = self._collect_broadcast_targets(scope)
 
         if not targets:
-            raise web.HTTPFound(
-                f"/admin/updates?err={quote('No matching server owners found for the selected audience.')}",
-                headers=NO_STORE_HEADERS,
-            )
+            return 0, 0, 0
 
         sent = 0
         failed = 0
@@ -1992,6 +2050,49 @@ class OwnerAdminPanel:
                 "total": total,
             },
         )
+        return sent, failed, total
+
+    async def handle_updates_broadcast(self, request: web.Request) -> web.StreamResponse:
+        session = await self._require_owner(request)
+        form = await request.post()
+        self._verify_csrf(session, str(form.get("csrf_token", "")).strip())
+
+        title = str(form.get("title", "")).strip()[:180]
+        preview = str(form.get("preview", "")).strip()[:3000]
+        action_required = str(form.get("action_required", "")).strip()[:1000]
+        raw_url = str(form.get("changelog_url", "")).strip()
+        scope = str(form.get("scope", "owner_test")).strip()
+        if scope not in ("owner_test", "licensed", "all"):
+            scope = "owner_test"
+
+        if not title or not preview:
+            raise web.HTTPFound(
+                f"/admin/updates?err={quote('Both Update Title and Quick Preview are required.')}",
+                headers=NO_STORE_HEADERS,
+            )
+
+        changelog_url: str | None = None
+        if raw_url:
+            if not is_valid_http_url(raw_url):
+                raise web.HTTPFound(
+                    f"/admin/updates?err={quote('Changelog URL must be a valid http:// or https:// link.')}",
+                    headers=NO_STORE_HEADERS,
+                )
+            changelog_url = raw_url
+
+        sent, failed, total = await self._deliver_update_notice(
+            session=session,
+            title=title,
+            preview=preview,
+            action_required=action_required,
+            changelog_url=changelog_url,
+            scope=scope,
+        )
+        if total == 0:
+            raise web.HTTPFound(
+                f"/admin/updates?err={quote('No matching server owners found for the selected audience.')}",
+                headers=NO_STORE_HEADERS,
+            )
         if scope == "owner_test":
             if sent:
                 msg = f'Sent test preview DM for "{title}" to your Discord DMs.'
@@ -2009,6 +2110,119 @@ class OwnerAdminPanel:
         summary += "."
         raise web.HTTPFound(
             f"/admin/updates?msg={quote(summary)}", headers=NO_STORE_HEADERS
+        )
+
+    async def handle_draft_publish(self, request: web.Request) -> web.StreamResponse:
+        session = await self._require_owner(request)
+        draft_id = request.match_info["draft_id"].strip()
+        form = await request.post()
+        self._verify_csrf(session, str(form.get("csrf_token", "")).strip())
+
+        draft = await self.bot.db.run(self.bot.db.get_update_draft, draft_id)
+        if draft is None:
+            raise web.HTTPNotFound(text="Draft not found.", headers=NO_STORE_HEADERS)
+
+        title = str(form.get("title", draft["title"])).strip()[:180]
+        preview = str(form.get("preview", draft["preview"])).strip()[:3000]
+        action_required = str(form.get("action_required", draft["action_required"])).strip()[:1000]
+        raw_url = str(form.get("changelog_url", draft["changelog_url"])).strip()
+        mode = str(form.get("mode", "publish")).strip()
+        scope = str(form.get("scope", draft["default_scope"])).strip()
+        if scope not in ("licensed", "all"):
+            scope = "licensed"
+
+        if not title or not preview:
+            raise web.HTTPFound(
+                f"/admin/updates?err={quote('Both Update Title and Quick Preview are required.')}",
+                headers=NO_STORE_HEADERS,
+            )
+
+        changelog_url: str | None = None
+        if raw_url:
+            if not is_valid_http_url(raw_url):
+                raise web.HTTPFound(
+                    f"/admin/updates?err={quote('Changelog URL must be a valid http:// or https:// link.')}",
+                    headers=NO_STORE_HEADERS,
+                )
+            changelog_url = raw_url
+
+        if mode == "test":
+            # Keep draft pending (saving any edits) while sending a preview DM to the owner
+            await self.bot.db.run(
+                self.bot.db.update_draft_status,
+                draft_id,
+                "pending",
+                title=title,
+                preview=preview,
+                action_required=action_required,
+                changelog_url=changelog_url or "",
+            )
+            sent, _, _ = await self._deliver_update_notice(
+                session=session,
+                title=title,
+                preview=preview,
+                action_required=action_required,
+                changelog_url=changelog_url,
+                scope="owner_test",
+            )
+            if sent:
+                msg = f'Sent test preview DM for draft "{title}" to your Discord DMs.'
+                raise web.HTTPFound(
+                    f"/admin/updates?msg={quote(msg)}",
+                    headers=NO_STORE_HEADERS,
+                )
+            raise web.HTTPFound(
+                f"/admin/updates?err={quote('Could not deliver test preview DM to your Discord account.')}",
+                headers=NO_STORE_HEADERS,
+            )
+
+        sent, failed, total = await self._deliver_update_notice(
+            session=session,
+            title=title,
+            preview=preview,
+            action_required=action_required,
+            changelog_url=changelog_url,
+            scope=scope,
+        )
+        if total == 0:
+            raise web.HTTPFound(
+                f"/admin/updates?err={quote('No matching server owners found for the selected audience; draft kept pending.')}",
+                headers=NO_STORE_HEADERS,
+            )
+        await self.bot.db.run(
+            self.bot.db.update_draft_status,
+            draft_id,
+            "published",
+            title=title,
+            preview=preview,
+            action_required=action_required,
+            changelog_url=changelog_url or "",
+            published_at=time.time(),
+        )
+        summary = f'Approved & published "{title}" to {sent}/{total} unique server owner(s)'
+        if failed:
+            summary += f" ({failed} had DMs closed or could not be reached)"
+        summary += "."
+        raise web.HTTPFound(
+            f"/admin/updates?msg={quote(summary)}", headers=NO_STORE_HEADERS
+        )
+
+    async def handle_draft_dismiss(self, request: web.Request) -> web.StreamResponse:
+        session = await self._require_owner(request)
+        draft_id = request.match_info["draft_id"].strip()
+        form = await request.post()
+        self._verify_csrf(session, str(form.get("csrf_token", "")).strip())
+
+        updated = await self.bot.db.run(
+            self.bot.db.update_draft_status, draft_id, "dismissed"
+        )
+        if updated is None:
+            raise web.HTTPNotFound(text="Draft not found.", headers=NO_STORE_HEADERS)
+        dismissed_title = updated["title"]
+        msg = f'Dismissed draft "{dismissed_title}".'
+        raise web.HTTPFound(
+            f"/admin/updates?msg={quote(msg)}",
+            headers=NO_STORE_HEADERS,
         )
 
     async def handle_server_unbind(self, request: web.Request) -> web.StreamResponse:
@@ -2084,6 +2298,12 @@ def register_admin_and_license_routes(
     )
     app.router.add_get("/admin/updates", panel.handle_updates_page)
     app.router.add_post("/admin/updates/broadcast", panel.handle_updates_broadcast)
+    app.router.add_post(
+        "/admin/updates/drafts/{draft_id}/publish", panel.handle_draft_publish
+    )
+    app.router.add_post(
+        "/admin/updates/drafts/{draft_id}/dismiss", panel.handle_draft_dismiss
+    )
     app.router.add_post("/admin/servers/{guild_id}/unbind", panel.handle_server_unbind)
     app.router.add_post("/admin/servers/{guild_id}/leave", panel.handle_server_leave)
     return panel

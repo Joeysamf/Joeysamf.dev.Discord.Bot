@@ -966,6 +966,83 @@ def test_admin_panel_major_update_broadcast_dedup_and_scopes(tmp_path: Path) -> 
                     hist_html = await r.text()
                     assert "v0.4.0 Major Update" in hist_html
                     assert "v0.4.1 Hotfix" in hist_html
+
+                # 6. Pending auto-generated update drafts workflow (queue -> test DM -> approve & publish -> dismiss)
+                from erlc_bot.update_drafts import queue_update_draft
+
+                d1 = queue_update_draft(
+                    title="v0.5.0 Auto-Drafted Release",
+                    preview="• New auto-draft workflow",
+                    action_required="Run /setup if needed.",
+                    db_path=tmp_path / "data" / "bot.db",
+                )
+                d2 = queue_update_draft(
+                    title="v0.5.1 Discardable Draft",
+                    preview="• Draft to dismiss",
+                    db_path=tmp_path / "data" / "bot.db",
+                )
+
+                async with http.get(f"{base_url}/admin/updates", cookies=owner_cookie) as r:
+                    assert r.status == 200
+                    drafts_html = await r.text()
+                    assert "Broadcast Update (2)" in drafts_html
+                    assert "v0.5.0 Auto-Drafted Release" in drafts_html
+                    assert "v0.5.1 Discardable Draft" in drafts_html
+
+                # Test DM keeps draft pending
+                bot_owner_user.send.reset_mock()
+                async with http.post(
+                    f"{base_url}/admin/updates/drafts/{d1['id']}/publish",
+                    cookies=owner_cookie,
+                    data={
+                        "csrf_token": owner_sess.csrf_token,
+                        "title": "v0.5.0 Edited Draft",
+                        "preview": "• Edited preview",
+                        "action_required": "Run /customize",
+                        "scope": "licensed",
+                        "mode": "test",
+                    },
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 302
+                    assert "test%20preview" in r.headers["Location"]
+                bot_owner_user.send.assert_awaited_once()
+                still_pending = bot.db.get_update_draft(d1["id"])
+                assert still_pending is not None and still_pending["status"] == "pending"
+                assert still_pending["title"] == "v0.5.0 Edited Draft"
+
+                # Approve & Publish sends to licensed owner and marks draft published
+                owner_a.send.reset_mock()
+                async with http.post(
+                    f"{base_url}/admin/updates/drafts/{d1['id']}/publish",
+                    cookies=owner_cookie,
+                    data={
+                        "csrf_token": owner_sess.csrf_token,
+                        "title": "v0.5.0 Edited Draft",
+                        "preview": "• Edited preview",
+                        "action_required": "Run /customize",
+                        "scope": "licensed",
+                        "mode": "publish",
+                    },
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 302
+                    assert "Approved" in r.headers["Location"]
+                owner_a.send.assert_awaited_once()
+                published = bot.db.get_update_draft(d1["id"])
+                assert published is not None and published["status"] == "published"
+
+                # Dismiss removes d2 from pending queue
+                async with http.post(
+                    f"{base_url}/admin/updates/drafts/{d2['id']}/dismiss",
+                    cookies=owner_cookie,
+                    data={"csrf_token": owner_sess.csrf_token},
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 302
+                dismissed = bot.db.get_update_draft(d2["id"])
+                assert dismissed is not None and dismissed["status"] == "dismissed"
+                assert bot.db.count_pending_update_drafts() == 0
         finally:
             await runner.cleanup()
             await bot.close()
