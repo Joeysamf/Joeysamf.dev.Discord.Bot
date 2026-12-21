@@ -1468,15 +1468,14 @@ class CustomizeBannersModal(ui.Modal, title="Customize ER:LC Banners"):
         self.config.vote_banner_url = vote_banner
         self.config.session_banner_url = session_banner
         self.config.shutdown_banner_url = shutdown_banner
-        await self.bot.config_store.save_async()
+        await self.bot.config_store.save_async(self.guild_id)
 
         await interaction.response.send_message(
-            "✅ Banners updated! Refreshing the live status panel now.",
+            "✅ Banners updated! Refreshing the live status & session cards now.",
             ephemeral=True,
         )
 
-        if self.config.status_channel_id:
-            await self.bot.update_guild_status(str(self.guild_id), self.config)
+        await self.bot.refresh_guild_embeds(self.guild_id, self.config)
 
 
 class CustomizeSettingsModal(ui.Modal, title="Customize Vote, Schedule & Footer"):
@@ -1531,15 +1530,14 @@ class CustomizeSettingsModal(ui.Modal, title="Customize Vote, Schedule & Footer"
         self.config.vote_threshold = threshold
         self.config.schedule_text = self.schedule_text.value.strip() or None
         self.config.status_footer_text = self.status_footer_text.value.strip() or None
-        await self.bot.config_store.save_async()
+        await self.bot.config_store.save_async(self.guild_id)
 
         await interaction.response.send_message(
-            f"✅ Settings saved (vote threshold: **{threshold}**)! Updating the live status panel now.",
+            f"✅ Settings saved (vote threshold: **{threshold}**)! Refreshing the live status & session cards now.",
             ephemeral=True,
         )
 
-        if self.config.status_channel_id:
-            await self.bot.update_guild_status(str(self.guild_id), self.config)
+        await self.bot.refresh_guild_embeds(self.guild_id, self.config)
 
 
 class CustomizeTicketsModal(ui.Modal, title="Customize Ticket Support Panel"):

@@ -1569,6 +1569,13 @@ class OwnerAdminPanel:
             actor=f"owner:{session.user_id}",
             bot=self.bot,
         )
+        if ok and guild_id.isdigit():
+            live_cfg = self.bot.config_store.get(int(guild_id))
+            if live_cfg is not None:
+                try:
+                    await self.bot.refresh_guild_embeds(int(guild_id), live_cfg)
+                except Exception:
+                    logger.debug("Could not refresh embeds after /admin config edit", exc_info=True)
         param = "msg" if ok else "err"
         raise web.HTTPFound(
             f"/admin/servers/{quote(guild_id)}?{param}={quote(msg)}",
@@ -1599,6 +1606,13 @@ class OwnerAdminPanel:
             actor=f"owner:{session.user_id}",
             bot=self.bot,
         )
+        if ok and guild_id.isdigit():
+            live_cfg = self.bot.config_store.get(int(guild_id))
+            if live_cfg is not None:
+                try:
+                    await self.bot.refresh_guild_embeds(int(guild_id), live_cfg)
+                except Exception:
+                    logger.debug("Could not refresh embeds after /admin JSON edit", exc_info=True)
         param = "msg" if ok else "err"
         raise web.HTTPFound(
             f"/admin/servers/{quote(guild_id)}?{param}={quote(msg)}",

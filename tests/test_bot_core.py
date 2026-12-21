@@ -1007,3 +1007,74 @@ def test_session_vote_banner_separate_from_startup_banner(tmp_path: Path) -> Non
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_updating_ssu_settings_refreshes_status_and_session_embeds_even_when_offline(
+    tmp_path: Path,
+) -> None:
+    from erlc_bot.views import CustomizeSettingsModal
+
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        # Simulate ER:LC private server currently offline (fetch_server_status returns None)
+        bot.erlc.fetch_server_status = AsyncMock(return_value=None)  # type: ignore[method-assign]
+        bot.erlc.get_owner_name = AsyncMock(return_value="Owner")  # type: ignore[method-assign]
+
+        cfg = GuildConfig(
+            allowed_role_ids=[10],
+            server_key="srv-key",
+            authorization="auth-key",
+            status_channel_id=501,
+            status_message_id=601,
+            session_channel_id=501,
+            session_message_id=602,
+            session_state="vote",
+            vote_threshold=10,
+            vote_voters=[1, 2],
+            schedule_text="Old Schedule: 1:00 PM",
+        )
+        bot.config_store.set(88, cfg)
+
+        status_partial = SimpleNamespace(edit=AsyncMock())
+        session_partial = SimpleNamespace(edit=AsyncMock())
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.id = 501
+        channel.get_partial_message = MagicMock(
+            side_effect=lambda mid: status_partial if mid == 601 else session_partial
+        )
+        bot.get_channel = MagicMock(return_value=channel)  # type: ignore[method-assign]
+
+        modal = CustomizeSettingsModal(bot, 88, cfg)
+        modal.vote_threshold._value = "20"
+        modal.schedule_text._value = "Monday - Friday: 5:00 PM ~ 7:00 PM"
+        modal.status_footer_text._value = "Updated footer notice!"
+
+        ix = MagicMock(spec=discord.Interaction)
+        ix.response = SimpleNamespace(send_message=AsyncMock())
+        await modal.on_submit(ix)
+
+        # Both the live status panel AND the active /ssv session vote card were edited immediately
+        status_partial.edit.assert_awaited_once()
+        session_partial.edit.assert_awaited_once()
+
+        edited_status_view = status_partial.edit.call_args.kwargs["view"]
+        status_texts = [
+            item.content
+            for item in edited_status_view.walk_children()
+            if isinstance(item, discord.ui.TextDisplay)
+        ]
+        joined_status = "\n".join(status_texts)
+        assert "5:00 PM" in joined_status
+        assert "Updated footer notice!" in joined_status
+
+        edited_session_view = session_partial.edit.call_args.kwargs["view"]
+        session_texts = [
+            item.content
+            for item in edited_session_view.walk_children()
+            if isinstance(item, discord.ui.TextDisplay)
+        ]
+        assert "2 / 20" in "\n".join(session_texts)
+
+        await bot.close()
+
+    asyncio.run(_run())

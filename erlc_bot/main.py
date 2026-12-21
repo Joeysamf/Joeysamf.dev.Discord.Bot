@@ -692,6 +692,7 @@ class ErlcBot(commands.Bot):
         config: GuildConfig,
         *,
         prefetched_data: dict[str, Any] | None = None,
+        allow_offline_fallback: bool = False,
     ) -> None:
         channel_id = config.status_channel_id
         if not isinstance(channel_id, int):
@@ -704,12 +705,23 @@ class ErlcBot(commands.Bot):
         data = (
             prefetched_data
             if prefetched_data is not None
-            else await self.erlc.fetch_server_status(
-                config.resolve_authorization(), config.server_key
+            else (
+                await self.erlc.fetch_server_status(
+                    config.resolve_authorization(), config.server_key
+                )
+                if config.has_credentials()
+                else None
             )
         )
         if data is None:
-            return
+            if not allow_offline_fallback:
+                return
+            data = {
+                "Name": config.resolve_server_name(),
+                "CurrentPlayers": 0,
+                "MaxPlayers": 60,
+                "JoinKey": config.session_join_key or "Unavailable",
+            }
 
         join_key = config.resolve_join_key(data)
         if join_key and join_key != config.session_join_key:
@@ -754,6 +766,80 @@ class ErlcBot(commands.Bot):
             await self.config_store.save_async(int(guild_id))
         except ValueError:
             await self.config_store.save_async()
+
+    async def refresh_session_message(
+        self,
+        guild_id: int,
+        config: GuildConfig,
+        *,
+        prefetched_data: dict[str, Any] | None = None,
+    ) -> None:
+        """Re-render the most recent session card (/ssv, /ss, /ssd) with updated config settings."""
+        if not (
+            isinstance(config.session_channel_id, int)
+            and isinstance(config.session_message_id, int)
+            and config.session_state in {"vote", "up", "ended"}
+        ):
+            return
+
+        channel = self.get_channel(config.session_channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            return
+
+        data = prefetched_data
+        if data is None and config.session_state == "up" and config.has_credentials():
+            data = await self.erlc.fetch_server_status(
+                config.resolve_authorization(), config.server_key, use_cache=True
+            )
+
+        view = SessionView(
+            guild_id=guild_id,
+            state=config.session_state,
+            server_name=config.resolve_server_name(data),
+            config=config,
+            data=data,
+            votes=len(config.vote_voters),
+            threshold=config.vote_threshold,
+            actor_id=config.session_opened_by_id,
+            cohost_id=config.session_cohost_id,
+        )
+        try:
+            partial_msg = channel.get_partial_message(config.session_message_id)
+            await partial_msg.edit(view=view)
+        except discord.NotFound:
+            config.session_message_id = None
+            await self.config_store.save_async(guild_id)
+        except discord.HTTPException:
+            logger.debug(
+                "Could not refresh session message %s in guild %s",
+                config.session_message_id,
+                guild_id,
+                exc_info=True,
+            )
+
+    async def refresh_guild_embeds(
+        self, guild_id: int, config: GuildConfig
+    ) -> None:
+        """Immediately refresh both the live status panel and active session card after config edits."""
+        prefetched: dict[str, Any] | None = None
+        if config.has_credentials():
+            try:
+                prefetched = await self.erlc.fetch_server_status(
+                    config.resolve_authorization(), config.server_key, use_cache=True
+                )
+            except Exception:
+                prefetched = None
+
+        if config.status_channel_id:
+            await self.update_guild_status(
+                str(guild_id),
+                config,
+                prefetched_data=prefetched,
+                allow_offline_fallback=True,
+            )
+        await self.refresh_session_message(
+            guild_id, config, prefetched_data=prefetched
+        )
 
     async def handle_vote_interaction(
         self, interaction: discord.Interaction, guild_id: int

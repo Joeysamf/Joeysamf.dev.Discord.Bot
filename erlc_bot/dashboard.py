@@ -1443,17 +1443,16 @@ class TicketDashboardServer:
         config.ticket_per_category_limit = str(form.get("ticket_per_category_limit", "")) == "1"
         config.ticket_require_modal = str(form.get("ticket_require_modal", "")) == "1"
 
-        raw_feeds = form.getall("erlc_log_feeds") if hasattr(form, "getall") else []
+        raw_feeds = form.getall("erlc_log_feeds", []) if hasattr(form, "getall") else []
         config.erlc_log_feeds = [
             str(f) for f in raw_feeds if str(f) in VALID_ERLC_LOG_FEEDS
         ]
 
         await self.bot.config_store.save_async(guild.id)
-        if config.status_channel_id and config.has_credentials():
-            try:
-                await self.bot.update_guild_status(str(guild.id), config)
-            except Exception:
-                logger.debug("Could not refresh status panel after dashboard update", exc_info=True)
+        try:
+            await self.bot.refresh_guild_embeds(guild.id, config)
+        except Exception:
+            logger.debug("Could not refresh embeds after dashboard update", exc_info=True)
 
         raise web.HTTPFound(f"/dashboard/{guild.id}?saved=1")
 
