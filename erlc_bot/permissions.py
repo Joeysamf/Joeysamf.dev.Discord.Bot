@@ -57,6 +57,13 @@ def _has_guild_admin_permission(member: object) -> bool:
     )
 
 
+def _config_ids(config: object, attr: str) -> tuple[int, ...] | list[int] | set[int]:
+    val = getattr(config, attr, None)
+    if isinstance(val, (list, tuple, set)):
+        return val
+    return ()
+
+
 def is_mod_manager(
     member: object,
     config: GuildConfig | None,
@@ -70,10 +77,11 @@ def is_mod_manager(
     if config is None:
         return False
     uid = _member_id(member)
-    if uid is not None and uid in config.mod_manager_user_ids:
+    if uid is not None and uid in _config_ids(config, "mod_manager_user_ids"):
         return True
     role_ids = _member_role_ids(member)
-    return bool(role_ids and any(rid in config.mod_manager_role_ids for rid in role_ids))
+    mm_roles = _config_ids(config, "mod_manager_role_ids")
+    return bool(role_ids and any(rid in mm_roles for rid in role_ids))
 
 
 def is_erlc_admin(
@@ -87,13 +95,15 @@ def is_erlc_admin(
     if config is None:
         return False
     uid = _member_id(member)
-    if uid is not None and uid in config.admin_user_ids:
+    if uid is not None and uid in _config_ids(config, "admin_user_ids"):
         return True
     role_ids = _member_role_ids(member)
     if not role_ids:
         return False
+    admin_roles = _config_ids(config, "admin_role_ids")
+    allowed_roles = _config_ids(config, "allowed_role_ids")
     return any(
-        rid in config.admin_role_ids or rid in config.allowed_role_ids
+        rid in admin_roles or rid in allowed_roles
         for rid in role_ids
     )
 
@@ -109,10 +119,11 @@ def is_erlc_mod(
     if config is None:
         return False
     uid = _member_id(member)
-    if uid is not None and uid in config.mod_user_ids:
+    if uid is not None and uid in _config_ids(config, "mod_user_ids"):
         return True
     role_ids = _member_role_ids(member)
-    return bool(role_ids and any(rid in config.mod_role_ids for rid in role_ids))
+    mod_roles = _config_ids(config, "mod_role_ids")
+    return bool(role_ids and any(rid in mod_roles for rid in role_ids))
 
 
 def extract_erlc_command_name(normalized_cmd: str) -> str:
