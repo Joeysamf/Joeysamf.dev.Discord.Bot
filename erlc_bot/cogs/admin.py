@@ -8,6 +8,7 @@ import discord
 from discord import app_commands
 
 from erlc_bot.licensing import ALL_FEATURES, FEATURE_LABELS
+from erlc_bot.utils import is_bot_owner
 from erlc_bot.views import CustomizeHubView, SetupWizardView
 
 if TYPE_CHECKING:
@@ -20,10 +21,9 @@ def register_admin_commands(bot: ErlcBot) -> None:
         description="Configure ER:LC keys, staff roles, channels, DJ roles, log feeds, and tickets",
     )
     @app_commands.guild_only()
-    @app_commands.default_permissions(manage_guild=True)
     async def setup_cmd(interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
-        if (
+        if not is_bot_owner(interaction.user, bot) and (
             not isinstance(interaction.user, discord.Member)
             or not interaction.user.guild_permissions.manage_guild
         ):
@@ -46,7 +46,6 @@ def register_admin_commands(bot: ErlcBot) -> None:
         description="Customize bot name/avatar, vote threshold, banners, tickets, schedule, and footer",
     )
     @app_commands.guild_only()
-    @app_commands.default_permissions(manage_guild=True)
     async def customize_cmd(interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
         config = bot.config_store.get(interaction.guild.id)
@@ -56,8 +55,9 @@ def register_admin_commands(bot: ErlcBot) -> None:
                 ephemeral=True,
             )
             return
-        if not isinstance(interaction.user, discord.Member) or not config.is_authorized(
-            interaction.user
+        if not is_bot_owner(interaction.user, bot) and (
+            not isinstance(interaction.user, discord.Member)
+            or not config.is_authorized(interaction.user)
         ):
             await interaction.response.send_message(
                 "You are not authorized to customize ER:LC cards.",
@@ -86,10 +86,13 @@ def register_admin_commands(bot: ErlcBot) -> None:
         assert interaction.guild is not None
         config = bot.config_store.get(interaction.guild.id)
         user = interaction.user
-        authorized = isinstance(user, discord.Member) and (
-            config.is_authorized(user)
-            if config is not None
-            else user.guild_permissions.manage_guild
+        authorized = is_bot_owner(user, bot) or (
+            isinstance(user, discord.Member)
+            and (
+                config.is_authorized(user)
+                if config is not None
+                else user.guild_permissions.manage_guild
+            )
         )
         if not authorized:
             await interaction.response.send_message(
@@ -141,10 +144,9 @@ def register_admin_commands(bot: ErlcBot) -> None:
     )
     @app_commands.describe(key="The license key provided by the bot owner")
     @app_commands.guild_only()
-    @app_commands.default_permissions(manage_guild=True)
     async def activate_cmd(interaction: discord.Interaction, key: str) -> None:
         assert interaction.guild is not None
-        if (
+        if not is_bot_owner(interaction.user, bot) and (
             not isinstance(interaction.user, discord.Member)
             or not interaction.user.guild_permissions.manage_guild
         ):
@@ -168,10 +170,9 @@ def register_admin_commands(bot: ErlcBot) -> None:
         description="View this server's bot license status and enabled features",
     )
     @app_commands.guild_only()
-    @app_commands.default_permissions(manage_guild=True)
     async def license_cmd(interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
-        if (
+        if not is_bot_owner(interaction.user, bot) and (
             not isinstance(interaction.user, discord.Member)
             or not interaction.user.guild_permissions.manage_guild
         ):

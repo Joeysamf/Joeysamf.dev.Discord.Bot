@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import discord
 from discord import app_commands
 
+from erlc_bot.utils import is_bot_owner
 from erlc_bot.views import SessionView
 
 if TYPE_CHECKING:
@@ -29,8 +30,9 @@ def register_session_commands(bot: ErlcBot) -> None:
                 ephemeral=True,
             )
             return
-        if not isinstance(interaction.user, discord.Member) or not config.is_authorized(
-            interaction.user
+        if not is_bot_owner(interaction.user, bot) and (
+            not isinstance(interaction.user, discord.Member)
+            or not config.is_authorized(interaction.user)
         ):
             await interaction.response.send_message(
                 "You are not authorized to manage ER:LC sessions.",
@@ -114,8 +116,9 @@ def register_session_commands(bot: ErlcBot) -> None:
                 ephemeral=True,
             )
             return
-        if not isinstance(interaction.user, discord.Member) or not config.is_authorized(
-            interaction.user
+        if not is_bot_owner(interaction.user, bot) and (
+            not isinstance(interaction.user, discord.Member)
+            or not config.is_authorized(interaction.user)
         ):
             await interaction.response.send_message(
                 "You are not authorized to manage ER:LC sessions.",
@@ -205,8 +208,9 @@ def register_session_commands(bot: ErlcBot) -> None:
                 ephemeral=True,
             )
             return
-        if not isinstance(interaction.user, discord.Member) or not config.is_authorized(
-            interaction.user
+        if not is_bot_owner(interaction.user, bot) and (
+            not isinstance(interaction.user, discord.Member)
+            or not config.is_authorized(interaction.user)
         ):
             await interaction.response.send_message(
                 "You are not authorized to manage ER:LC sessions.",

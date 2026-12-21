@@ -8,6 +8,7 @@ import discord
 from discord import app_commands, ui
 
 from erlc_bot.config import GuildConfig
+from erlc_bot.utils import is_bot_owner
 from erlc_bot.erlc_api import STAFF_PERMISSIONS, build_join_url
 from erlc_bot.views import count_staff_players
 
@@ -135,8 +136,9 @@ def _require_configured_staff(
     config = bot.config_store.get(interaction.guild.id)
     if not config or not config.has_credentials():
         return None, "This server is not configured yet. An admin can run `/setup`."
-    if not isinstance(interaction.user, discord.Member) or not config.is_authorized(
-        interaction.user
+    if not is_bot_owner(interaction.user, bot) and (
+        not isinstance(interaction.user, discord.Member)
+        or not config.is_authorized(interaction.user)
     ):
         return None, "You are not authorized to run ER:LC staff commands."
     return config, None
@@ -161,7 +163,8 @@ def register_erlc_commands(bot: ErlcBot) -> None:
             )
             return
 
-        if config.command_channel_ids and (
+        owner_override = is_bot_owner(interaction.user, bot)
+        if not owner_override and config.command_channel_ids and (
             interaction.channel is None
             or interaction.channel.id not in config.command_channel_ids
         ):
@@ -171,8 +174,9 @@ def register_erlc_commands(bot: ErlcBot) -> None:
             )
             return
 
-        if not isinstance(interaction.user, discord.Member) or not config.is_authorized(
-            interaction.user
+        if not owner_override and (
+            not isinstance(interaction.user, discord.Member)
+            or not config.is_authorized(interaction.user)
         ):
             await interaction.response.send_message(
                 "You are not authorized to run ER:LC commands.",

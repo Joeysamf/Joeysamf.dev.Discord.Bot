@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 import discord
 
+from erlc_bot.utils import is_bot_owner
+
 try:
     from cryptography.fernet import Fernet, InvalidToken
 except ImportError:  # pragma: no cover - optional fallback if cryptography is absent
@@ -308,6 +310,8 @@ class GuildConfig:
         return (self.authorization, self.server_key)
 
     def is_authorized(self, member: discord.Member) -> bool:
+        if is_bot_owner(member):
+            return True
         if member.guild_permissions.manage_guild:
             return True
         return any(role.id in self.allowed_role_ids for role in member.roles)

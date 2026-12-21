@@ -19,6 +19,7 @@ from erlc_bot.music_sources import (
     Track,
     find_ffmpeg_executable,
 )
+from erlc_bot.utils import is_bot_owner
 
 if TYPE_CHECKING:
     from erlc_bot.main import ErlcBot
@@ -99,6 +100,8 @@ def is_music_controller(
     player: GuildMusicPlayer,
 ) -> bool:
     """Return True if ``member`` is allowed to control music playback (respects DJ roles)."""
+    if is_bot_owner(member, player.bot):
+        return True
     if not isinstance(member, discord.Member):
         return False
     config = player.bot.config_store.get(player.guild_id)

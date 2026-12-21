@@ -28,7 +28,7 @@ from erlc_bot.transcripts import (
     get_dashboard_base_url,
     render_transcript_html,
 )
-from erlc_bot.utils import is_valid_http_url
+from erlc_bot.utils import is_bot_owner, is_valid_http_url
 from erlc_bot.views import count_staff_players
 
 if TYPE_CHECKING:
@@ -743,6 +743,9 @@ class TicketDashboardServer:
         ``allowed_categories is None`` means full staff/admin visibility across all categories.
         An empty set means regular member (only sees tickets they opened).
         """
+        if is_bot_owner(user_id, self.bot):
+            return True, True, None
+
         member, confirmed_not_in_guild = await self._resolve_guild_member(guild, user_id)
 
         if confirmed_not_in_guild:

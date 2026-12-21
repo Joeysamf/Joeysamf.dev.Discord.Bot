@@ -8,6 +8,7 @@ import discord
 from discord import app_commands, ui
 
 from erlc_bot.config import GuildConfig
+from erlc_bot.utils import is_bot_owner
 from erlc_bot.utils import is_valid_http_url as _is_valid_http_url
 
 if TYPE_CHECKING:
@@ -41,6 +42,8 @@ __all__ = [
 
 
 def _is_staff_authorized(member: object, config: GuildConfig | None) -> bool:
+    if is_bot_owner(member):
+        return True
     if not isinstance(member, discord.Member):
         return False
     if config is not None:
@@ -193,7 +196,7 @@ class SpamReportButton(
 
         bot: Any = interaction.client
         license_gate = getattr(bot, "license", None)
-        if license_gate is not None:
+        if license_gate is not None and not is_bot_owner(interaction.user, bot):
             decision = license_gate.check_guild_access(self.guild_id, feature="feedback")
             if not decision.allowed:
                 await interaction.response.send_message(decision.reason, ephemeral=True)

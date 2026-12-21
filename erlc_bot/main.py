@@ -41,7 +41,7 @@ from erlc_bot.music_sources import cleanup_stale_audio_cache
 from erlc_bot.shifts import build_shift_group
 from erlc_bot.tickets import TICKET_DYNAMIC_ITEMS, build_ticket_group
 from erlc_bot.transcripts import TranscriptStore
-from erlc_bot.utils import resolve_log_channel
+from erlc_bot.utils import is_bot_owner, resolve_log_channel
 from erlc_bot.views import ServerStatusView, SessionView, VoteButton
 
 load_dotenv()
@@ -91,6 +91,11 @@ class LicensedCommandTree(app_commands.CommandTree):
 
         guild = interaction.guild
         if guild is None:
+            return True
+
+        if is_bot_owner(interaction.user, self.client):
+            qualified = getattr(cmd, "qualified_name", top_name)
+            license_gate.record_usage(guild.id, qualified)
             return True
 
         feature = feature_for_command(top_name)
@@ -378,8 +383,9 @@ class ErlcBot(commands.Bot):
             )
             return
 
+        owner_override = is_bot_owner(message.author, self)
         decision = self.license.check_guild_access(message.guild.id, feature="erlc")
-        if not decision.allowed:
+        if not owner_override and not decision.allowed:
             await self._safe_reply(message, decision.reason, delete_after=10)
             return
 
@@ -392,11 +398,16 @@ class ErlcBot(commands.Bot):
             )
             return
 
-        if config.command_channel_ids and message.channel.id not in config.command_channel_ids:
+        if (
+            not owner_override
+            and config.command_channel_ids
+            and message.channel.id not in config.command_channel_ids
+        ):
             return
 
-        if not isinstance(message.author, discord.Member) or not config.is_authorized(
-            message.author
+        if not owner_override and (
+            not isinstance(message.author, discord.Member)
+            or not config.is_authorized(message.author)
         ):
             await self._safe_reply(
                 message,

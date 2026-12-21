@@ -1,7 +1,8 @@
-"""Shared utility helpers for URL validation and Discord channel resolution."""
+"""Shared utility helpers for URL validation, bot-owner checks, and Discord channel resolution."""
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -9,6 +10,41 @@ import discord
 
 if TYPE_CHECKING:
     from erlc_bot.config import GuildConfig
+
+
+def get_configured_owner_ids() -> set[int]:
+    """Return numeric Discord user IDs configured in ``BOT_OWNER_IDS``."""
+    raw = os.getenv("BOT_OWNER_IDS", "")
+    result: set[int] = set()
+    for part in raw.replace(";", ",").split(","):
+        cleaned = part.strip()
+        if cleaned.isdigit():
+            result.add(int(cleaned))
+    return result
+
+
+def is_bot_owner(user_or_id: object, bot: Any = None) -> bool:
+    """Return True if ``user_or_id`` is a configured bot owner."""
+    if isinstance(user_or_id, int) and not isinstance(user_or_id, bool):
+        uid = user_or_id
+    else:
+        raw_id = getattr(user_or_id, "id", None)
+        if not isinstance(raw_id, int) or isinstance(raw_id, bool):
+            return False
+        uid = raw_id
+
+    if bot is not None:
+        license_gate = getattr(bot, "license", None)
+        if license_gate is not None and license_gate.is_owner(uid):
+            return True
+        app_owner = getattr(bot, "owner_id", None)
+        if isinstance(app_owner, int) and uid == app_owner:
+            return True
+        app_owners = getattr(bot, "owner_ids", None)
+        if app_owners and uid in app_owners:
+            return True
+
+    return uid in get_configured_owner_ids()
 
 
 def is_valid_http_url(url: object) -> bool:

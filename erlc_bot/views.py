@@ -15,7 +15,7 @@ from discord import ui
 
 from erlc_bot.config import DEFAULT_STATUS_FOOTER, GuildConfig
 from erlc_bot.erlc_api import ERLC_GAME_ICON_URL, STAFF_PERMISSIONS, build_join_url
-from erlc_bot.utils import is_valid_http_url
+from erlc_bot.utils import is_bot_owner, is_valid_http_url
 
 if TYPE_CHECKING:
     from erlc_bot.main import ErlcBot
@@ -352,7 +352,7 @@ class VoteButton(
     async def callback(self, interaction: discord.Interaction) -> None:
         bot: ErlcBot = interaction.client  # type: ignore[assignment]
         license_gate = getattr(bot, "license", None)
-        if license_gate is not None:
+        if license_gate is not None and not is_bot_owner(interaction.user, bot):
             decision = license_gate.check_guild_access(self.guild_id, feature="sessions")
             if not decision.allowed:
                 await interaction.response.send_message(decision.reason, ephemeral=True)

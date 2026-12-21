@@ -11,7 +11,7 @@ import discord
 from discord import app_commands
 
 from erlc_bot.config import GuildConfig
-from erlc_bot.utils import resolve_text_channel
+from erlc_bot.utils import is_bot_owner, resolve_text_channel
 
 if TYPE_CHECKING:
     from erlc_bot.main import ErlcBot
@@ -36,6 +36,8 @@ def format_duration(seconds: float) -> str:
 
 
 def _is_shift_authorized(member: object, config: GuildConfig | None) -> bool:
+    if is_bot_owner(member):
+        return True
     if not isinstance(member, discord.Member):
         return False
     if config is not None:

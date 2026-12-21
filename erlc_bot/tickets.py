@@ -13,7 +13,7 @@ from discord import app_commands, ui
 
 from erlc_bot.config import GuildConfig
 from erlc_bot.transcripts import build_transcript_url
-from erlc_bot.utils import is_valid_http_url, resolve_log_channel
+from erlc_bot.utils import is_bot_owner, is_valid_http_url, resolve_log_channel
 
 if TYPE_CHECKING:
     from erlc_bot.main import ErlcBot
@@ -151,6 +151,8 @@ def _is_staff_authorized(
     config: GuildConfig | None,
     category_key: str | None = None,
 ) -> bool:
+    if is_bot_owner(member):
+        return True
     if not isinstance(member, discord.Member):
         return False
     if bool(member.guild_permissions.manage_guild):
@@ -975,7 +977,7 @@ class TicketCategorySelect(
 
         bot: ErlcBot = interaction.client  # type: ignore[assignment]
         license_gate = getattr(bot, "license", None)
-        if license_gate is not None:
+        if license_gate is not None and not is_bot_owner(interaction.user, bot):
             decision = license_gate.check_guild_access(self.guild_id, feature="tickets")
             if not decision.allowed:
                 await interaction.response.send_message(decision.reason, ephemeral=True)
@@ -1057,7 +1059,7 @@ class TicketClaimButton(
     async def callback(self, interaction: discord.Interaction) -> None:
         bot: ErlcBot = interaction.client  # type: ignore[assignment]
         license_gate = getattr(bot, "license", None)
-        if license_gate is not None:
+        if license_gate is not None and not is_bot_owner(interaction.user, bot):
             decision = license_gate.check_guild_access(self.guild_id, feature="tickets")
             if not decision.allowed:
                 await interaction.response.send_message(decision.reason, ephemeral=True)
@@ -1099,7 +1101,7 @@ class TicketCloseButton(
     async def callback(self, interaction: discord.Interaction) -> None:
         bot: ErlcBot = interaction.client  # type: ignore[assignment]
         license_gate = getattr(bot, "license", None)
-        if license_gate is not None:
+        if license_gate is not None and not is_bot_owner(interaction.user, bot):
             decision = license_gate.check_guild_access(self.guild_id, feature="tickets")
             if not decision.allowed:
                 await interaction.response.send_message(decision.reason, ephemeral=True)
