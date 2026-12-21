@@ -402,7 +402,7 @@ class SessionView(ui.LayoutView):
         elif state == "vote":
             accent = SESSION_VOTE_COLOUR
             header_title = "🟡 Session Startup Vote"
-            banner_url = config.session_banner_url
+            banner_url = config.vote_banner_url or config.session_banner_url
             bar = _progress_bar(votes, effective_threshold)
             body = (
                 "> A session startup vote has been opened!\n"
@@ -1403,7 +1403,7 @@ class SetupTicketRolesView(ui.View):
 
 
 class CustomizeBannersModal(ui.Modal, title="Customize ER:LC Banners"):
-    """Modal for customizing all three 1200x250 banner image URLs."""
+    """Modal for customizing all four 1200x250 banner image URLs."""
 
     def __init__(self, bot: ErlcBot, guild_id: int, config: GuildConfig) -> None:
         super().__init__(timeout=300)
@@ -1418,15 +1418,22 @@ class CustomizeBannersModal(ui.Modal, title="Customize ER:LC Banners"):
             required=False,
             max_length=500,
         )
+        self.vote_banner_url: ui.TextInput[CustomizeBannersModal] = ui.TextInput(
+            label="Session Vote Banner URL (/ssv, 1200x250)",
+            default=config.vote_banner_url or "",
+            placeholder="https://example.com/session-vote-banner.png",
+            required=False,
+            max_length=500,
+        )
         self.session_banner_url: ui.TextInput[CustomizeBannersModal] = ui.TextInput(
-            label="Server Startup Banner URL (1200x250)",
+            label="Server Startup Banner URL (/ss, 1200x250)",
             default=config.session_banner_url or "",
             placeholder="https://example.com/server-startup-banner.png",
             required=False,
             max_length=500,
         )
         self.shutdown_banner_url: ui.TextInput[CustomizeBannersModal] = ui.TextInput(
-            label="Server Shutdown Banner URL (1200x250)",
+            label="Server Shutdown Banner URL (/ssd, 1200x250)",
             default=config.shutdown_banner_url or "",
             placeholder="https://example.com/server-shutdown-banner.png",
             required=False,
@@ -1434,16 +1441,19 @@ class CustomizeBannersModal(ui.Modal, title="Customize ER:LC Banners"):
         )
 
         self.add_item(self.status_banner_url)
+        self.add_item(self.vote_banner_url)
         self.add_item(self.session_banner_url)
         self.add_item(self.shutdown_banner_url)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         status_banner = self.status_banner_url.value.strip() or None
+        vote_banner = self.vote_banner_url.value.strip() or None
         session_banner = self.session_banner_url.value.strip() or None
         shutdown_banner = self.shutdown_banner_url.value.strip() or None
 
         for label, url in (
             ("Session Status Banner URL", status_banner),
+            ("Session Vote Banner URL", vote_banner),
             ("Server Startup Banner URL", session_banner),
             ("Server Shutdown Banner URL", shutdown_banner),
         ):
@@ -1455,6 +1465,7 @@ class CustomizeBannersModal(ui.Modal, title="Customize ER:LC Banners"):
                 return
 
         self.config.status_banner_url = status_banner
+        self.config.vote_banner_url = vote_banner
         self.config.session_banner_url = session_banner
         self.config.shutdown_banner_url = shutdown_banner
         await self.bot.config_store.save_async()

@@ -149,6 +149,7 @@ class GuildConfig:
     ping_role_ids: list[int] = field(default_factory=list)
     command_channel_ids: list[int] = field(default_factory=list)
     status_banner_url: str | None = None
+    vote_banner_url: str | None = None
     session_banner_url: str | None = None
     shutdown_banner_url: str | None = None
     schedule_text: str | None = None
@@ -207,6 +208,7 @@ class GuildConfig:
             ping_role_ids=_as_int_list(data.get("ping_role_ids")),
             command_channel_ids=_as_int_list(data.get("command_channel_ids")),
             status_banner_url=_as_optional_str(data.get("status_banner_url")),
+            vote_banner_url=_as_optional_str(data.get("vote_banner_url")),
             session_banner_url=_as_optional_str(data.get("session_banner_url")),
             shutdown_banner_url=_as_optional_str(data.get("shutdown_banner_url")),
             schedule_text=_as_optional_str(data.get("schedule_text")),
@@ -262,6 +264,7 @@ class GuildConfig:
             "session_cohost_id": self.session_cohost_id,
             "server_name": self.server_name,
             "status_banner_url": self.status_banner_url,
+            "vote_banner_url": self.vote_banner_url,
             "session_banner_url": self.session_banner_url,
             "shutdown_banner_url": self.shutdown_banner_url,
             "schedule_text": self.schedule_text,

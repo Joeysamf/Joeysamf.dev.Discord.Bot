@@ -1052,7 +1052,11 @@ class TicketDashboardServer:
                   <input class="input" type="url" name="status_banner_url" value="{html.escape(config.status_banner_url or '')}" placeholder="https://...">
                 </div>
                 <div class="field">
-                  <label>Session Startup Banner URL</label>
+                  <label>Session Vote Banner URL (/ssv)</label>
+                  <input class="input" type="url" name="vote_banner_url" value="{html.escape(config.vote_banner_url or '')}" placeholder="https://...">
+                </div>
+                <div class="field">
+                  <label>Session Startup Banner URL (/ss)</label>
                   <input class="input" type="url" name="session_banner_url" value="{html.escape(config.session_banner_url or '')}" placeholder="https://...">
                 </div>
                 <div class="field">
@@ -1415,6 +1419,7 @@ class TicketDashboardServer:
 
         url_fields = (
             ("status_banner_url", "Status Banner URL"),
+            ("vote_banner_url", "Session Vote Banner URL"),
             ("session_banner_url", "Startup Banner URL"),
             ("shutdown_banner_url", "Shutdown Banner URL"),
             ("ticket_banner_url", "Ticket Banner URL"),

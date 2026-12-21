@@ -955,3 +955,55 @@ def test_global_erlc_authorization_hides_auth_input_in_setup_modal(
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_session_vote_banner_separate_from_startup_banner(tmp_path: Path) -> None:
+    from erlc_bot.views import CustomizeBannersModal, SessionView
+
+    async def _run() -> None:
+        cfg = GuildConfig(
+            allowed_role_ids=[10],
+            server_key="k",
+            authorization="a",
+            vote_banner_url="https://example.com/vote-banner.png",
+            session_banner_url="https://example.com/startup-banner.png",
+            shutdown_banner_url="https://example.com/shutdown-banner.png",
+        )
+        store = ConfigStore(tmp_path / "guilds.json")
+        store.set(55, cfg)
+        reloaded = ConfigStore(tmp_path / "guilds.json").get(55)
+        assert reloaded is not None
+        assert reloaded.vote_banner_url == "https://example.com/vote-banner.png"
+        assert reloaded.session_banner_url == "https://example.com/startup-banner.png"
+
+        def _gallery_urls(view: SessionView) -> list[str]:
+            urls: list[str] = []
+            for item in view.walk_children():
+                if isinstance(item, discord.ui.MediaGallery):
+                    urls.extend(m.media.url for m in item.items)
+            return urls
+
+        vote_view = SessionView(
+            guild_id=55, state="vote", server_name="Test", config=reloaded, votes=2, threshold=10
+        )
+        up_view = SessionView(
+            guild_id=55, state="up", server_name="Test", config=reloaded
+        )
+        assert _gallery_urls(vote_view) == ["https://example.com/vote-banner.png"]
+        assert _gallery_urls(up_view) == ["https://example.com/startup-banner.png"]
+
+        # Falls back to session_banner_url when vote_banner_url is unset
+        reloaded.vote_banner_url = None
+        fallback_vote_view = SessionView(
+            guild_id=55, state="vote", server_name="Test", config=reloaded, votes=1, threshold=10
+        )
+        assert _gallery_urls(fallback_vote_view) == ["https://example.com/startup-banner.png"]
+
+        # CustomizeBannersModal exposes all 4 banner fields
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        modal = CustomizeBannersModal(bot, 55, reloaded)
+        assert len(modal.children) == 4
+        assert modal.vote_banner_url is not None
+        await bot.close()
+
+    asyncio.run(_run())
