@@ -48,6 +48,7 @@ DEFAULT_DASHBOARD_HOST = "0.0.0.0"
 DEFAULT_DASHBOARD_PORT = 8787
 MANAGE_GUILD_BIT = 0x20
 ADMINISTRATOR_BIT = 0x8
+DEFAULT_BOT_INVITE_PERMISSIONS = 281612805074001
 TRANSCRIPTS_PER_PAGE = 20
 
 SECURITY_HEADERS = {
@@ -903,7 +904,11 @@ class TicketDashboardServer:
                 else f'<div class="guild-fallback">{html.escape((str(og.get("name") or "?"))[:2].upper())}</div>'
             )
             if client_id and _has_manage_guild_perm(og):
-                invite_url = f"https://discord.com/oauth2/authorize?client_id={client_id}&guild_id={gid_str}&scope=bot+applications.commands"
+                invite_url = (
+                    f"https://discord.com/oauth2/authorize?client_id={client_id}"
+                    f"&guild_id={gid_str}&permissions={DEFAULT_BOT_INVITE_PERMISSIONS}"
+                    f"&integration_type=0&scope=bot+applications.commands"
+                )
                 action_html = f'<a class="btn btn-ghost" href="{html.escape(invite_url)}" target="_blank" rel="noopener noreferrer">Add Bot to Server ↗</a>'
             else:
                 action_html = '<span class="muted" style="font-size:13px;">Bot not installed in this server</span>'

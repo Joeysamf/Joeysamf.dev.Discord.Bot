@@ -1107,6 +1107,10 @@ class OwnerAdminPanel:
                   <td style="white-space:nowrap;">
                     <a class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" href="/admin/servers/{html.escape(gid)}">Inspect</a>
                     {self._render_join_button(gid, session.csrf_token)}
+                    <form method="post" action="/admin/servers/{html.escape(gid)}/leave" style="display:inline;" onsubmit="return confirm('Make the bot leave {html.escape(live_guild.name)}?');">
+                      <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
+                      <button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;color:#fca5a5;border-color:rgba(239,68,68,.4);" type="submit">🚪 Leave</button>
+                    </form>
                   </td>
                 </tr>
                 """
@@ -1231,10 +1235,6 @@ class OwnerAdminPanel:
                     <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
                     <button class="btn btn-ghost" style="color:#fde047;font-size:13px;padding:7px 12px;" type="submit">Unbind Key</button>
                   </form>
-                  <form method="post" action="/admin/servers/{html.escape(guild_id)}/leave" onsubmit="return confirm('Make the bot leave {html.escape(guild_name)}?');">
-                    <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
-                    <button class="btn btn-ghost" style="color:#fca5a5;border-color:rgba(239,68,68,.4);font-size:13px;padding:7px 12px;" type="submit">🚪 Force Leave Server</button>
-                  </form>
                 </div>
               </div>
               <form method="post" action="/admin/servers/{html.escape(guild_id)}/access" style="margin-top:12px;display:flex;flex-direction:column;gap:12px;">
@@ -1314,7 +1314,13 @@ class OwnerAdminPanel:
                 · Commands (Today / 7d / All): <strong>{usage['today']} / {usage['last_7d']} / {usage['all_time']}</strong>
               </div>
             </div>
-            <div>{self._render_join_button(guild_id, session.csrf_token, compact=False)}</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              {self._render_join_button(guild_id, session.csrf_token, compact=False)}
+              <form method="post" action="/admin/servers/{html.escape(guild_id)}/leave" style="display:inline;" onsubmit="return confirm('Make the bot leave {html.escape(guild_name)}?');">
+                <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
+                <button class="btn btn-ghost" style="color:#fca5a5;border-color:rgba(239,68,68,.4);padding:8px 14px;font-size:13px;" type="submit">🚪 Force Leave Server</button>
+              </form>
+            </div>
           </div>
         </div>
 

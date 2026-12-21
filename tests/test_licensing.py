@@ -712,13 +712,17 @@ def test_admin_panel_join_server_invite_button_and_endpoint(tmp_path: Path) -> N
             }
 
             async with aiohttp.ClientSession() as http:
-                # 1. Join Server button appears on /admin/servers and /admin/servers/6001
+                # 1. Join Server and Force Leave buttons appear on /admin/servers and /admin/servers/6001 even when unactivated
                 async with http.get(f"{base_url}/admin/servers", cookies=owner_cookie) as r:
                     assert r.status == 200
-                    assert "/admin/servers/6001/invite" in await r.text()
+                    servers_html = await r.text()
+                    assert "/admin/servers/6001/invite" in servers_html
+                    assert "/admin/servers/6001/leave" in servers_html
                 async with http.get(f"{base_url}/admin/servers/6001", cookies=owner_cookie) as r:
                     assert r.status == 200
-                    assert "/admin/servers/6001/invite" in await r.text()
+                    detail_html = await r.text()
+                    assert "/admin/servers/6001/invite" in detail_html
+                    assert "/admin/servers/6001/leave" in detail_html
 
                 # 2. Non-owner and bad CSRF are rejected with 403
                 async with http.post(

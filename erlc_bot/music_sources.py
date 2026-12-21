@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -205,19 +206,77 @@ def parse_iso8601_duration(value: str | None) -> int | None:
     return total if total > 0 else None
 
 
-def find_ffmpeg_executable() -> str:
-    """Return a usable ffmpeg executable path from PATH or imageio-ffmpeg."""
-    system_ffmpeg = shutil.which("ffmpeg")
-    if system_ffmpeg:
-        return system_ffmpeg
-    try:
-        import imageio_ffmpeg
+_RESOLVED_FFMPEG: str | None = None
+_FFMPEG_LOCK = threading.Lock()
 
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception as exc:  # pragma: no cover - depends on local environment
-        raise MusicSourceError(
-            "FFmpeg is not installed. Install `ffmpeg` on PATH or `pip install imageio-ffmpeg`."
-        ) from exc
+
+def _probe_ffmpeg(executable: str, *, timeout: float = 2.5) -> bool:
+    """Return True if ``executable -version`` responds cleanly as FFmpeg within ``timeout``."""
+    try:
+        proc = subprocess.Popen(
+            [executable, "-version"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+        )
+    except OSError:
+        return False
+
+    try:
+        stdout, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.communicate(timeout=1.0)
+        except Exception:
+            pass
+        return False
+    except Exception:
+        proc.kill()
+        return False
+
+    return proc.returncode == 0 and b"ffmpeg version" in (stdout or b"").lower()
+
+
+def find_ffmpeg_executable() -> str:
+    """Return a verified working ffmpeg executable from FFMPEG_PATH, PATH, or imageio-ffmpeg."""
+    global _RESOLVED_FFMPEG
+
+    env_override = os.getenv("FFMPEG_PATH", "").strip()
+    if env_override:
+        if _probe_ffmpeg(env_override):
+            return env_override
+        logger.warning("FFMPEG_PATH=%s failed health check; trying fallbacks.", env_override)
+
+    with _FFMPEG_LOCK:
+        if _RESOLVED_FFMPEG is not None:
+            return _RESOLVED_FFMPEG
+
+        candidates: list[str] = []
+        system_ffmpeg = shutil.which("ffmpeg")
+        if system_ffmpeg:
+            candidates.append(system_ffmpeg)
+        try:
+            import imageio_ffmpeg
+
+            bundled = imageio_ffmpeg.get_ffmpeg_exe()
+            if bundled and bundled not in candidates:
+                candidates.append(bundled)
+        except Exception:
+            pass
+
+        for candidate in candidates:
+            if _probe_ffmpeg(candidate):
+                _RESOLVED_FFMPEG = candidate
+                return candidate
+            logger.warning(
+                "Skipping unusable/hanging FFmpeg binary %s; trying next fallback.",
+                candidate,
+            )
+
+    raise MusicSourceError(
+        "No working FFmpeg binary found. Install a working `ffmpeg` on PATH or `pip install imageio-ffmpeg`."
+    )
 
 
 def _clean_text(value: Any) -> str:

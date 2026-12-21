@@ -1053,7 +1053,7 @@ class GuildMusicPlayer:
 
                 temp_path: Path | None = None
                 try:
-                    ffmpeg_exe = find_ffmpeg_executable()
+                    ffmpeg_exe = await asyncio.to_thread(find_ffmpeg_executable)
                     source_target, headers, temp_path = await self._consume_or_prepare_audio(track)
                 except MusicSourceError as exc:
                     logger.warning("Skipping track %s: %s", track.display_title, exc)
