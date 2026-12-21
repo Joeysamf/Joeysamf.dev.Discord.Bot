@@ -25,3 +25,6 @@ htmlcov/
 # Editors
 .vscode/
 .idea/
+
+# Local personal notes
+Things_To_Add.md
