@@ -692,7 +692,7 @@ class SetupWizardView(ui.View):
 
     @ui.select(
         cls=ui.ChannelSelect,
-        channel_types=[discord.ChannelType.text],
+        channel_types=[discord.ChannelType.text, discord.ChannelType.news],
         placeholder="2. Select the status & session announcements channel",
         min_values=1,
         max_values=1,
@@ -706,7 +706,7 @@ class SetupWizardView(ui.View):
 
     @ui.select(
         cls=ui.ChannelSelect,
-        channel_types=[discord.ChannelType.text],
+        channel_types=[discord.ChannelType.text, discord.ChannelType.news],
         placeholder="3. (Optional) Select the in-game command log channel",
         min_values=0,
         max_values=1,
@@ -974,7 +974,7 @@ class SetupExtraChannelsView(ui.View):
 
     @ui.select(
         cls=ui.ChannelSelect,
-        channel_types=[discord.ChannelType.text],
+        channel_types=[discord.ChannelType.text, discord.ChannelType.news],
         placeholder="(Optional) Select Staff Feedback channel",
         min_values=0,
         max_values=1,
@@ -1022,7 +1022,7 @@ class SetupExtraChannelsView(ui.View):
 
     @ui.select(
         cls=ui.ChannelSelect,
-        channel_types=[discord.ChannelType.text],
+        channel_types=[discord.ChannelType.text, discord.ChannelType.news],
         placeholder="(Optional) Restrict ER:LC ; /command to specific channels",
         min_values=0,
         max_values=10,
@@ -1134,7 +1134,7 @@ class SetupAdvancedView(ui.View):
 
     @ui.select(
         cls=ui.ChannelSelect,
-        channel_types=[discord.ChannelType.text],
+        channel_types=[discord.ChannelType.text, discord.ChannelType.news],
         placeholder="(Optional) Select ER:LC Live Server Log Feed channel",
         min_values=0,
         max_values=1,
@@ -1188,7 +1188,7 @@ class SetupAdvancedView(ui.View):
 
     @ui.select(
         cls=ui.ChannelSelect,
-        channel_types=[discord.ChannelType.text],
+        channel_types=[discord.ChannelType.text, discord.ChannelType.news],
         placeholder="(Optional) Select Staff Shift log channel",
         min_values=0,
         max_values=1,

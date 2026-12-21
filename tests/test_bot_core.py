@@ -765,6 +765,7 @@ def test_global_app_command_error_handler_and_advanced_setup(tmp_path: Path) -> 
         guild.get_channel = MagicMock(return_value=None)
 
         wizard = SetupWizardView(bot, guild, author_id=7, existing=cfg)
+        assert discord.ChannelType.news in wizard.select_status_channel.channel_types
         extra = SetupExtraChannelsView(wizard)
         wizard.selected_command_channel_ids = [801, 802]
         save_extra_ix = MagicMock(spec=discord.Interaction)
