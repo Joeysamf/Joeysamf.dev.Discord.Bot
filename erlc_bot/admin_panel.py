@@ -445,6 +445,7 @@ class OwnerAdminPanel:
             {_btn("/admin", "🔑 License Keys", "keys")}
             {_btn("/admin/servers", "🖥️ All Discord Servers", "servers")}
             {_btn("/admin/updates", updates_label, "updates")}
+            {_btn("/admin/promo", "💌 Send Promo DM", "promo")}
           </div>
         </div>
         """
@@ -2214,6 +2215,291 @@ class OwnerAdminPanel:
             headers=NO_STORE_HEADERS,
         )
 
+    def _build_promo_dm(
+        self, *, personal_note: str = ""
+    ) -> tuple[discord.Embed, discord.ui.View]:
+        owner_id, owner_name = self.bot._resolve_owner_contact()
+        dm_url = f"https://discord.com/users/{owner_id}"
+        invite_url = "https://invite.joeysamf.dev"
+        dash_url = self.dashboard.base_url
+        bot_name = (
+            getattr(getattr(self.bot, "user", None), "display_name", None)
+            or "Joeysamf.dev"
+        )
+
+        intro = (
+            f"Running an ER:LC roleplay server takes a lot of separate bots — **{bot_name}** "
+            "brings ER:LC management, session hosting, tickets, staff shifts, feedback, "
+            "Mod Scenes, and VC music together into **one fast, modern, customizable bot**."
+        )
+        description = f"{personal_note}\n\n{intro}" if personal_note else intro
+
+        embed = discord.Embed(
+            title=f"✨ Why Use {bot_name} for Your ER:LC Server?",
+            description=description[:3500],
+            colour=discord.Colour.from_rgb(235, 88, 22),
+        )
+        embed.add_field(
+            name="🚔 ER:LC Management & Live Feeds",
+            value=(
+                "• Auto-updating **live status card** (players, staff in-game, queue & one-click join key)\n"
+                "• Run in-game commands straight from Discord (`/command` or `;`)\n"
+                "• Live **join/leave, kill, command & mod-call log feeds**, plus `/players`, `/serverinfo` & `/erlc` moderation"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="🟢 Session Hosting (`/ssv`, `/ss`, `/ssd`)",
+            value=(
+                "• Interactive startup votes with live voter tracking & automatic open alerts\n"
+                "• Co-host support, role pings, custom schedules & custom server banners"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="🎫 Tickets, Shifts, Feedback & Mod Scenes",
+            value=(
+                "• Categorized **support tickets** with per-category staff roles, HTML transcripts & web dashboard\n"
+                "• **Staff shift tracking** (`/shift`) with 7d/30d/all-time leaderboards & 1–5★ staff reviews\n"
+                "• Automatic **join-to-create Mod Scene** voice channels"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="🎵 VC Music & Per-Server Customization",
+            value=(
+                "• Stream from **Spotify, Apple Music, YouTube**, or search with loop modes, DJ roles & live VC controls\n"
+                "• Customize the bot's **name, avatar, banners & theme** for your server with `/customize`"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="🚀 Ready to Try It?",
+            value=(
+                f"Invite the bot with the button below and DM **{owner_name}** (<@{owner_id}>) "
+                "to get a license key and get set up in under 2 minutes!"
+            ),
+            inline=False,
+        )
+        embed.set_footer(text=f"{bot_name} • Built for ER:LC Communities")
+
+        view = discord.ui.View()
+        view.add_item(
+            discord.ui.Button(
+                label="Invite Bot to Your Server",
+                style=discord.ButtonStyle.link,
+                url=invite_url,
+                emoji="➕",
+            )
+        )
+        view.add_item(
+            discord.ui.Button(
+                label=f"DM {owner_name} for a Key",
+                style=discord.ButtonStyle.link,
+                url=dm_url,
+                emoji="🔑",
+            )
+        )
+        if is_valid_http_url(dash_url):
+            view.add_item(
+                discord.ui.Button(
+                    label="Web Dashboard",
+                    style=discord.ButtonStyle.link,
+                    url=dash_url,
+                    emoji="🌐",
+                )
+            )
+        return embed, view
+
+    async def _resolve_target_user(
+        self, raw_target: str
+    ) -> tuple[Any | None, str]:
+        """Resolve a Discord user from a numeric User ID, mention, or username in shared servers."""
+        cleaned = raw_target.strip()
+        if cleaned.startswith("<@") and cleaned.endswith(">"):
+            cleaned = cleaned[2:-1].lstrip("!")
+        cleaned = cleaned.lstrip("@").strip()
+        if not cleaned:
+            return None, "Enter a Discord User ID or username."
+
+        if cleaned.isdigit():
+            uid = int(cleaned)
+            user_obj: Any = self.bot.get_user(uid)
+            if user_obj is None:
+                try:
+                    user_obj = await self.bot.fetch_user(uid)
+                except discord.NotFound:
+                    return None, f"No Discord user found with ID `{uid}`."
+                except discord.HTTPException as exc:
+                    return None, f"Could not look up user `{uid}`: {exc}"
+            return user_obj, ""
+
+        needle = cleaned.lower()
+        exact_matches: dict[int, Any] = {}
+        partial_matches: dict[int, Any] = {}
+        for guild in list(self.bot.guilds):
+            for member in list(getattr(guild, "members", []) or []):
+                if getattr(member, "bot", False):
+                    continue
+                mid = getattr(member, "id", None)
+                if not isinstance(mid, int):
+                    continue
+                names = [
+                    str(getattr(member, "name", "") or "").lower(),
+                    str(getattr(member, "global_name", "") or "").lower(),
+                    str(getattr(member, "display_name", "") or "").lower(),
+                ]
+                if any(n == needle for n in names if n):
+                    exact_matches[mid] = member
+                elif any(needle in n for n in names if n):
+                    partial_matches[mid] = member
+
+        matches = exact_matches or partial_matches
+        if len(matches) == 1:
+            return next(iter(matches.values())), ""
+        if len(matches) > 1:
+            preview = ", ".join(
+                f"{getattr(m, 'name', uid)} ({uid})"
+                for uid, m in list(matches.items())[:5]
+            )
+            return (
+                None,
+                f"Multiple users matched '{cleaned}': {preview}. Please enter the exact User ID.",
+            )
+        return (
+            None,
+            f"Could not find user '{cleaned}' in any shared server. Try entering their numeric Discord User ID.",
+        )
+
+    async def handle_promo_page(self, request: web.Request) -> web.StreamResponse:
+        session = await self._require_owner(request)
+        history = await self.bot.db.run(
+            self.bot.db.list_license_audit,
+            action="admin_promo_dm",
+            limit=25,
+        )
+
+        banner = ""
+        if request.query.get("msg"):
+            banner = f'<div class="alert alert-ok">{html.escape(request.query["msg"])}</div>'
+        elif request.query.get("err"):
+            banner = f'<div class="alert">{html.escape(request.query["err"])}</div>'
+
+        history_rows = "".join(
+            f"""
+            <tr>
+              <td class="muted" style="font-size:12px;white-space:nowrap;">{html.escape(_fmt_ts(h['timestamp']))}</td>
+              <td><strong>{html.escape(str(h['details'].get('target_name', '—')))}</strong> <span class="muted" style="font-size:12px;font-family:monospace;">({html.escape(str(h['details'].get('target_id', '—')))})</span></td>
+              <td>{'<span style="color:#86efac;font-weight:700;">Delivered</span>' if h['details'].get('ok') else '<span style="color:#fca5a5;font-weight:700;">Failed</span>'}</td>
+              <td class="muted" style="font-size:12px;">{html.escape(str(h['details'].get('note') or h['details'].get('error') or '—'))}</td>
+            </tr>
+            """
+            for h in history
+        ) or '<tr><td colspan="4" class="muted" style="padding:16px;text-align:center;">No promo DMs sent yet.</td></tr>'
+
+        body = f"""
+        {self._admin_subnav("promo")}
+        {banner}
+        <div class="card" style="margin-bottom:24px;">
+          <h3 style="margin:0 0 8px;">💌 Send Bot Pitch / Promo Embed via DM</h3>
+          <p class="muted" style="margin:0 0 14px;font-size:13px;">
+            Enter any Discord <strong>User ID</strong>, mention, or <strong>username</strong> (from any server your bot shares with them) to send an embed highlighting why they should use your bot, with Invite &amp; DM Joeysamf buttons.
+          </p>
+          <form method="post" action="/admin/promo/send" style="display:flex;flex-direction:column;gap:14px;">
+            <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
+            <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+              <span>Discord User ID or Username</span>
+              <input type="text" name="target" placeholder="e.g. 123456789012345678 or username" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:monospace;font-size:14px;">
+            </label>
+            <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+              <span>Optional Personal Note (shown at top of the embed)</span>
+              <textarea name="note" rows="3" maxlength="800" placeholder="Hey! Saw you're running an ER:LC server — here's a quick look at what my bot can do for you." style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:inherit;font-size:13px;"></textarea>
+            </label>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              <button class="btn btn-accent" type="submit" name="mode" value="send">💌 Send Promo DM</button>
+              <button class="btn btn-ghost" type="submit" name="mode" value="test">🧪 Send Preview to My DMs</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card" style="overflow-x:auto;">
+          <h3 style="margin:0 0 8px;">Recent Promo DMs</h3>
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <thead>
+              <tr style="text-align:left;border-bottom:1px solid var(--border);color:var(--muted);font-size:12px;text-transform:uppercase;">
+                <th style="padding:8px;">Sent At</th>
+                <th style="padding:8px;">Recipient</th>
+                <th style="padding:8px;">Status</th>
+                <th style="padding:8px;">Note / Error</th>
+              </tr>
+            </thead>
+            <tbody>{history_rows}</tbody>
+          </table>
+        </div>
+        """
+        return self._html_response(
+            title="Send Promo DM — Owner Panel", body_html=body, session=session
+        )
+
+    async def handle_promo_send(self, request: web.Request) -> web.StreamResponse:
+        session = await self._require_owner(request)
+        form = await request.post()
+        self._verify_csrf(session, str(form.get("csrf_token", "")).strip())
+
+        mode = str(form.get("mode", "send")).strip()
+        raw_target = str(form.get("target", "")).strip()
+        personal_note = str(form.get("note", "")).strip()[:800]
+
+        if mode == "test":
+            target_input = str(session.user_id)
+        else:
+            target_input = raw_target
+
+        user_obj, err = await self._resolve_target_user(target_input)
+        if user_obj is None:
+            raise web.HTTPFound(
+                f"/admin/promo?err={quote(err)}", headers=NO_STORE_HEADERS
+            )
+
+        embed, view = self._build_promo_dm(personal_note=personal_note)
+        target_id = str(getattr(user_obj, "id", target_input))
+        target_name = str(getattr(user_obj, "name", user_obj))
+
+        try:
+            await user_obj.send(embed=embed, view=view)
+            ok = True
+            err_detail = ""
+        except discord.Forbidden:
+            ok = False
+            err_detail = "Cannot DM this user (no shared server with the bot, or their DMs are closed)."
+        except discord.HTTPException as exc:
+            ok = False
+            err_detail = str(exc)
+
+        await self.bot.db.run(
+            self.bot.db.add_license_audit,
+            actor=f"owner:{session.user_id}",
+            action="admin_promo_dm",
+            details={
+                "target_id": target_id,
+                "target_name": target_name,
+                "mode": mode,
+                "ok": ok,
+                "note": personal_note[:120],
+                "error": err_detail[:200],
+            },
+        )
+
+        if ok:
+            label = "preview DM to your DMs" if mode == "test" else f"promo DM to {target_name} ({target_id})"
+            msg = f"Sent {label}."
+            raise web.HTTPFound(
+                f"/admin/promo?msg={quote(msg)}", headers=NO_STORE_HEADERS
+            )
+        raise web.HTTPFound(
+            f"/admin/promo?err={quote(err_detail)}", headers=NO_STORE_HEADERS
+        )
+
     async def handle_server_unbind(self, request: web.Request) -> web.StreamResponse:
         session = await self._require_owner(request)
         guild_id = request.match_info["guild_id"].strip()
@@ -2293,6 +2579,8 @@ def register_admin_and_license_routes(
     app.router.add_post(
         "/admin/updates/drafts/{draft_id}/dismiss", panel.handle_draft_dismiss
     )
+    app.router.add_get("/admin/promo", panel.handle_promo_page)
+    app.router.add_post("/admin/promo/send", panel.handle_promo_send)
     app.router.add_post("/admin/servers/{guild_id}/unbind", panel.handle_server_unbind)
     app.router.add_post("/admin/servers/{guild_id}/leave", panel.handle_server_leave)
     return panel
