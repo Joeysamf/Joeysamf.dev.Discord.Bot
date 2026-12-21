@@ -12,6 +12,7 @@ import discord
 from discord import app_commands, ui
 
 from erlc_bot.config import GuildConfig
+from erlc_bot.emojis import btn_emoji, em
 from erlc_bot.transcripts import build_transcript_url
 from erlc_bot.utils import is_bot_owner, is_valid_http_url, resolve_log_channel
 
@@ -72,6 +73,22 @@ TICKET_CATEGORIES: dict[str, TicketCategoryInfo] = {
         select_description="Store issues, SHR+ reports, purchases, perks, or affiliations",
     ),
 }
+
+
+_TICKET_CATEGORY_APP_EMOJIS: dict[str, str] = {
+    "general": "headset",
+    "executive": "partnership",
+}
+
+
+def _category_discord_emoji(category: TicketCategoryInfo) -> str:
+    app_name = _TICKET_CATEGORY_APP_EMOJIS.get(category.key)
+    return em(app_name, category.emoji) if app_name else category.emoji
+
+
+def _category_select_emoji(category: TicketCategoryInfo) -> discord.PartialEmoji | str:
+    app_name = _TICKET_CATEGORY_APP_EMOJIS.get(category.key)
+    return btn_emoji(app_name, category.emoji) if app_name else category.emoji
 
 
 def sanitize_username(username: str, fallback: str = "user") -> str:
@@ -451,7 +468,7 @@ async def create_ticket_for_interaction(
             )
 
         await interaction.edit_original_response(
-            content=f"✅ Your **{category.label}** ticket has been created: {ticket_channel.mention}"
+            content=f"{em('checkmark', '✅')} Your **{category.label}** ticket has been created: {ticket_channel.mention}"
         )
 
 
@@ -529,7 +546,7 @@ async def claim_ticket_for_interaction(
 
     try:
         await interaction.followup.send(
-            f"✋ Ticket claimed by {interaction.user.mention}."
+            f"{em('partnership', '✋')} Ticket claimed by {interaction.user.mention}."
         )
     except discord.HTTPException:
         pass
@@ -936,7 +953,7 @@ class TicketCategorySelect(
             discord.SelectOption(
                 label=cat.label,
                 value=cat.key,
-                emoji=cat.emoji,
+                emoji=_category_select_emoji(cat),
                 description=cat.select_description,
             )
             for cat in TICKET_CATEGORIES.values()
@@ -1035,7 +1052,7 @@ class TicketClaimButton(
         super().__init__(
             ui.Button(
                 label="Claimed" if claimed else "Claim Ticket",
-                emoji="✋",
+                emoji=btn_emoji("partnership", "✋"),
                 style=(
                     discord.ButtonStyle.secondary
                     if claimed
@@ -1190,7 +1207,7 @@ class TicketPanelView(ui.LayoutView):
             main_children.append(ui.TextDisplay(intro_text))
 
         categories_body = "\n\n".join(
-            f"{cat.emoji} **{cat.label}**\n{cat.description}"
+            f"{_category_discord_emoji(cat)} **{cat.label}**\n{cat.description}"
             for cat in TICKET_CATEGORIES.values()
         )
         main_children.append(ui.TextDisplay(categories_body))
@@ -1279,11 +1296,11 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
         mention = getattr(target, "mention", f"<#{getattr(target, 'id', '')}>")
         if jump_url:
             await interaction.edit_original_response(
-                content=f"✅ [Ticket support panel]({jump_url}) posted in {mention}."
+                content=f"{em('checkmark', '✅')} [Ticket support panel]({jump_url}) posted in {mention}."
             )
         else:
             await interaction.edit_original_response(
-                content=f"✅ Ticket support panel posted in {mention}."
+                content=f"{em('checkmark', '✅')} Ticket support panel posted in {mention}."
             )
 
     @group.command(
@@ -1345,7 +1362,7 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
             )
             return
         await interaction.response.send_message(
-            f"✅ Added {member.mention} to this ticket."
+            f"{em('checkmark', '✅')} Added {member.mention} to this ticket."
         )
 
     @group.command(
@@ -1395,7 +1412,7 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
             )
             return
         await interaction.response.send_message(
-            f"✅ Removed {member.mention} from this ticket."
+            f"{em('checkmark', '✅')} Removed {member.mention} from this ticket."
         )
 
     @group.command(

@@ -8,6 +8,7 @@ import discord
 from discord import app_commands, ui
 
 from erlc_bot.config import GuildConfig
+from erlc_bot.emojis import em, em_prefix
 from erlc_bot.utils import is_bot_owner
 from erlc_bot.erlc_api import STAFF_PERMISSIONS, build_join_url
 from erlc_bot.views import count_staff_players
@@ -201,7 +202,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
                 interaction.guild, config, interaction.user, normalized
             )
             await interaction.edit_original_response(
-                content=f"✅ Ran command: `{normalized}`"
+                content=f"{em('checkmark', '✅')} Ran command: `{normalized}`"
             )
         else:
             await interaction.edit_original_response(content=error_message)
@@ -233,7 +234,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
         )
         if data is None:
             await interaction.edit_original_response(
-                content="Could not fetch online players from the ER:LC API. Try again shortly."
+                content=f"{em_prefix('nowifi')}Could not fetch online players from the ER:LC API. Try again shortly."
             )
             return
 
@@ -288,7 +289,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
         )
         if data is None:
             await interaction.edit_original_response(
-                content="Could not contact the ER:LC API. Try again shortly."
+                content=f"{em_prefix('nowifi')}Could not contact the ER:LC API. Try again shortly."
             )
             return
 
@@ -351,7 +352,9 @@ def register_erlc_commands(bot: ErlcBot) -> None:
         ok, err_msg = await bot.erlc.run_command(config.resolve_authorization(), config.server_key, cmd)
         if ok:
             await bot._log_ingame_command(interaction.guild, config, interaction.user, cmd)
-            await interaction.edit_original_response(content=f"✅ Kicked **{cleaned_player}** (`{cmd}`).")
+            await interaction.edit_original_response(
+                content=f"{em('checkmark', '✅')} Kicked **{cleaned_player}** (`{cmd}`)."
+            )
         else:
             await interaction.edit_original_response(content=err_msg)
 

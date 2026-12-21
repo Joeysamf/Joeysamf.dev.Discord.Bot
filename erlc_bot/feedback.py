@@ -8,6 +8,7 @@ import discord
 from discord import app_commands, ui
 
 from erlc_bot.config import GuildConfig
+from erlc_bot.emojis import btn_emoji, em
 from erlc_bot.utils import is_bot_owner
 from erlc_bot.utils import is_valid_http_url as _is_valid_http_url
 
@@ -165,7 +166,7 @@ class SpamReportButton(
         super().__init__(
             ui.Button(
                 label=label,
-                emoji="⚠️",
+                emoji=btn_emoji("thumbsdown", "⚠️"),
                 style=discord.ButtonStyle.danger,
                 custom_id=f"erlc:feedback:spam:{guild_id}",
                 disabled=disabled,
@@ -247,7 +248,7 @@ class SpamReportButton(
         embed.colour = SPAM_ACCENT_COLOUR
 
         spam_note = (
-            f"⚠️ **Marked as Spam** by {interaction.user.mention} "
+            f"{em('thumbsdown', '⚠️')} **Marked as Spam** by {interaction.user.mention} "
             f"(@{interaction.user.name})"
         )
         base_desc = (embed.description or "").rstrip()
@@ -287,7 +288,7 @@ class SpamReportButton(
             return
 
         await interaction.followup.send(
-            "⚠️ This feedback has been marked as spam.",
+            f"{em('thumbsdown', '⚠️')} This feedback has been marked as spam.",
             ephemeral=True,
         )
 
@@ -415,12 +416,12 @@ def build_staff_group(bot: ErlcBot) -> app_commands.Group:
         )
         if jump_url:
             confirmation = (
-                f"✅ Your [staff feedback]({jump_url}) for {staff_member.mention} "
+                f"{em('checkmark', '✅')} Your [staff feedback]({jump_url}) for {staff_member.mention} "
                 f"has been submitted in {channel_mention}."
             )
         else:
             confirmation = (
-                f"✅ Your staff feedback for {staff_member.mention} "
+                f"{em('checkmark', '✅')} Your staff feedback for {staff_member.mention} "
                 f"has been submitted in {channel_mention}."
             )
         await interaction.response.send_message(confirmation, ephemeral=True)
@@ -502,10 +503,10 @@ def build_staff_group(bot: ErlcBot) -> app_commands.Group:
         channel_mention = getattr(target_channel, "mention", "this channel")
         if jump_url:
             confirmation = (
-                f"✅ Posted the [Staff Feedback panel]({jump_url}) in {channel_mention}."
+                f"{em('checkmark', '✅')} Posted the [Staff Feedback panel]({jump_url}) in {channel_mention}."
             )
         else:
-            confirmation = f"✅ Posted the Staff Feedback panel in {channel_mention}."
+            confirmation = f"{em('checkmark', '✅')} Posted the Staff Feedback panel in {channel_mention}."
         await interaction.response.send_message(confirmation, ephemeral=True)
 
     return staff_group

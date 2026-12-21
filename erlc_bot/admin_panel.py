@@ -20,6 +20,7 @@ import discord
 from erlc_bot import __version__
 from erlc_bot.cogs.erlc_commands import normalize_erlc_command
 from erlc_bot.config import GuildConfig, VALID_ERLC_LOG_FEEDS
+from erlc_bot.emojis import btn_emoji, em
 from erlc_bot.utils import is_valid_http_url
 from erlc_bot.licensing import (
     ALL_FEATURES,
@@ -2280,7 +2281,7 @@ class OwnerAdminPanel:
             inline=False,
         )
         embed.add_field(
-            name="🎵 VC Music & Per-Server Customization",
+            name=f"{em('headset', '🎵')} VC Music & Per-Server Customization",
             value=(
                 "• Stream from **Spotify, Apple Music, YouTube**, or search with loop modes, DJ roles & live VC controls\n"
                 "• Customize the bot's **name, avatar, banners & theme** for your server with `/customize`"
@@ -2288,7 +2289,7 @@ class OwnerAdminPanel:
             inline=False,
         )
         embed.add_field(
-            name="🚀 Ready to Try It?",
+            name=f"{em('giftbox', '🚀')} Ready to Try It?",
             value=(
                 f"Invite the bot with the button below and DM **{owner_name}** (<@{owner_id}>) "
                 "to get a license key and get set up in under 2 minutes!"
@@ -2303,7 +2304,7 @@ class OwnerAdminPanel:
                 label="Invite Bot to Your Server",
                 style=discord.ButtonStyle.link,
                 url=invite_url,
-                emoji="➕",
+                emoji=btn_emoji("giftbox", "➕"),
             )
         )
         view.add_item(

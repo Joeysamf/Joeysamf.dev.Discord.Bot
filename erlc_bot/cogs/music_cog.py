@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord import app_commands
 
+from erlc_bot.emojis import em
 from erlc_bot.music import (
     LOOP_LABELS,
     MAX_VOLUME_PERCENT,
@@ -95,7 +96,7 @@ def register_music_commands(bot: ErlcBot) -> None:
         try:
             resolved = await bot.music.resolve_query(query, requester=interaction.user)
         except MusicSourceError as exc:
-            await interaction.edit_original_response(content=f"❌ {exc}")
+            await interaction.edit_original_response(content=f"{em('failure', '❌')} {exc}")
             return
 
         player = bot.music.get_player(interaction.guild.id)
@@ -107,7 +108,7 @@ def register_music_commands(bot: ErlcBot) -> None:
         try:
             await player.ensure_connected(voice_channel, fallback_channel=fallback)
         except MusicSourceError as exc:
-            await interaction.edit_original_response(content=f"❌ {exc}")
+            await interaction.edit_original_response(content=f"{em('failure', '❌')} {exc}")
             return
 
         count = await player.enqueue(resolved.tracks, shuffle=shuffle)
@@ -122,7 +123,7 @@ def register_music_commands(bot: ErlcBot) -> None:
             suffix = f" ({', '.join(extras)})" if extras else ""
             await interaction.edit_original_response(
                 content=(
-                    f"🎶 Queued **{count}** track{'s' if count != 1 else ''} from "
+                    f"{em('headset', '🎶')} Queued **{count}** track{'s' if count != 1 else ''} from "
                     f"**{label}** ({resolved.source}){suffix} in **{voice_channel.name}**.\n"
                     "Controls will appear in the voice channel chat."
                 )
@@ -131,7 +132,7 @@ def register_music_commands(bot: ErlcBot) -> None:
             track = resolved.tracks[0]
             await interaction.edit_original_response(
                 content=(
-                    f"🎶 Queued **{track.display_title}** ({track.source}) in **{voice_channel.name}**.\n"
+                    f"{em('headset', '🎶')} Queued **{track.display_title}** ({track.source}) in **{voice_channel.name}**.\n"
                     "Controls will appear in the voice channel chat."
                 )
             )
@@ -290,7 +291,7 @@ def register_music_commands(bot: ErlcBot) -> None:
             )
             return
         await interaction.response.send_message(
-            f"🗑️ Removed **#{position}: {removed.display_title}** from the queue.",
+            f"{em('trashcan', '🗑️')} Removed **#{position}: {removed.display_title}** from the queue.",
             ephemeral=True,
         )
 
@@ -311,7 +312,7 @@ def register_music_commands(bot: ErlcBot) -> None:
             )
             return
         await interaction.response.send_message(
-            f"🧹 Cleared **{cleared}** upcoming track{'s' if cleared != 1 else ''} from the queue.",
+            f"{em('trashcan', '🧹')} Cleared **{cleared}** upcoming track{'s' if cleared != 1 else ''} from the queue.",
             ephemeral=True,
         )
 
@@ -338,7 +339,7 @@ def register_music_commands(bot: ErlcBot) -> None:
         msg = await player.repost_now_playing(target_channel=fallback)
         if msg is not None:
             await interaction.edit_original_response(
-                content=f"🎵 Reposted the Now Playing controls for **{player.current.display_title}**."
+                content=f"{em('headset', '🎵')} Reposted the Now Playing controls for **{player.current.display_title}**."
             )
         else:
             await interaction.edit_original_response(

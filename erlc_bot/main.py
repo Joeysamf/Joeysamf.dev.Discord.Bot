@@ -26,6 +26,7 @@ from erlc_bot.cogs.erlc_commands import normalize_erlc_command
 from erlc_bot.config import ConfigStore, GuildConfig
 from erlc_bot.dashboard import TicketDashboardServer
 from erlc_bot.database import BotDatabase
+from erlc_bot.emojis import em, load_application_emojis
 from erlc_bot.erlc_api import ErlcClient
 from erlc_bot.erlc_logs import poll_guild_erlc_logs
 from erlc_bot.feedback import SpamReportButton, build_staff_group
@@ -197,11 +198,11 @@ class ErlcBot(commands.Bot):
         if isinstance(error, app_commands.CommandOnCooldown):
             msg = f"⏳ Please wait **{error.retry_after:.1f}s** before using `/{cmd_name}` again."
         elif isinstance(error, app_commands.MissingPermissions):
-            msg = "❌ You don't have the required server permissions to run this command."
+            msg = f"{em('failure', '❌')} You don't have the required server permissions to run this command."
         elif isinstance(error, app_commands.BotMissingPermissions):
-            msg = "❌ I'm missing required permissions to complete this action."
+            msg = f"{em('failure', '❌')} I'm missing required permissions to complete this action."
         elif isinstance(error, app_commands.CheckFailure):
-            msg = "❌ You are not authorized to run this command."
+            msg = f"{em('failure', '❌')} You are not authorized to run this command."
         else:
             logger.error(
                 "Unhandled error in slash command /%s (guild=%s, user=%s): %s",
@@ -211,7 +212,7 @@ class ErlcBot(commands.Bot):
                 original,
                 exc_info=original,
             )
-            msg = "❌ Something went wrong while running that command. Please try again shortly."
+            msg = f"{em('failure', '❌')} Something went wrong while running that command. Please try again shortly."
 
         try:
             if interaction.response.is_done():
@@ -222,6 +223,7 @@ class ErlcBot(commands.Bot):
             pass
 
     async def setup_hook(self) -> None:
+        await load_application_emojis(self)
         await self.license.startup_validate()
 
         cleaned = await asyncio.to_thread(cleanup_stale_audio_cache)
@@ -336,7 +338,7 @@ class ErlcBot(commands.Bot):
             colour=discord.Colour.from_rgb(235, 88, 22),
         )
         embed.add_field(
-            name="✨ What This Bot Can Do",
+            name=f"{em('giftbox', '✨')} What This Bot Can Do",
             value=(
                 "• **ER:LC Management:** Live auto-updating status cards, in-game commands (`/command` or `;`), "
                 "`/players`, `/serverinfo`, `/erlc` moderation, and live ER:LC log feeds.\n"
@@ -925,7 +927,7 @@ class ErlcBot(commands.Bot):
             )
             await interaction.response.edit_message(view=vote_view)
             await interaction.followup.send(
-                "✅ Vote recorded!" if voted else "Vote removed.",
+                f"{em('thumbsup', '✅')} Vote recorded!" if voted else "Vote removed.",
                 ephemeral=True,
             )
 

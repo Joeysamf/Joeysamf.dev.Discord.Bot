@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import discord
 from discord import app_commands
 
+from erlc_bot.emojis import em
 from erlc_bot.licensing import ALL_FEATURES, FEATURE_LABELS
 from erlc_bot.utils import is_bot_owner
 from erlc_bot.views import CustomizeHubView, SetupWizardView
@@ -135,7 +136,7 @@ def register_admin_commands(bot: ErlcBot) -> None:
 
         count = len(deleted)
         await interaction.edit_original_response(
-            content=f"🗑️ Purged **{count}** message{'s' if count != 1 else ''}."
+            content=f"{em('trashcan', '🗑️')} Purged **{count}** message{'s' if count != 1 else ''}."
         )
 
     @bot.tree.command(
@@ -162,7 +163,7 @@ def register_admin_commands(bot: ErlcBot) -> None:
             interaction.guild,
             actor=f"user:{interaction.user.id}",
         )
-        prefix = "✅ " if ok else "❌ "
+        prefix = f"{em('checkmark', '✅')} " if ok else f"{em('failure', '❌')} "
         await interaction.edit_original_response(content=f"{prefix}{msg}")
 
     @bot.tree.command(
@@ -190,7 +191,11 @@ def register_admin_commands(bot: ErlcBot) -> None:
         )
         embed.add_field(
             name="Status",
-            value="✅ Active" if active else "❌ Inactive / Restricted",
+            value=(
+                f"{em('checkmark', '✅')} Active"
+                if active
+                else f"{em('failure', '❌')} Inactive / Restricted"
+            ),
             inline=True,
         )
         embed.add_field(
@@ -213,7 +218,7 @@ def register_admin_commands(bot: ErlcBot) -> None:
             )
         features = info.get("features") or {}
         feature_lines = [
-            f"{'✅' if features.get(f, False) else '🚫'} **{FEATURE_LABELS.get(f, f)}**"
+            f"{em('checkmark', '✅') if features.get(f, False) else em('failure', '🚫')} **{FEATURE_LABELS.get(f, f)}**"
             for f in ALL_FEATURES
         ]
         embed.add_field(

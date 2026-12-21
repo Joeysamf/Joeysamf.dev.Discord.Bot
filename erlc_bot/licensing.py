@@ -20,6 +20,7 @@ import aiohttp
 
 from erlc_bot import __version__
 from erlc_bot.config import GuildConfig, SecretCipher
+from erlc_bot.emojis import em
 
 if TYPE_CHECKING:
     import discord
@@ -1298,7 +1299,7 @@ class LicenseClient:
         if self.last_ok_at > 0 and (time.time() - self.last_ok_at) > self.grace_seconds:
             return AccessDecision(
                 allowed=False,
-                reason="⚠️ License server unreachable past grace period. Please verify connectivity.",
+                reason=f"{em('nowifi', '⚠️')} License server unreachable past grace period. Please verify connectivity.",
             )
 
         gid = str(guild_id)

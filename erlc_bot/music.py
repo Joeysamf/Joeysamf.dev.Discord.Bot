@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import discord
 from discord import ui
 
+from erlc_bot.emojis import em
 from erlc_bot.music_sources import (
     MusicSourceError,
     MusicSourceResolver,
@@ -398,7 +399,7 @@ def build_queue_page_embed(
 
     lines: list[str] = []
     if player.current is not None:
-        state = "⏸️ Paused" if player.is_paused() else "🎵 Now Playing"
+        state = "⏸️ Paused" if player.is_paused() else f"{em('headset', '🎵')} Now Playing"
         lines.append(
             f"**{state}:** {player.current.display_title} "
             f"(`{player.current.formatted_duration}` • {player.current.source})"

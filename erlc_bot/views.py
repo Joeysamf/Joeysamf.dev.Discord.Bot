@@ -18,6 +18,7 @@ from erlc_bot.config import (
     GuildConfig,
     get_global_erlc_authorization,
 )
+from erlc_bot.emojis import btn_emoji, em
 from erlc_bot.erlc_api import ERLC_GAME_ICON_URL, STAFF_PERMISSIONS, build_join_url
 from erlc_bot.utils import is_bot_owner, is_valid_http_url
 
@@ -260,12 +261,12 @@ class ServerStatusView(ui.LayoutView):
         children.append(
             ui.Section(
                 ui.TextDisplay(
-                    "👥 **Player Count:**\n"
+                    f"{em('holdinghands', '👥')} **Player Count:**\n"
                     f"-# Refreshes in: <t:{next_refresh_ts}:R>"
                 ),
                 accessory=ui.Button(
                     label=f"{current_players} / {max_players} Players"[:80],
-                    emoji="👥",
+                    emoji=btn_emoji("holdinghands", "👥"),
                     style=discord.ButtonStyle.secondary,
                     disabled=True,
                     custom_id="erlc:status:players",
@@ -300,15 +301,17 @@ class ServerStatusView(ui.LayoutView):
         else:
             join_button = ui.Button(
                 label="Join Unavailable",
+                emoji=btn_emoji("nowifi", None),
                 style=discord.ButtonStyle.secondary,
                 disabled=True,
                 custom_id="erlc:status:join_unavailable",
             )
 
+        join_prefix = "🟢" if valid_join else em("nowifi", "🟢")
         children.append(
             ui.Section(
                 ui.TextDisplay(
-                    "🟢 **Join In-Game:**\n"
+                    f"{join_prefix} **Join In-Game:**\n"
                     f"-# Current Queue: {queue_count} Players"
                 ),
                 accessory=join_button,
@@ -337,7 +340,7 @@ class VoteButton(
         super().__init__(
             ui.Button(
                 label=f"Vote ({votes} / {threshold})"[:80],
-                emoji="✅",
+                emoji=btn_emoji("thumbsup", "✅"),
                 style=discord.ButtonStyle.success,
                 custom_id=f"erlc:vote:{guild_id}",
             )
@@ -888,7 +891,7 @@ class SetupWizardView(ui.View):
         ok, result = await self.bot.erlc.validate_credentials(authorization, server_key)
         if not ok:
             await interaction.followup.send(
-                f"❌ Credential check failed: {result}",
+                f"{em('failure', '❌')} Credential check failed: {result}",
                 ephemeral=True,
             )
             return
@@ -964,7 +967,7 @@ class SetupWizardView(ui.View):
             else ""
         )
         await interaction.followup.send(
-            f"✅ Verified connection to **{server_name}** and configured {channel.mention} "
+            f"{em('checkmark', '✅')} Verified connection to **{server_name}** and configured {channel.mention} "
             f"for live status and session announcements{log_note}!{extra_note}{ticket_roles_note}{adv_note}",
             ephemeral=True,
         )
@@ -1104,10 +1107,10 @@ class SetupExtraChannelsView(ui.View):
             await self.wizard.bot.config_store.set_async(
                 self.wizard.guild.id, self.wizard.existing
             )
-            note = f"✅ Saved extra channels: {detail}."
+            note = f"{em('checkmark', '✅')} Saved extra channels: {detail}."
         else:
             note = (
-                f"✅ Stored extra channel selections ({detail}). "
+                f"{em('checkmark', '✅')} Stored extra channel selections ({detail}). "
                 "Finish by clicking **Enter API Keys & Validate** below."
             )
 
@@ -1268,10 +1271,10 @@ class SetupAdvancedView(ui.View):
             await self.wizard.bot.config_store.set_async(
                 self.wizard.guild.id, self.wizard.existing
             )
-            note = f"✅ Saved music & log settings: {detail}."
+            note = f"{em('checkmark', '✅')} Saved music & log settings: {detail}."
         else:
             note = (
-                f"✅ Stored music & log selections ({detail}). "
+                f"{em('checkmark', '✅')} Stored music & log selections ({detail}). "
                 "Finish by clicking **Enter API Keys & Validate** below."
             )
 
@@ -1389,10 +1392,10 @@ class SetupTicketRolesView(ui.View):
             await self.wizard.bot.config_store.set_async(
                 self.wizard.guild.id, self.wizard.existing
             )
-            note = f"✅ Saved ticket roles: {detail}."
+            note = f"{em('checkmark', '✅')} Saved ticket roles: {detail}."
         else:
             note = (
-                f"✅ Stored ticket role selections ({detail}). "
+                f"{em('checkmark', '✅')} Stored ticket role selections ({detail}). "
                 "Finish by clicking **Enter API Keys & Validate** below."
             )
 
@@ -1471,7 +1474,7 @@ class CustomizeBannersModal(ui.Modal, title="Customize ER:LC Banners"):
         await self.bot.config_store.save_async(self.guild_id)
 
         await interaction.response.send_message(
-            "✅ Banners updated! Refreshing the live status & session cards now.",
+            f"{em('checkmark', '✅')} Banners updated! Refreshing the live status & session cards now.",
             ephemeral=True,
         )
 
@@ -1533,7 +1536,7 @@ class CustomizeSettingsModal(ui.Modal, title="Customize Vote, Schedule & Footer"
         await self.bot.config_store.save_async(self.guild_id)
 
         await interaction.response.send_message(
-            f"✅ Settings saved (vote threshold: **{threshold}**)! Refreshing the live status & session cards now.",
+            f"{em('checkmark', '✅')} Settings saved (vote threshold: **{threshold}**)! Refreshing the live status & session cards now.",
             ephemeral=True,
         )
 
@@ -1587,7 +1590,7 @@ class CustomizeTicketsModal(ui.Modal, title="Customize Ticket Support Panel"):
         await self.bot.config_store.save_async()
 
         await interaction.response.send_message(
-            "✅ Ticket Support banner & bottom logo updated! Run `/ticket panel` to post or refresh the panel.",
+            f"{em('checkmark', '✅')} Ticket Support banner & bottom logo updated! Run `/ticket panel` to post or refresh the panel.",
             ephemeral=True,
         )
 
@@ -1657,7 +1660,7 @@ class CustomizeBotProfileModal(ui.Modal, title="Customize Server Bot Profile"):
                 try:
                     avatar_arg = await fetch_avatar_image_bytes(new_avatar_url)
                 except ValueError as exc:
-                    await interaction.edit_original_response(content=f"❌ {exc}")
+                    await interaction.edit_original_response(content=f"{em('failure', '❌')} {exc}")
                     return
 
         edit_kwargs: dict[str, Any] = {
@@ -1672,7 +1675,7 @@ class CustomizeBotProfileModal(ui.Modal, title="Customize Server Bot Profile"):
         except discord.Forbidden:
             await interaction.edit_original_response(
                 content=(
-                    "❌ I don't have permission to update my server profile here. "
+                    f"{em('failure', '❌')} I don't have permission to update my server profile here. "
                     "Make sure my role has **Change Nickname** permission."
                 )
             )
@@ -1680,7 +1683,7 @@ class CustomizeBotProfileModal(ui.Modal, title="Customize Server Bot Profile"):
         except discord.HTTPException as exc:
             await interaction.edit_original_response(
                 content=(
-                    f"❌ Discord rejected the profile update ({exc.status}): "
+                    f"{em('failure', '❌')} Discord rejected the profile update ({exc.status}): "
                     "make sure the image is a valid PNG/JPG/GIF/WebP and wait a moment if rate-limited."
                 )
             )
@@ -1697,7 +1700,7 @@ class CustomizeBotProfileModal(ui.Modal, title="Customize Server Bot Profile"):
             else "default profile picture"
         )
         await interaction.edit_original_response(
-            content=f"✅ Updated this server's bot profile to {name_summary} with {avatar_summary}!"
+            content=f"{em('checkmark', '✅')} Updated this server's bot profile to {name_summary} with {avatar_summary}!"
         )
 
 

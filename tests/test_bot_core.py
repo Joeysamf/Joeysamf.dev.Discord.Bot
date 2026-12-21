@@ -1078,3 +1078,102 @@ def test_updating_ssu_settings_refreshes_status_and_session_embeds_even_when_off
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_application_emojis_dynamic_registry_and_views() -> None:
+    from erlc_bot.emojis import (
+        btn_emoji,
+        clear_application_emojis,
+        em,
+        em_prefix,
+        load_application_emojis,
+    )
+    from erlc_bot.feedback import SpamReportButton
+    from erlc_bot.tickets import TicketClaimButton, TicketPanelView
+    from erlc_bot.views import ServerStatusView, VoteButton
+
+    async def _run() -> None:
+        clear_application_emojis()
+        try:
+            # Fallback behavior when no application emojis are loaded
+            assert em("checkmark", "✅") == "✅"
+            assert em_prefix("nowifi") == ""
+            assert btn_emoji("thumbsup", "✅") == "✅"
+            assert btn_emoji("nowifi", None) is None
+
+            mock_client = SimpleNamespace(
+                fetch_application_emojis=AsyncMock(
+                    return_value=[
+                        SimpleNamespace(name="Checkmark", id=1001, animated=False),
+                        SimpleNamespace(name="Failure", id=1002, animated=False),
+                        SimpleNamespace(name="Thumbsup", id=1003, animated=False),
+                        SimpleNamespace(name="Thumbsdown", id=1004, animated=False),
+                        SimpleNamespace(name="Holdinghands", id=1005, animated=False),
+                        SimpleNamespace(name="Nowifi", id=1006, animated=False),
+                        SimpleNamespace(name="Headset", id=1007, animated=False),
+                        SimpleNamespace(name="Partnership", id=1008, animated=False),
+                    ]
+                )
+            )
+            loaded = await load_application_emojis(mock_client)
+            assert loaded == 8
+            assert em("Checkmark", "✅") == "<:Checkmark:1001>"
+            assert em("checkmark", "✅") == "<:Checkmark:1001>"
+            assert em_prefix("nowifi") == "<:Nowifi:1006> "
+
+            # VoteButton uses Thumbsup PartialEmoji
+            vote_btn = VoteButton(guild_id=1, votes=3, threshold=10)
+            assert isinstance(vote_btn.item.emoji, discord.PartialEmoji)
+            assert vote_btn.item.emoji.name == "Thumbsup"
+            assert vote_btn.item.emoji.id == 1003
+
+            # SpamReportButton uses Thumbsdown PartialEmoji
+            spam_btn = SpamReportButton(guild_id=1)
+            assert isinstance(spam_btn.item.emoji, discord.PartialEmoji)
+            assert spam_btn.item.emoji.id == 1004
+
+            # TicketClaimButton uses Partnership PartialEmoji
+            claim_btn = TicketClaimButton(guild_id=1)
+            assert isinstance(claim_btn.item.emoji, discord.PartialEmoji)
+            assert claim_btn.item.emoji.id == 1008
+
+            # ServerStatusView uses Holdinghands for players and Nowifi when offline
+            cfg = GuildConfig(allowed_role_ids=[1], server_key="k", authorization="a")
+            status_view = ServerStatusView(
+                data={"CurrentPlayers": 5, "MaxPlayers": 40, "JoinKey": ""},
+                owner_name="Owner",
+                config=cfg,
+                refresh_interval=30,
+            )
+            texts = "\n".join(
+                item.content
+                for item in status_view.walk_children()
+                if isinstance(item, discord.ui.TextDisplay)
+            )
+            assert "<:Holdinghands:1005>" in texts
+            assert "<:Nowifi:1006>" in texts
+            buttons = [
+                item
+                for item in status_view.walk_children()
+                if isinstance(item, discord.ui.Button)
+            ]
+            players_btn = next(b for b in buttons if b.custom_id == "erlc:status:players")
+            assert isinstance(players_btn.emoji, discord.PartialEmoji)
+            assert players_btn.emoji.id == 1005
+            offline_btn = next(b for b in buttons if b.custom_id == "erlc:status:join_unavailable")
+            assert isinstance(offline_btn.emoji, discord.PartialEmoji)
+            assert offline_btn.emoji.id == 1006
+
+            # TicketPanelView uses Headset for General Support and Partnership for Executive Support
+            panel = TicketPanelView(guild_id=1, config=cfg, server_name="Test RP")
+            panel_texts = "\n".join(
+                item.content
+                for item in panel.walk_children()
+                if isinstance(item, discord.ui.TextDisplay)
+            )
+            assert "<:Headset:1007> **General Support**" in panel_texts
+            assert "<:Partnership:1008> **Executive Support**" in panel_texts
+        finally:
+            clear_application_emojis()
+
+    asyncio.run(_run())
