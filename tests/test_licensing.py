@@ -938,7 +938,7 @@ def test_admin_panel_major_update_broadcast_dedup_and_scopes(tmp_path: Path) -> 
                 assert "New live ER:LC feeds!" in (sent_embed.description or "")
                 fields_text = "\n".join(f"{f.name} {f.value}" for f in sent_embed.fields)
                 assert "/setup" in fields_text
-                assert "Alpha RP" in fields_text and "Beta RP" in fields_text
+                assert "Applies to Your Server" not in fields_text
                 buttons = [c for c in sent_view.children if isinstance(c, discord.ui.Button)]
                 assert len(buttons) == 2
 

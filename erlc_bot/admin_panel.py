@@ -1768,7 +1768,6 @@ class OwnerAdminPanel:
         preview: str,
         action_required: str,
         changelog_url: str | None,
-        guild_names: list[str],
     ) -> tuple[discord.Embed, discord.ui.View]:
         owner_id, owner_name = self.bot._resolve_owner_contact()
         dm_url = f"https://discord.com/users/{owner_id}"
@@ -1784,15 +1783,6 @@ class OwnerAdminPanel:
             embed.add_field(
                 name="🛠️ Action Required / What to Update",
                 value=action_required[:1024],
-                inline=False,
-            )
-        if guild_names:
-            listed = ", ".join(f"**{n}**" for n in guild_names[:8])
-            if len(guild_names) > 8:
-                listed += f" (+{len(guild_names) - 8} more)"
-            embed.add_field(
-                name="🖥️ Applies to Your Server(s)",
-                value=listed[:1024],
                 inline=False,
             )
         embed.set_footer(text=f"{bot_name} • Major Update Notice")
@@ -2010,7 +2000,7 @@ class OwnerAdminPanel:
         sent = 0
         failed = 0
         items = list(targets.items())
-        for idx, (uid, (owner_obj, guild_names)) in enumerate(items):
+        for idx, (uid, (owner_obj, _guild_names)) in enumerate(items):
             user_obj = owner_obj or self.bot.get_user(uid)
             if user_obj is None:
                 try:
@@ -2026,7 +2016,6 @@ class OwnerAdminPanel:
                 preview=preview,
                 action_required=action_required,
                 changelog_url=changelog_url,
-                guild_names=guild_names,
             )
             try:
                 await user_obj.send(embed=embed, view=view)
