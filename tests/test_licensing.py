@@ -637,7 +637,7 @@ def test_bot_owner_can_run_any_command_in_any_guild_without_guild_perms(
         ix_reg_cust.user = regular_member
         ix_reg_cust.response = SimpleNamespace(send_message=AsyncMock())
         await customize_cmd.callback(ix_reg_cust)
-        assert "not authorized" in ix_reg_cust.response.send_message.call_args.args[0].lower()
+        assert "mod manager" in ix_reg_cust.response.send_message.call_args.args[0].lower()
 
         await bot.close()
 
