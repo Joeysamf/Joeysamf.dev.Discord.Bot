@@ -114,9 +114,8 @@ def is_staff_mod_manager(
     try:
         from erlc_bot.permissions import is_mod_manager as _core_is_mod_manager
     except ImportError:
-        _core_is_mod_manager = None
-
-    if _core_is_mod_manager is not None:
+        pass
+    else:
         return bool(_core_is_mod_manager(member, config, bot=bot))
 
     if is_bot_owner(member, bot):
@@ -157,9 +156,8 @@ def _is_staff_or_mod_manager(
     try:
         from erlc_bot.permissions import is_erlc_mod as _core_is_erlc_mod
     except ImportError:
-        _core_is_erlc_mod = None
-
-    if _core_is_erlc_mod is not None:
+        pass
+    else:
         return bool(_core_is_erlc_mod(member, config, bot=bot))
 
     if config is None:
