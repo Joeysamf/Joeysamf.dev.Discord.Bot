@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import html
 import json
@@ -16,8 +17,10 @@ from urllib.parse import quote
 from aiohttp import web
 import discord
 
+from erlc_bot import __version__
 from erlc_bot.cogs.erlc_commands import normalize_erlc_command
 from erlc_bot.config import GuildConfig, VALID_ERLC_LOG_FEEDS
+from erlc_bot.utils import is_valid_http_url
 from erlc_bot.licensing import (
     ALL_FEATURES,
     FEATURE_LABELS,
@@ -434,6 +437,7 @@ class OwnerAdminPanel:
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             {_btn("/admin", "🔑 License Keys", "keys")}
             {_btn("/admin/servers", "🖥️ All Discord Servers", "servers")}
+            {_btn("/admin/updates", "📢 Broadcast Update", "updates")}
           </div>
         </div>
         """
@@ -1729,6 +1733,284 @@ class OwnerAdminPanel:
             headers=NO_STORE_HEADERS,
         )
 
+    def _collect_broadcast_targets(
+        self, scope: str
+    ) -> dict[int, tuple[Any, list[str]]]:
+        """Map unique Discord owner_id -> (owner_obj_or_None, [guild_names]) for hosted guilds."""
+        targets: dict[int, tuple[Any, list[str]]] = {}
+        for guild in list(self.bot.guilds):
+            if scope == "licensed":
+                if not self.bot.license.check_guild_access(guild.id).allowed:
+                    continue
+            owner_obj: Any = getattr(guild, "owner", None)
+            owner_id = getattr(guild, "owner_id", None)
+            if owner_id is None and owner_obj is not None:
+                owner_id = getattr(owner_obj, "id", None)
+            if not isinstance(owner_id, int):
+                continue
+            existing_owner, names = targets.get(owner_id, (None, []))
+            if guild.name not in names:
+                names.append(guild.name)
+            targets[owner_id] = (existing_owner or owner_obj, names)
+        return targets
+
+    def _build_update_notice_dm(
+        self,
+        *,
+        title: str,
+        preview: str,
+        action_required: str,
+        changelog_url: str | None,
+        guild_names: list[str],
+    ) -> tuple[discord.Embed, discord.ui.View]:
+        owner_id, owner_name = self.bot._resolve_owner_contact()
+        dm_url = f"https://discord.com/users/{owner_id}"
+        bot_name = getattr(getattr(self.bot, "user", None), "display_name", None) or "Joeysamf.dev"
+
+        embed = discord.Embed(
+            title=f"🚀 Bot Update — {title[:200]}",
+            description=preview[:3500],
+            colour=discord.Colour.from_rgb(235, 88, 22),
+            timestamp=datetime.now(timezone.utc),
+        )
+        if action_required:
+            embed.add_field(
+                name="🛠️ Action Required / What to Update",
+                value=action_required[:1024],
+                inline=False,
+            )
+        if guild_names:
+            listed = ", ".join(f"**{n}**" for n in guild_names[:8])
+            if len(guild_names) > 8:
+                listed += f" (+{len(guild_names) - 8} more)"
+            embed.add_field(
+                name="🖥️ Applies to Your Server(s)",
+                value=listed[:1024],
+                inline=False,
+            )
+        embed.set_footer(text=f"{bot_name} • Major Update Notice")
+
+        view = discord.ui.View()
+        if changelog_url:
+            view.add_item(
+                discord.ui.Button(
+                    label="View Full Changelog",
+                    style=discord.ButtonStyle.link,
+                    url=changelog_url,
+                    emoji="📄",
+                )
+            )
+        view.add_item(
+            discord.ui.Button(
+                label=f"Questions? DM {owner_name}",
+                style=discord.ButtonStyle.link,
+                url=dm_url,
+                emoji="💬",
+            )
+        )
+        return embed, view
+
+    async def handle_updates_page(self, request: web.Request) -> web.StreamResponse:
+        session = await self._require_owner(request)
+        licensed_targets = self._collect_broadcast_targets("licensed")
+        all_targets = self._collect_broadcast_targets("all")
+        history = await self.bot.db.run(
+            self.bot.db.list_license_audit,
+            action="admin_update_broadcast",
+            limit=25,
+        )
+
+        banner = ""
+        if request.query.get("msg"):
+            banner = f'<div class="alert alert-ok">{html.escape(request.query["msg"])}</div>'
+        elif request.query.get("err"):
+            banner = f'<div class="alert">{html.escape(request.query["err"])}</div>'
+
+        history_rows = "".join(
+            f"""
+            <tr>
+              <td class="muted" style="font-size:12px;white-space:nowrap;">{html.escape(_fmt_ts(h['timestamp']))}</td>
+              <td style="font-weight:600;">{html.escape(str(h['details'].get('title', '—')))}</td>
+              <td><code>{html.escape(str(h['details'].get('scope', '—')))}</code></td>
+              <td><span style="color:#86efac;font-weight:700;">{int(h['details'].get('sent', 0))}</span> / {int(h['details'].get('total', 0))}</td>
+              <td class="muted">{int(h['details'].get('failed', 0))}</td>
+            </tr>
+            """
+            for h in history
+        ) or '<tr><td colspan="5" class="muted" style="padding:16px;text-align:center;">No update notices have been sent yet.</td></tr>'
+
+        body = f"""
+        {self._admin_subnav("updates")}
+        {banner}
+        <div class="stats-grid">
+          <div class="stat-card"><div class="stat-label">Hosted Servers</div><div class="stat-value">{len(self.bot.guilds)}</div></div>
+          <div class="stat-card"><div class="stat-label">Unique Active Server Owners</div><div class="stat-value">{len(licensed_targets)}</div></div>
+          <div class="stat-card"><div class="stat-label">All Unique Server Owners</div><div class="stat-value">{len(all_targets)}</div></div>
+          <div class="stat-card"><div class="stat-label">Current Bot Version</div><div class="stat-value">v{html.escape(__version__)}</div></div>
+        </div>
+
+        <div class="card" style="margin-bottom:24px;">
+          <h3 style="margin:0 0 8px;">📢 Send Major Update Notice to Server Owners</h3>
+          <p class="muted" style="margin:0 0 14px;font-size:13px;">
+            DMs each unique server owner once (deduplicated across servers they own) with a preview of your update and any <code>/setup</code> or <code>/customize</code> changes they need to make.
+          </p>
+          <form method="post" action="/admin/updates/broadcast" style="display:flex;flex-direction:column;gap:14px;">
+            <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;">
+              <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+                <span>Update Title / Version</span>
+                <input type="text" name="title" required maxlength="180" placeholder="e.g. v{html.escape(__version__)} — Live ER:LC Feeds &amp; Dashboard Upgrades" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+                <span>Recipients</span>
+                <select name="scope" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                  <option value="owner_test" selected>🧪 Test Send to Me Only (Preview DM)</option>
+                  <option value="licensed">✅ Licensed / Active Server Owners ({len(licensed_targets)})</option>
+                  <option value="all">🌐 All Hosted Server Owners ({len(all_targets)})</option>
+                </select>
+              </label>
+            </div>
+            <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+              <span>Quick Preview / What's New</span>
+              <textarea name="preview" required rows="5" maxlength="3000" placeholder="• Added live ER:LC join/kill/modcall log feeds&#10;• Upgraded music player with loop modes &amp; DJ roles&#10;• New web dashboard settings editor" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:inherit;font-size:13px;"></textarea>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+              <span>Action Required in <code>/setup</code> or Elsewhere (optional)</span>
+              <textarea name="action_required" rows="4" maxlength="1000" placeholder="• Run /setup → Music &amp; Logs to select your ER:LC log channel and feeds&#10;• Run /customize to update your ticket banner (optional)" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:inherit;font-size:13px;"></textarea>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+              <span>Changelog / Release URL (optional)</span>
+              <input type="url" name="changelog_url" placeholder="https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+            </label>
+            <div>
+              <button class="btn btn-accent" type="submit" onclick="var sel=this.form.scope.value;if(sel!=='owner_test'){{return confirm('Send this update DM to all selected server owners?');}}return true;">📢 Send Update Notice</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card" style="overflow-x:auto;">
+          <h3 style="margin:0 0 8px;">Recent Update Broadcasts</h3>
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <thead>
+              <tr style="text-align:left;border-bottom:1px solid var(--border);color:var(--muted);font-size:12px;text-transform:uppercase;">
+                <th style="padding:8px;">Sent At</th>
+                <th style="padding:8px;">Update Title</th>
+                <th style="padding:8px;">Audience</th>
+                <th style="padding:8px;">Delivered</th>
+                <th style="padding:8px;">Failed / Closed DMs</th>
+              </tr>
+            </thead>
+            <tbody>{history_rows}</tbody>
+          </table>
+        </div>
+        """
+        return self._html_response(
+            title="Broadcast Update — Owner Panel", body_html=body, session=session
+        )
+
+    async def handle_updates_broadcast(self, request: web.Request) -> web.StreamResponse:
+        session = await self._require_owner(request)
+        form = await request.post()
+        self._verify_csrf(session, str(form.get("csrf_token", "")).strip())
+
+        title = str(form.get("title", "")).strip()[:180]
+        preview = str(form.get("preview", "")).strip()[:3000]
+        action_required = str(form.get("action_required", "")).strip()[:1000]
+        raw_url = str(form.get("changelog_url", "")).strip()
+        scope = str(form.get("scope", "owner_test")).strip()
+        if scope not in ("owner_test", "licensed", "all"):
+            scope = "owner_test"
+
+        if not title or not preview:
+            raise web.HTTPFound(
+                f"/admin/updates?err={quote('Both Update Title and Quick Preview are required.')}",
+                headers=NO_STORE_HEADERS,
+            )
+
+        changelog_url: str | None = None
+        if raw_url:
+            if not is_valid_http_url(raw_url):
+                raise web.HTTPFound(
+                    f"/admin/updates?err={quote('Changelog URL must be a valid http:// or https:// link.')}",
+                    headers=NO_STORE_HEADERS,
+                )
+            changelog_url = raw_url
+
+        if scope == "owner_test":
+            targets: dict[int, tuple[Any, list[str]]] = {
+                session.user_id: (None, ["Owner Preview"])
+            }
+        else:
+            targets = self._collect_broadcast_targets(scope)
+
+        if not targets:
+            raise web.HTTPFound(
+                f"/admin/updates?err={quote('No matching server owners found for the selected audience.')}",
+                headers=NO_STORE_HEADERS,
+            )
+
+        sent = 0
+        failed = 0
+        items = list(targets.items())
+        for idx, (uid, (owner_obj, guild_names)) in enumerate(items):
+            user_obj = owner_obj or self.bot.get_user(uid)
+            if user_obj is None:
+                try:
+                    user_obj = await self.bot.fetch_user(uid)
+                except discord.HTTPException:
+                    user_obj = None
+            if user_obj is None or not hasattr(user_obj, "send"):
+                failed += 1
+                continue
+
+            embed, view = self._build_update_notice_dm(
+                title=title,
+                preview=preview,
+                action_required=action_required,
+                changelog_url=changelog_url,
+                guild_names=guild_names,
+            )
+            try:
+                await user_obj.send(embed=embed, view=view)
+                sent += 1
+            except (discord.Forbidden, discord.HTTPException):
+                failed += 1
+
+            if idx + 1 < len(items):
+                await asyncio.sleep(0.35)
+
+        total = len(items)
+        await self.bot.db.run(
+            self.bot.db.add_license_audit,
+            actor=f"owner:{session.user_id}",
+            action="admin_update_broadcast",
+            details={
+                "title": title,
+                "scope": scope,
+                "sent": sent,
+                "failed": failed,
+                "total": total,
+            },
+        )
+        if scope == "owner_test":
+            if sent:
+                msg = f'Sent test preview DM for "{title}" to your Discord DMs.'
+                raise web.HTTPFound(
+                    f"/admin/updates?msg={quote(msg)}", headers=NO_STORE_HEADERS
+                )
+            raise web.HTTPFound(
+                f"/admin/updates?err={quote('Could not deliver test preview DM to your Discord account (check DM privacy settings).')}",
+                headers=NO_STORE_HEADERS,
+            )
+
+        summary = f'Sent update notice "{title}" to {sent}/{total} unique server owner(s)'
+        if failed:
+            summary += f" ({failed} had DMs closed or could not be reached)"
+        summary += "."
+        raise web.HTTPFound(
+            f"/admin/updates?msg={quote(summary)}", headers=NO_STORE_HEADERS
+        )
+
     async def handle_server_unbind(self, request: web.Request) -> web.StreamResponse:
         session = await self._require_owner(request)
         guild_id = request.match_info["guild_id"].strip()
@@ -1800,6 +2082,8 @@ def register_admin_and_license_routes(
     app.router.add_post(
         "/admin/servers/{guild_id}/welcome-dm", panel.handle_server_welcome_dm
     )
+    app.router.add_get("/admin/updates", panel.handle_updates_page)
+    app.router.add_post("/admin/updates/broadcast", panel.handle_updates_broadcast)
     app.router.add_post("/admin/servers/{guild_id}/unbind", panel.handle_server_unbind)
     app.router.add_post("/admin/servers/{guild_id}/leave", panel.handle_server_leave)
     return panel

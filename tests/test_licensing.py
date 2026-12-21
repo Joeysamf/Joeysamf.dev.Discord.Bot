@@ -805,3 +805,169 @@ def test_admin_panel_join_server_invite_button_and_endpoint(tmp_path: Path) -> N
             await bot.close()
 
     asyncio.run(_run())
+
+
+def test_admin_panel_major_update_broadcast_dedup_and_scopes(tmp_path: Path) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(
+            config_path=tmp_path / "guilds.json",
+            enable_dashboard=True,
+            license_mode="server",
+            license_owner_ids={777001},
+        )
+        assert bot.dashboard is not None
+        assert bot.license.authority is not None
+
+        # Create 1 active key bound to two guilds owned by the same user (10001),
+        # plus 1 unlicensed guild owned by another user (10002) whose DMs are closed.
+        _, raw_key = bot.license.authority.create_key(
+            label="Active Key", created_by=777001, max_guilds=5
+        )
+        owner_a = SimpleNamespace(id=10001, send=AsyncMock())
+        owner_b = SimpleNamespace(
+            id=10002,
+            send=AsyncMock(side_effect=discord.Forbidden(MagicMock(), "DMs closed")),
+        )
+        bot_owner_user = SimpleNamespace(id=777001, send=AsyncMock())
+        bot.fetch_user = AsyncMock(return_value=bot_owner_user)  # type: ignore[method-assign]
+
+        g1 = _make_guild_stub(7001, "Alpha RP")
+        g1.owner = owner_a
+        g1.owner_id = 10001
+        g2 = _make_guild_stub(7002, "Beta RP")
+        g2.owner = owner_a
+        g2.owner_id = 10001
+        g3 = _make_guild_stub(7003, "Unlicensed RP")
+        g3.owner = owner_b
+        g3.owner_id = 10002
+
+        bot._connection._guilds[7001] = g1  # type: ignore[assignment]
+        bot._connection._guilds[7002] = g2  # type: ignore[assignment]
+        bot._connection._guilds[7003] = g3  # type: ignore[assignment]
+
+        bot.license.authority.bind_guild_by_raw_key(raw_key, guild_id=7001, guild_name="Alpha RP")
+        bot.license.authority.bind_guild_by_raw_key(raw_key, guild_id=7002, guild_name="Beta RP")
+
+        runner = web.AppRunner(bot.dashboard.app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        base_url = f"http://127.0.0.1:{port}"
+
+        try:
+            owner_sess = DashboardSession(
+                session_id="sid-owner-upd",
+                user_id=777001,
+                username="joey",
+                global_name="Joey",
+                avatar_url=None,
+                guilds=[],
+                expires_at=time.time() + 3600,
+                csrf_token="csrf-upd-ok",
+            )
+            other_sess = DashboardSession(
+                session_id="sid-other-upd",
+                user_id=888002,
+                username="other",
+                global_name="Other",
+                avatar_url=None,
+                guilds=[],
+                expires_at=time.time() + 3600,
+                csrf_token="csrf-upd-other",
+            )
+            await bot.dashboard._save_session(owner_sess)
+            await bot.dashboard._save_session(other_sess)
+            owner_cookie = {
+                SESSION_COOKIE_NAME: bot.dashboard._sign_token(owner_sess.session_id)
+            }
+            other_cookie = {
+                SESSION_COOKIE_NAME: bot.dashboard._sign_token(other_sess.session_id)
+            }
+
+            async with aiohttp.ClientSession() as http:
+                # 1. Non-owner gets 403; owner sees /admin/updates
+                async with http.get(f"{base_url}/admin/updates", cookies=other_cookie) as r:
+                    assert r.status == 403
+                async with http.get(f"{base_url}/admin/updates", cookies=owner_cookie) as r:
+                    assert r.status == 200
+                    assert "Broadcast Update" in await r.text()
+
+                # 2. Test preview mode sends ONLY to the bot owner
+                async with http.post(
+                    f"{base_url}/admin/updates/broadcast",
+                    cookies=owner_cookie,
+                    data={
+                        "csrf_token": owner_sess.csrf_token,
+                        "title": "v0.4.0 Major Update",
+                        "scope": "owner_test",
+                        "preview": "New live ER:LC feeds and faster music!",
+                        "action_required": "Run /setup -> Music & Logs to pick your feed channel.",
+                        "changelog_url": "https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases",
+                    },
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 302
+                    assert "test%20preview" in r.headers["Location"]
+                bot_owner_user.send.assert_awaited_once()
+                owner_a.send.assert_not_awaited()
+                owner_b.send.assert_not_awaited()
+
+                # 3. Licensed scope deduplicates owner_a (1 DM listing both Alpha RP & Beta RP) and skips unlicensed owner_b
+                async with http.post(
+                    f"{base_url}/admin/updates/broadcast",
+                    cookies=owner_cookie,
+                    data={
+                        "csrf_token": owner_sess.csrf_token,
+                        "title": "v0.4.0 Major Update",
+                        "scope": "licensed",
+                        "preview": "New live ER:LC feeds!",
+                        "action_required": "Run /setup to configure your log channel.",
+                        "changelog_url": "https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases",
+                    },
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 302
+                    assert "1/1%20unique%20server%20owner" in r.headers["Location"]
+                owner_a.send.assert_awaited_once()
+                owner_b.send.assert_not_awaited()
+
+                sent_embed: discord.Embed = owner_a.send.call_args.kwargs["embed"]
+                sent_view: discord.ui.View = owner_a.send.call_args.kwargs["view"]
+                assert "v0.4.0 Major Update" in (sent_embed.title or "")
+                assert "New live ER:LC feeds!" in (sent_embed.description or "")
+                fields_text = "\n".join(f"{f.name} {f.value}" for f in sent_embed.fields)
+                assert "/setup" in fields_text
+                assert "Alpha RP" in fields_text and "Beta RP" in fields_text
+                buttons = [c for c in sent_view.children if isinstance(c, discord.ui.Button)]
+                assert len(buttons) == 2
+
+                # 4. All scope reaches owner_b too and reports closed-DM failure cleanly
+                owner_a.send.reset_mock()
+                async with http.post(
+                    f"{base_url}/admin/updates/broadcast",
+                    cookies=owner_cookie,
+                    data={
+                        "csrf_token": owner_sess.csrf_token,
+                        "title": "v0.4.1 Hotfix",
+                        "scope": "all",
+                        "preview": "Bug fixes across all servers.",
+                    },
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 302
+                    assert "1/2%20unique%20server%20owner" in r.headers["Location"]
+                owner_a.send.assert_awaited_once()
+                owner_b.send.assert_awaited_once()
+
+                # 5. History appears on /admin/updates
+                async with http.get(f"{base_url}/admin/updates", cookies=owner_cookie) as r:
+                    assert r.status == 200
+                    hist_html = await r.text()
+                    assert "v0.4.0 Major Update" in hist_html
+                    assert "v0.4.1 Hotfix" in hist_html
+        finally:
+            await runner.cleanup()
+            await bot.close()
+
+    asyncio.run(_run())

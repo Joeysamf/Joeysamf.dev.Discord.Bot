@@ -1501,6 +1501,7 @@ class BotDatabase:
         *,
         license_id: str | None = None,
         guild_id: str | int | None = None,
+        action: str | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
@@ -1511,6 +1512,9 @@ class BotDatabase:
         if guild_id is not None:
             clauses.append("guild_id = ?")
             params.append(str(guild_id))
+        if action is not None:
+            clauses.append("action = ?")
+            params.append(action)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(int(limit))
         with self._lock:
