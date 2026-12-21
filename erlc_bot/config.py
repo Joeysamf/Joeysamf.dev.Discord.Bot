@@ -28,6 +28,19 @@ ENCRYPTED_PREFIX = "enc:v1:"
 DEFAULT_VOTE_THRESHOLD = 15
 GUILD_SOFT_DELETE_GRACE_SECONDS = 7 * 24 * 60 * 60  # 7 days
 VALID_ERLC_LOG_FEEDS = ("joinlogs", "killlogs", "commandlogs", "modcalls")
+ALL_SETUP_FEATURES: tuple[str, ...] = (
+    "erlc",
+    "sessions",
+    "tickets",
+    "music",
+    "staff_management",
+    "feedback",
+    "mod_scenes",
+    "autoroles",
+    "welcome",
+    "stats_channels",
+    "branding",
+)
 DEFAULT_STATUS_FOOTER = (
     "Make sure to read through our Game Rules before joining any session. "
     "Sessions are hosted when staff are available, so do not ping staff to request one."
@@ -88,6 +101,66 @@ def _as_bool(value: object, default: bool) -> bool:
     return default
 
 
+def _as_reaction_role_mappings(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        emoji = _as_optional_str(item.get("emoji"))
+        role_id = _as_optional_int(item.get("role_id"))
+        if not emoji or role_id is None or role_id <= 0:
+            continue
+        raw_label = item.get("label")
+        label = raw_label.strip() if isinstance(raw_label, str) else ""
+        result.append(
+            {
+                "emoji": emoji,
+                "role_id": role_id,
+                "label": label,
+            }
+        )
+    return result
+
+
+def _as_ticket_categories(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    result: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        raw_key = _as_optional_str(item.get("key"))
+        label = _as_optional_str(item.get("label"))
+        if not raw_key or not label:
+            continue
+        key = raw_key.lower()
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        short_slug = _as_optional_str(item.get("short_slug")) or key[:16]
+        emoji = _as_optional_str(item.get("emoji")) or "🎫"
+        raw_desc = item.get("description")
+        description = raw_desc.strip() if isinstance(raw_desc, str) else ""
+        raw_sel_desc = item.get("select_description")
+        select_description = raw_sel_desc.strip() if isinstance(raw_sel_desc, str) else ""
+        role_ids = _as_int_list(item.get("role_ids"))
+        result.append(
+            {
+                "key": key,
+                "short_slug": short_slug,
+                "label": label,
+                "emoji": emoji,
+                "description": description,
+                "select_description": select_description,
+                "role_ids": role_ids,
+            }
+        )
+    return result
+
+
 class SecretCipher:
     """Optional Fernet encryption wrapper for sensitive ER:LC keys stored on disk."""
 
@@ -132,6 +205,13 @@ class SecretCipher:
 @dataclass
 class GuildConfig:
     allowed_role_ids: list[int] = field(default_factory=list)
+    enabled_features: list[str] = field(default_factory=list)
+    mod_role_ids: list[int] = field(default_factory=list)
+    mod_user_ids: list[int] = field(default_factory=list)
+    admin_role_ids: list[int] = field(default_factory=list)
+    admin_user_ids: list[int] = field(default_factory=list)
+    mod_manager_role_ids: list[int] = field(default_factory=list)
+    mod_manager_user_ids: list[int] = field(default_factory=list)
     server_key: str = ""
     authorization: str = ""
     status_channel_id: int | None = None
@@ -152,6 +232,7 @@ class GuildConfig:
     vote_banner_url: str | None = None
     session_banner_url: str | None = None
     shutdown_banner_url: str | None = None
+    reminder_banner_url: str | None = None
     schedule_text: str | None = None
     status_footer_text: str | None = None
     server_name: str | None = None
@@ -163,6 +244,7 @@ class GuildConfig:
     ticket_general_role_ids: list[int] = field(default_factory=list)
     ticket_ia_role_ids: list[int] = field(default_factory=list)
     ticket_executive_role_ids: list[int] = field(default_factory=list)
+    ticket_categories: list[dict[str, Any]] = field(default_factory=list)
     ticket_per_category_limit: bool = False
     ticket_require_modal: bool = True
     mod_scene_lobby_vc_id: int | None = None
@@ -172,7 +254,20 @@ class GuildConfig:
     dj_role_ids: list[int] = field(default_factory=list)
     erlc_log_channel_id: int | None = None
     erlc_log_feeds: list[str] = field(default_factory=list)
-    shift_log_channel_id: int | None = None
+    join_role_ids: list[int] = field(default_factory=list)
+    reaction_role_channel_id: int | None = None
+    reaction_role_message_id: int | None = None
+    reaction_role_title: str | None = None
+    reaction_role_description: str | None = None
+    reaction_role_mappings: list[dict[str, Any]] = field(default_factory=list)
+    welcome_channel_id: int | None = None
+    welcome_message: str | None = None
+    member_count_channel_id: int | None = None
+    member_count_format: str | None = None
+    join_code_channel_id: int | None = None
+    join_code_format: str | None = None
+    staff_promotions_channel_id: int | None = None
+    staff_infractions_channel_id: int | None = None
     removed_at: float | None = None
 
     @classmethod
@@ -189,8 +284,18 @@ class GuildConfig:
             raw_server_key = cipher.decrypt(raw_server_key)
             raw_authorization = cipher.decrypt(raw_authorization)
 
+        # Legacy field ``shift_log_channel_id`` is intentionally ignored on load.
         return cls(
             allowed_role_ids=_as_int_list(data.get("allowed_role_ids")),
+            enabled_features=_as_str_list(
+                data.get("enabled_features"), allowed=ALL_SETUP_FEATURES
+            ),
+            mod_role_ids=_as_int_list(data.get("mod_role_ids")),
+            mod_user_ids=_as_int_list(data.get("mod_user_ids")),
+            admin_role_ids=_as_int_list(data.get("admin_role_ids")),
+            admin_user_ids=_as_int_list(data.get("admin_user_ids")),
+            mod_manager_role_ids=_as_int_list(data.get("mod_manager_role_ids")),
+            mod_manager_user_ids=_as_int_list(data.get("mod_manager_user_ids")),
             server_key=raw_server_key,
             authorization=raw_authorization,
             status_channel_id=_as_optional_int(data.get("status_channel_id")),
@@ -211,6 +316,7 @@ class GuildConfig:
             vote_banner_url=_as_optional_str(data.get("vote_banner_url")),
             session_banner_url=_as_optional_str(data.get("session_banner_url")),
             shutdown_banner_url=_as_optional_str(data.get("shutdown_banner_url")),
+            reminder_banner_url=_as_optional_str(data.get("reminder_banner_url")),
             schedule_text=_as_optional_str(data.get("schedule_text")),
             status_footer_text=_as_optional_str(data.get("status_footer_text")),
             server_name=_as_optional_str(data.get("server_name")),
@@ -222,6 +328,7 @@ class GuildConfig:
             ticket_general_role_ids=_as_int_list(data.get("ticket_general_role_ids")),
             ticket_ia_role_ids=_as_int_list(data.get("ticket_ia_role_ids")),
             ticket_executive_role_ids=_as_int_list(data.get("ticket_executive_role_ids")),
+            ticket_categories=_as_ticket_categories(data.get("ticket_categories")),
             ticket_per_category_limit=_as_bool(data.get("ticket_per_category_limit"), False),
             ticket_require_modal=_as_bool(data.get("ticket_require_modal"), True),
             mod_scene_lobby_vc_id=_as_optional_int(data.get("mod_scene_lobby_vc_id")),
@@ -233,7 +340,26 @@ class GuildConfig:
             erlc_log_feeds=_as_str_list(
                 data.get("erlc_log_feeds"), allowed=VALID_ERLC_LOG_FEEDS
             ),
-            shift_log_channel_id=_as_optional_int(data.get("shift_log_channel_id")),
+            join_role_ids=_as_int_list(data.get("join_role_ids")),
+            reaction_role_channel_id=_as_optional_int(data.get("reaction_role_channel_id")),
+            reaction_role_message_id=_as_optional_int(data.get("reaction_role_message_id")),
+            reaction_role_title=_as_optional_str(data.get("reaction_role_title")),
+            reaction_role_description=_as_optional_str(data.get("reaction_role_description")),
+            reaction_role_mappings=_as_reaction_role_mappings(
+                data.get("reaction_role_mappings")
+            ),
+            welcome_channel_id=_as_optional_int(data.get("welcome_channel_id")),
+            welcome_message=_as_optional_str(data.get("welcome_message")),
+            member_count_channel_id=_as_optional_int(data.get("member_count_channel_id")),
+            member_count_format=_as_optional_str(data.get("member_count_format")),
+            join_code_channel_id=_as_optional_int(data.get("join_code_channel_id")),
+            join_code_format=_as_optional_str(data.get("join_code_format")),
+            staff_promotions_channel_id=_as_optional_int(
+                data.get("staff_promotions_channel_id")
+            ),
+            staff_infractions_channel_id=_as_optional_int(
+                data.get("staff_infractions_channel_id")
+            ),
             removed_at=_as_optional_float(data.get("removed_at")),
         )
 
@@ -267,6 +393,7 @@ class GuildConfig:
             "vote_banner_url": self.vote_banner_url,
             "session_banner_url": self.session_banner_url,
             "shutdown_banner_url": self.shutdown_banner_url,
+            "reminder_banner_url": self.reminder_banner_url,
             "schedule_text": self.schedule_text,
             "status_footer_text": self.status_footer_text,
             "game_icon_url": self.game_icon_url,
@@ -278,13 +405,40 @@ class GuildConfig:
             "bot_nickname": self.bot_nickname,
             "bot_avatar_url": self.bot_avatar_url,
             "erlc_log_channel_id": self.erlc_log_channel_id,
-            "shift_log_channel_id": self.shift_log_channel_id,
+            "reaction_role_channel_id": self.reaction_role_channel_id,
+            "reaction_role_message_id": self.reaction_role_message_id,
+            "reaction_role_title": self.reaction_role_title,
+            "reaction_role_description": self.reaction_role_description,
+            "welcome_channel_id": self.welcome_channel_id,
+            "welcome_message": self.welcome_message,
+            "member_count_channel_id": self.member_count_channel_id,
+            "member_count_format": self.member_count_format,
+            "join_code_channel_id": self.join_code_channel_id,
+            "join_code_format": self.join_code_format,
+            "staff_promotions_channel_id": self.staff_promotions_channel_id,
+            "staff_infractions_channel_id": self.staff_infractions_channel_id,
             "removed_at": self.removed_at,
         }
         for key, value in optional_fields.items():
             if value is not None:
                 payload[key] = value
 
+        if self.enabled_features:
+            payload["enabled_features"] = _as_str_list(
+                self.enabled_features, allowed=ALL_SETUP_FEATURES
+            )
+        if self.mod_role_ids:
+            payload["mod_role_ids"] = self.mod_role_ids
+        if self.mod_user_ids:
+            payload["mod_user_ids"] = self.mod_user_ids
+        if self.admin_role_ids:
+            payload["admin_role_ids"] = self.admin_role_ids
+        if self.admin_user_ids:
+            payload["admin_user_ids"] = self.admin_user_ids
+        if self.mod_manager_role_ids:
+            payload["mod_manager_role_ids"] = self.mod_manager_role_ids
+        if self.mod_manager_user_ids:
+            payload["mod_manager_user_ids"] = self.mod_manager_user_ids
         if self.vote_threshold != DEFAULT_VOTE_THRESHOLD:
             payload["vote_threshold"] = self.vote_threshold
         if self.vote_voters:
@@ -301,6 +455,10 @@ class GuildConfig:
             payload["ticket_ia_role_ids"] = self.ticket_ia_role_ids
         if self.ticket_executive_role_ids:
             payload["ticket_executive_role_ids"] = self.ticket_executive_role_ids
+        if self.ticket_categories:
+            validated_cats = _as_ticket_categories(self.ticket_categories)
+            if validated_cats:
+                payload["ticket_categories"] = validated_cats
         if self.ticket_per_category_limit:
             payload["ticket_per_category_limit"] = True
         if not self.ticket_require_modal:
@@ -309,6 +467,12 @@ class GuildConfig:
             payload["dj_role_ids"] = self.dj_role_ids
         if self.erlc_log_feeds:
             payload["erlc_log_feeds"] = self.erlc_log_feeds
+        if self.join_role_ids:
+            payload["join_role_ids"] = self.join_role_ids
+        if self.reaction_role_mappings:
+            validated_mappings = _as_reaction_role_mappings(self.reaction_role_mappings)
+            if validated_mappings:
+                payload["reaction_role_mappings"] = validated_mappings
         return payload
 
     def resolve_authorization(self) -> str:
@@ -324,9 +488,22 @@ class GuildConfig:
     def is_authorized(self, member: discord.Member) -> bool:
         if is_bot_owner(member):
             return True
-        if member.guild_permissions.manage_guild:
+        perms = getattr(member, "guild_permissions", None)
+        if perms is not None and (
+            bool(getattr(perms, "administrator", False))
+            or bool(getattr(perms, "manage_guild", False))
+        ):
             return True
-        return any(role.id in self.allowed_role_ids for role in member.roles)
+        uid = getattr(member, "id", None)
+        if isinstance(uid, int) and not isinstance(uid, bool):
+            if uid in self.mod_manager_user_ids or uid in self.admin_user_ids:
+                return True
+        return any(
+            role.id in self.allowed_role_ids
+            or role.id in self.admin_role_ids
+            or role.id in self.mod_manager_role_ids
+            for role in member.roles
+        )
 
     def is_dj(self, member: discord.Member) -> bool:
         """Return True if ``member`` has DJ/music-control rights in this guild."""
@@ -337,6 +514,9 @@ class GuildConfig:
         return any(role.id in self.dj_role_ids for role in member.roles)
 
     def ticket_roles_for_category(self, category_key: str) -> list[int]:
+        for cat in self.ticket_categories:
+            if cat.get("key") == category_key:
+                return list(_as_int_list(cat.get("role_ids")))
         if category_key == "general":
             return list(self.ticket_general_role_ids)
         if category_key == "internal_affairs":

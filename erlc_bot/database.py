@@ -249,6 +249,45 @@ class BotDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_update_drafts_status_created
                 ON update_notice_drafts(status, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS staff_infractions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                case_number INTEGER NOT NULL,
+                target_user_id INTEGER NOT NULL,
+                issuer_user_id INTEGER NOT NULL,
+                action_type TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                notes TEXT NULL,
+                created_at REAL NOT NULL,
+                voided INTEGER NOT NULL DEFAULT 0,
+                voided_by INTEGER NULL,
+                void_reason TEXT NULL,
+                voided_at REAL NULL,
+                UNIQUE (guild_id, case_number)
+            );
+            CREATE INDEX IF NOT EXISTS idx_staff_infractions_guild_target
+                ON staff_infractions(guild_id, target_user_id, case_number DESC);
+            CREATE INDEX IF NOT EXISTS idx_staff_infractions_guild_case
+                ON staff_infractions(guild_id, case_number DESC);
+
+            CREATE TABLE IF NOT EXISTS staff_rank_changes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                case_number INTEGER NOT NULL,
+                target_user_id INTEGER NOT NULL,
+                issuer_user_id INTEGER NOT NULL,
+                change_type TEXT NOT NULL,
+                old_role_id INTEGER NULL,
+                new_role_id INTEGER NULL,
+                reason TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                UNIQUE (guild_id, case_number)
+            );
+            CREATE INDEX IF NOT EXISTS idx_staff_rank_changes_guild_target
+                ON staff_rank_changes(guild_id, target_user_id, case_number DESC);
+            CREATE INDEX IF NOT EXISTS idx_staff_rank_changes_guild_case
+                ON staff_rank_changes(guild_id, case_number DESC);
             """
         )
         self._conn.commit()
@@ -1696,6 +1735,245 @@ class BotDatabase:
                 "SELECT * FROM update_notice_drafts WHERE id = ?", (draft_id,)
             ).fetchone()
         return self._row_to_update_draft(row) if row is not None else None
+
+    # ------------------------------------------------------------------
+    # Staff Management (Infractions & Rank Changes)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_infraction(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "guild_id": int(row["guild_id"]),
+            "case_number": int(row["case_number"]),
+            "target_user_id": int(row["target_user_id"]),
+            "issuer_user_id": int(row["issuer_user_id"]),
+            "action_type": str(row["action_type"]),
+            "reason": str(row["reason"]),
+            "notes": str(row["notes"]) if row["notes"] is not None else None,
+            "created_at": float(row["created_at"]),
+            "voided": bool(row["voided"]),
+            "voided_by": int(row["voided_by"]) if row["voided_by"] is not None else None,
+            "void_reason": (
+                str(row["void_reason"]) if row["void_reason"] is not None else None
+            ),
+            "voided_at": (
+                float(row["voided_at"]) if row["voided_at"] is not None else None
+            ),
+        }
+
+    def create_infraction(
+        self,
+        guild_id: int,
+        target_user_id: int,
+        issuer_user_id: int,
+        action_type: str,
+        reason: str,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        now = time.time()
+        cleaned_notes = notes.strip() if isinstance(notes, str) else None
+        if cleaned_notes == "":
+            cleaned_notes = None
+        with self._lock:
+            case_row = self._conn.execute(
+                "SELECT COALESCE(MAX(case_number), 0) + 1 AS next_case "
+                "FROM staff_infractions WHERE guild_id = ?",
+                (int(guild_id),),
+            ).fetchone()
+            case_number = int(case_row["next_case"]) if case_row is not None else 1
+            cur = self._conn.execute(
+                """
+                INSERT INTO staff_infractions (
+                    guild_id, case_number, target_user_id, issuer_user_id,
+                    action_type, reason, notes, created_at,
+                    voided, voided_by, void_reason, voided_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL)
+                """,
+                (
+                    int(guild_id),
+                    case_number,
+                    int(target_user_id),
+                    int(issuer_user_id),
+                    action_type.strip(),
+                    reason.strip(),
+                    cleaned_notes,
+                    now,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM staff_infractions WHERE id = ?",
+                (int(cur.lastrowid or 0),),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_infraction(row)
+
+    def get_infraction(self, guild_id: int, case_number: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM staff_infractions WHERE guild_id = ? AND case_number = ?",
+                (int(guild_id), int(case_number)),
+            ).fetchone()
+        return self._row_to_infraction(row) if row is not None else None
+
+    def list_infractions(
+        self,
+        guild_id: int,
+        target_user_id: int | None = None,
+        include_voided: bool = True,
+        limit: int = 25,
+    ) -> list[dict[str, Any]]:
+        clauses = ["guild_id = ?"]
+        params: list[Any] = [int(guild_id)]
+        if target_user_id is not None:
+            clauses.append("target_user_id = ?")
+            params.append(int(target_user_id))
+        if not include_voided:
+            clauses.append("voided = 0")
+        safe_limit = max(1, int(limit))
+        params.append(safe_limit)
+        where_sql = " AND ".join(clauses)
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT * FROM staff_infractions
+                WHERE {where_sql}
+                ORDER BY case_number DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [self._row_to_infraction(r) for r in rows]
+
+    def void_infraction(
+        self,
+        guild_id: int,
+        case_number: int,
+        voided_by: int,
+        void_reason: str | None = None,
+    ) -> dict[str, Any] | None:
+        now = time.time()
+        cleaned_reason = void_reason.strip() if isinstance(void_reason, str) else None
+        if cleaned_reason == "":
+            cleaned_reason = None
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT id FROM staff_infractions WHERE guild_id = ? AND case_number = ?",
+                (int(guild_id), int(case_number)),
+            ).fetchone()
+            if existing is None:
+                return None
+            self._conn.execute(
+                """
+                UPDATE staff_infractions
+                SET voided = 1, voided_by = ?, void_reason = ?, voided_at = ?
+                WHERE guild_id = ? AND case_number = ?
+                """,
+                (
+                    int(voided_by),
+                    cleaned_reason,
+                    now,
+                    int(guild_id),
+                    int(case_number),
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM staff_infractions WHERE guild_id = ? AND case_number = ?",
+                (int(guild_id), int(case_number)),
+            ).fetchone()
+        return self._row_to_infraction(row) if row is not None else None
+
+    @staticmethod
+    def _row_to_rank_change(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "guild_id": int(row["guild_id"]),
+            "case_number": int(row["case_number"]),
+            "target_user_id": int(row["target_user_id"]),
+            "issuer_user_id": int(row["issuer_user_id"]),
+            "change_type": str(row["change_type"]),
+            "old_role_id": (
+                int(row["old_role_id"]) if row["old_role_id"] is not None else None
+            ),
+            "new_role_id": (
+                int(row["new_role_id"]) if row["new_role_id"] is not None else None
+            ),
+            "reason": str(row["reason"]),
+            "created_at": float(row["created_at"]),
+        }
+
+    def create_rank_change(
+        self,
+        guild_id: int,
+        target_user_id: int,
+        issuer_user_id: int,
+        change_type: str,
+        old_role_id: int | None,
+        new_role_id: int | None,
+        reason: str,
+    ) -> dict[str, Any]:
+        now = time.time()
+        with self._lock:
+            case_row = self._conn.execute(
+                "SELECT COALESCE(MAX(case_number), 0) + 1 AS next_case "
+                "FROM staff_rank_changes WHERE guild_id = ?",
+                (int(guild_id),),
+            ).fetchone()
+            case_number = int(case_row["next_case"]) if case_row is not None else 1
+            cur = self._conn.execute(
+                """
+                INSERT INTO staff_rank_changes (
+                    guild_id, case_number, target_user_id, issuer_user_id,
+                    change_type, old_role_id, new_role_id, reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(guild_id),
+                    case_number,
+                    int(target_user_id),
+                    int(issuer_user_id),
+                    change_type.strip(),
+                    int(old_role_id) if old_role_id is not None else None,
+                    int(new_role_id) if new_role_id is not None else None,
+                    reason.strip(),
+                    now,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM staff_rank_changes WHERE id = ?",
+                (int(cur.lastrowid or 0),),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_rank_change(row)
+
+    def list_rank_changes(
+        self,
+        guild_id: int,
+        target_user_id: int | None = None,
+        limit: int = 25,
+    ) -> list[dict[str, Any]]:
+        clauses = ["guild_id = ?"]
+        params: list[Any] = [int(guild_id)]
+        if target_user_id is not None:
+            clauses.append("target_user_id = ?")
+            params.append(int(target_user_id))
+        safe_limit = max(1, int(limit))
+        params.append(safe_limit)
+        where_sql = " AND ".join(clauses)
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT * FROM staff_rank_changes
+                WHERE {where_sql}
+                ORDER BY case_number DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [self._row_to_rank_change(r) for r in rows]
 
     # ------------------------------------------------------------------
     # Async offload convenience
