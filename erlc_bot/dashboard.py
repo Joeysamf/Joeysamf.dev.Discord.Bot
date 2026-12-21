@@ -9,6 +9,7 @@ import os
 import secrets
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlencode
 
@@ -50,6 +51,7 @@ MANAGE_GUILD_BIT = 0x20
 ADMINISTRATOR_BIT = 0x8
 DEFAULT_BOT_INVITE_PERMISSIONS = 281612805074001
 TRANSCRIPTS_PER_PAGE = 20
+BOT_ICON_ASSET_PATH = Path(__file__).resolve().parent / "assets" / "bot_icon.jpg"
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -162,6 +164,7 @@ def _layout_page(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/jpeg" href="/assets/bot-icon.jpg">
   <title>{html.escape(title)}</title>
   <style>
     :root {{
@@ -199,6 +202,10 @@ def _layout_page(
     .brand-dot {{
       width: 12px; height: 12px; border-radius: 50%; background: var(--accent);
       box-shadow: 0 0 12px rgba(235, 88, 22, 0.7);
+    }}
+    .brand-logo {{
+      width: 30px; height: 30px; border-radius: 50%; object-fit: cover;
+      border: 1px solid var(--border); flex-shrink: 0;
     }}
     .nav-user {{ display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 600; flex-wrap: wrap; }}
     .nav-avatar {{ width: 32px; height: 32px; border-radius: 50%; object-fit: cover; }}
@@ -323,7 +330,7 @@ def _layout_page(
 </head>
 <body>
   <nav class="nav">
-    <a class="brand" href="/"><span class="brand-dot"></span> Joeysamf.dev Bot Dashboard</a>
+    <a class="brand" href="/"><img class="brand-logo" src="/assets/bot-icon.jpg" alt=""> Joeysamf.dev Bot Dashboard</a>
     {nav_right}
   </nav>
   <main class="container">
@@ -479,6 +486,8 @@ class TicketDashboardServer:
         app = web.Application(middlewares=[_security_headers_middleware])
         app.router.add_get("/", self.handle_home)
         app.router.add_get("/health", self.handle_health)
+        app.router.add_get("/favicon.ico", self.handle_bot_icon)
+        app.router.add_get("/assets/bot-icon.jpg", self.handle_bot_icon)
         app.router.add_get("/auth/login", self.handle_login)
         app.router.add_get("/auth/callback", self.handle_callback)
         app.router.add_get("/auth/logout", self.handle_logout)
@@ -521,6 +530,15 @@ class TicketDashboardServer:
 
     async def handle_health(self, request: web.Request) -> web.Response:
         return web.json_response({"ok": True, "guilds": len(self.bot.guilds)})
+
+    async def handle_bot_icon(self, request: web.Request) -> web.StreamResponse:
+        if not BOT_ICON_ASSET_PATH.is_file():
+            raise web.HTTPNotFound(text="Bot icon not found.")
+        return web.Response(
+            body=BOT_ICON_ASSET_PATH.read_bytes(),
+            content_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
 
     async def handle_home(self, request: web.Request) -> web.StreamResponse:
         session = await self._get_session_async(request)

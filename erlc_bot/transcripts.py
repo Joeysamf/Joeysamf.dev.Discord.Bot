@@ -719,6 +719,7 @@ def render_transcript_html(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
+  <link rel="icon" type="image/jpeg" href="/assets/bot-icon.jpg">
   <title>Transcript #{channel_name} — {guild_name}</title>
   <style>
     :root {{
