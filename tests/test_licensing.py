@@ -304,7 +304,7 @@ def test_self_hosted_client_and_owner_admin_panel_end_to_end(
                         "key_type": "self_hosted",
                         "max_guilds": "2",
                         "max_instances": "1",
-                        "features": ["erlc", "sessions", "tickets", "shifts", "feedback", "mod_scenes", "dashboard"],
+                        "features": ["erlc", "sessions", "tickets", "staff_management", "feedback", "mod_scenes", "autoroles", "welcome", "stats_channels", "dashboard"],
                     },
                     allow_redirects=True,
                 ) as r:

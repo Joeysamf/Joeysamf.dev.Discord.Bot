@@ -1431,8 +1431,11 @@ class OwnerAdminPanel:
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>ER:LC Feed Channel ID</span>
                 <input type="text" name="erlc_log_channel_id" value="{cfg_obj.erlc_log_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
               </label>
-              <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Shift Log Channel ID</span>
-                <input type="text" name="shift_log_channel_id" value="{cfg_obj.shift_log_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Staff Promotions Channel ID</span>
+                <input type="text" name="staff_promotions_channel_id" value="{cfg_obj.staff_promotions_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Staff Infractions Channel ID</span>
+                <input type="text" name="staff_infractions_channel_id" value="{cfg_obj.staff_infractions_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Feedback Channel ID</span>
                 <input type="text" name="feedback_channel_id" value="{cfg_obj.feedback_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
@@ -1552,7 +1555,8 @@ class OwnerAdminPanel:
             "status_channel_id",
             "log_channel_id",
             "erlc_log_channel_id",
-            "shift_log_channel_id",
+            "staff_promotions_channel_id",
+            "staff_infractions_channel_id",
             "feedback_channel_id",
             "ticket_category_id",
             "mod_scene_lobby_vc_id",
@@ -2244,8 +2248,8 @@ class OwnerAdminPanel:
 
         intro = (
             f"Running an ER:LC roleplay server takes a lot of separate bots — **{bot_name}** "
-            "brings ER:LC management, session hosting, tickets, staff shifts, feedback, "
-            "Mod Scenes, and VC music together into **one fast, modern, customizable bot**."
+            "brings ER:LC management, session hosting, tickets, staff management (promotions, demotions & infractions), "
+            "feedback, auto-roles, welcome & live stats channels, Mod Scenes, and VC music together into **one fast, modern, customizable bot**."
         )
         description = f"{personal_note}\n\n{intro}" if personal_note else intro
 
@@ -2258,25 +2262,25 @@ class OwnerAdminPanel:
             name="🚔 ER:LC Management & Live Feeds",
             value=(
                 "• Auto-updating **live status card** (players, staff in-game, queue & one-click join key)\n"
-                "• Run in-game commands straight from Discord (`/command` or `;`)\n"
+                "• 3-tier staff permissions (**Mod**, **Admin**, **Mod Manager**) and in-game commands straight from Discord (`/command` or `;`)\n"
                 "• Live **join/leave, kill, command & mod-call log feeds**, plus `/players`, `/serverinfo` & `/erlc` moderation"
             ),
             inline=False,
         )
         embed.add_field(
-            name="🟢 Session Hosting (`/ssv`, `/ss`, `/ssd`)",
+            name="🟢 Session Hosting (`/ssv`, `/ss`, `/su reminder`, `/ssd`)",
             value=(
                 "• Interactive startup votes with live voter tracking & automatic open alerts\n"
-                "• Co-host support, role pings, custom schedules & custom server banners"
+                "• Co-host support, active session reminders, role pings, custom schedules & custom server banners"
             ),
             inline=False,
         )
         embed.add_field(
-            name="🎫 Tickets, Shifts, Feedback & Mod Scenes",
+            name="🎫 Tickets, Staff Management & Community",
             value=(
                 "• Categorized **support tickets** with per-category staff roles, HTML transcripts & web dashboard\n"
-                "• **Staff shift tracking** (`/shift`) with 7d/30d/all-time leaderboards & 1–5★ staff reviews\n"
-                "• Automatic **join-to-create Mod Scene** voice channels"
+                "• **Staff promotions, demotions & infractions** (`/promote`, `/demote`, `/infraction`) with case logs & 1–5★ staff feedback\n"
+                "• **Auto-roles & reaction-role panels** (`/autorole`), custom **welcome messages**, **live stats channels** & join-to-create **Mod Scenes**"
             ),
             inline=False,
         )

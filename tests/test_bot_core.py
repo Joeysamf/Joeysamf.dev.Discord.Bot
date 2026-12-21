@@ -564,11 +564,22 @@ def test_bot_registers_staff_ticket_mod_scenes_and_hooks(tmp_path: Path) -> None
         assert ticket_group.get_command("unclaim") is not None
         assert ticket_group.get_command("transfer") is not None
 
-        shift_group = bot.tree.get_command("shift")
-        assert isinstance(shift_group, discord.app_commands.Group)
-        assert shift_group.get_command("start") is not None
-        assert shift_group.get_command("end") is not None
-        assert shift_group.get_command("leaderboard") is not None
+        assert bot.tree.get_command("shift") is None
+        assert bot.tree.get_command("promote") is not None
+        assert bot.tree.get_command("demote") is not None
+
+        infraction_group = bot.tree.get_command("infraction")
+        assert isinstance(infraction_group, discord.app_commands.Group)
+        assert infraction_group.get_command("issue") is not None
+
+        autorole_group = bot.tree.get_command("autorole")
+        assert isinstance(autorole_group, discord.app_commands.Group)
+        assert autorole_group.get_command("add") is not None
+        assert autorole_group.get_command("panel") is not None
+
+        su_group = bot.tree.get_command("su")
+        assert isinstance(su_group, discord.app_commands.Group)
+        assert su_group.get_command("reminder") is not None
 
         erlc_group = bot.tree.get_command("erlc")
         assert isinstance(erlc_group, discord.app_commands.Group)
@@ -777,7 +788,6 @@ def test_global_app_command_error_handler_and_advanced_setup(tmp_path: Path) -> 
         wizard.selected_dj_role_ids = [901]
         wizard.selected_erlc_log_channel_id = 902
         wizard.selected_erlc_log_feeds = ["joinlogs", "modcalls"]
-        wizard.selected_shift_log_channel_id = 903
         save_adv_ix = MagicMock(spec=discord.Interaction)
         save_adv_ix.response = SimpleNamespace(edit_message=AsyncMock())
         await adv.save_advanced.callback(save_adv_ix)
@@ -788,7 +798,6 @@ def test_global_app_command_error_handler_and_advanced_setup(tmp_path: Path) -> 
         assert reloaded.dj_role_ids == [901]
         assert reloaded.erlc_log_channel_id == 902
         assert reloaded.erlc_log_feeds == ["joinlogs", "modcalls"]
-        assert reloaded.shift_log_channel_id == 903
 
         await bot.close()
 

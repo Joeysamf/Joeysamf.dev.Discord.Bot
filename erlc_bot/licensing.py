@@ -35,20 +35,26 @@ ALL_FEATURES: tuple[str, ...] = (
     "sessions",
     "tickets",
     "music",
-    "shifts",
+    "staff_management",
     "feedback",
     "mod_scenes",
+    "autoroles",
+    "welcome",
+    "stats_channels",
     "dashboard",
 )
 
 FEATURE_LABELS: dict[str, str] = {
     "erlc": "ER:LC Commands & Live Feeds",
-    "sessions": "Sessions (/ssv, /ss, /ssd)",
+    "sessions": "Sessions (/ssv, /ss, /ssd, /su)",
     "tickets": "Tickets & Transcripts",
     "music": "Music Player",
-    "shifts": "Staff Shifts",
+    "staff_management": "Staff Management (Promotions/Demotions/Infractions)",
     "feedback": "Staff Feedback",
     "mod_scenes": "Join-to-Create Mod Scenes",
+    "autoroles": "Auto-Roles & Reaction Roles",
+    "welcome": "Welcome Messages",
+    "stats_channels": "Live Stats Channels",
     "dashboard": "Server Web Dashboard",
 }
 
@@ -61,10 +67,12 @@ COMMAND_FEATURE_MAP: dict[str, str] = {
     "players": "erlc",
     "serverinfo": "erlc",
     "erlc": "erlc",
+    "upload": "erlc",
     # Sessions
     "ssv": "sessions",
     "ss": "sessions",
     "ssd": "sessions",
+    "su": "sessions",
     # Tickets
     "ticket": "tickets",
     # Music
@@ -81,8 +89,12 @@ COMMAND_FEATURE_MAP: dict[str, str] = {
     "nowplaying": "music",
     "loop": "music",
     "stop": "music",
-    # Shifts
-    "shift": "shifts",
+    # Staff Management
+    "promote": "staff_management",
+    "demote": "staff_management",
+    "infraction": "staff_management",
+    # Auto-Roles
+    "autorole": "autoroles",
     # Feedback
     "staff": "feedback",
 }
@@ -114,6 +126,12 @@ def default_features() -> dict[str, bool]:
 def normalize_features(raw: dict[str, Any] | None) -> dict[str, bool]:
     result = default_features()
     if isinstance(raw, dict):
+        if (
+            "staff_management" not in raw
+            and "shifts" in raw
+            and isinstance(raw["shifts"], bool)
+        ):
+            result["staff_management"] = raw["shifts"]
         for feat in ALL_FEATURES:
             if feat in raw and isinstance(raw[feat], bool):
                 result[feat] = raw[feat]
@@ -123,6 +141,12 @@ def normalize_features(raw: dict[str, Any] | None) -> dict[str, bool]:
 def normalize_feature_overrides(raw: dict[str, Any] | None) -> dict[str, bool]:
     result: dict[str, bool] = {}
     if isinstance(raw, dict):
+        if (
+            "staff_management" not in raw
+            and "shifts" in raw
+            and isinstance(raw["shifts"], bool)
+        ):
+            result["staff_management"] = raw["shifts"]
         for feat in ALL_FEATURES:
             if feat in raw and isinstance(raw[feat], bool):
                 result[feat] = raw[feat]

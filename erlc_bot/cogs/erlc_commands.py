@@ -9,8 +9,9 @@ from discord import app_commands, ui
 
 from erlc_bot.config import GuildConfig
 from erlc_bot.emojis import em, em_prefix
-from erlc_bot.utils import is_bot_owner
 from erlc_bot.erlc_api import STAFF_PERMISSIONS, build_join_url
+from erlc_bot.permissions import can_run_erlc_command, is_erlc_mod
+from erlc_bot.utils import is_bot_owner
 from erlc_bot.views import count_staff_players
 
 if TYPE_CHECKING:
@@ -130,19 +131,30 @@ class PlayersPaginationView(ui.View):
         await interaction.response.edit_message(embed=self._sync_buttons(), view=self)
 
 
-def _require_configured_staff(
+def _require_configured_erlc(
     bot: ErlcBot, interaction: discord.Interaction
 ) -> tuple[GuildConfig | None, str | None]:
     assert interaction.guild is not None
     config = bot.config_store.get(interaction.guild.id)
     if not config or not config.has_credentials():
         return None, "This server is not configured yet. An admin can run `/setup`."
-    if not is_bot_owner(interaction.user, bot) and (
-        not isinstance(interaction.user, discord.Member)
-        or not config.is_authorized(interaction.user)
-    ):
-        return None, "You are not authorized to run ER:LC staff commands."
     return config, None
+
+
+def _check_erlc_command_rbac(
+    bot: ErlcBot,
+    interaction: discord.Interaction,
+    config: GuildConfig,
+    normalized_cmd: str,
+) -> tuple[bool, str | None]:
+    allowed, reason = can_run_erlc_command(
+        interaction.user, config, normalized_cmd, bot=bot
+    )
+    if allowed:
+        return True, None
+    if reason and is_erlc_mod(interaction.user, config, bot=bot):
+        return False, reason
+    return False, "You are not authorized to run ER:LC commands."
 
 
 def register_erlc_commands(bot: ErlcBot) -> None:
@@ -175,20 +187,26 @@ def register_erlc_commands(bot: ErlcBot) -> None:
             )
             return
 
-        if not owner_override and (
-            not isinstance(interaction.user, discord.Member)
-            or not config.is_authorized(interaction.user)
-        ):
+        normalized = normalize_erlc_command(command)
+        if normalized is None:
+            if not is_erlc_mod(interaction.user, config, bot=bot):
+                await interaction.response.send_message(
+                    "You are not authorized to run ER:LC commands.",
+                    ephemeral=True,
+                )
+                return
             await interaction.response.send_message(
-                "You are not authorized to run ER:LC commands.",
+                "Please enter a valid command (e.g. `;h Your announcement here` or `:h Your announcement here`).",
                 ephemeral=True,
             )
             return
 
-        normalized = normalize_erlc_command(command)
-        if normalized is None:
+        allowed, denial_reason = _check_erlc_command_rbac(
+            bot, interaction, config, normalized
+        )
+        if not allowed:
             await interaction.response.send_message(
-                "Please enter a valid command (e.g. `;h Your announcement here` or `:h Your announcement here`).",
+                denial_reason or "You are not authorized to run ER:LC commands.",
                 ephemeral=True,
             )
             return
@@ -341,13 +359,20 @@ def register_erlc_commands(bot: ErlcBot) -> None:
         reason: str | None = None,
     ) -> None:
         assert interaction.guild is not None
-        config, err = _require_configured_staff(bot, interaction)
+        config, err = _require_configured_erlc(bot, interaction)
         if config is None:
             await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
             return
         cleaned_player = player.strip().replace("\n", " ")
         cleaned_reason = (reason or "").strip().replace("\n", " ")
         cmd = f":kick {cleaned_player}" + (f" {cleaned_reason}" if cleaned_reason else "")
+        allowed, denial_reason = _check_erlc_command_rbac(bot, interaction, config, cmd)
+        if not allowed:
+            await interaction.response.send_message(
+                denial_reason or "You are not authorized to run ER:LC commands.",
+                ephemeral=True,
+            )
+            return
         await interaction.response.defer(ephemeral=True, thinking=True)
         ok, err_msg = await bot.erlc.run_command(config.resolve_authorization(), config.server_key, cmd)
         if ok:
@@ -365,12 +390,19 @@ def register_erlc_commands(bot: ErlcBot) -> None:
         player: str,
     ) -> None:
         assert interaction.guild is not None
-        config, err = _require_configured_staff(bot, interaction)
+        config, err = _require_configured_erlc(bot, interaction)
         if config is None:
             await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
             return
         cleaned_player = player.strip().replace("\n", " ")
         cmd = f":ban {cleaned_player}"
+        allowed, denial_reason = _check_erlc_command_rbac(bot, interaction, config, cmd)
+        if not allowed:
+            await interaction.response.send_message(
+                denial_reason or "You are not authorized to run ER:LC commands.",
+                ephemeral=True,
+            )
+            return
         await interaction.response.defer(ephemeral=True, thinking=True)
         ok, err_msg = await bot.erlc.run_command(config.resolve_authorization(), config.server_key, cmd)
         if ok:
@@ -383,11 +415,18 @@ def register_erlc_commands(bot: ErlcBot) -> None:
     @app_commands.describe(message="Hint text to show in-game")
     async def erlc_hint_cmd(interaction: discord.Interaction, message: str) -> None:
         assert interaction.guild is not None
-        config, err = _require_configured_staff(bot, interaction)
+        config, err = _require_configured_erlc(bot, interaction)
         if config is None:
             await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
             return
         cmd = f":h {message.strip()}"
+        allowed, denial_reason = _check_erlc_command_rbac(bot, interaction, config, cmd)
+        if not allowed:
+            await interaction.response.send_message(
+                denial_reason or "You are not authorized to run ER:LC commands.",
+                ephemeral=True,
+            )
+            return
         await interaction.response.defer(ephemeral=True, thinking=True)
         ok, err_msg = await bot.erlc.run_command(config.resolve_authorization(), config.server_key, cmd)
         if ok:
@@ -399,9 +438,15 @@ def register_erlc_commands(bot: ErlcBot) -> None:
     @erlc_group.command(name="modcalls", description="View recent in-game ER:LC mod calls")
     async def erlc_modcalls_cmd(interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
-        config, err = _require_configured_staff(bot, interaction)
+        config, err = _require_configured_erlc(bot, interaction)
         if config is None:
             await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
+            return
+        if not is_erlc_mod(interaction.user, config, bot=bot):
+            await interaction.response.send_message(
+                "You are not authorized to view ER:LC mod calls.",
+                ephemeral=True,
+            )
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         calls = await bot.erlc.fetch_mod_calls(config.resolve_authorization(), config.server_key)

@@ -10,7 +10,6 @@ import discord
 from erlc_bot.config import GuildConfig
 from erlc_bot.erlc_logs import poll_guild_erlc_logs
 from erlc_bot.main import ErlcBot
-from erlc_bot.shifts import format_duration
 
 
 def _make_member(
@@ -104,81 +103,6 @@ def test_erlc_live_log_feed_polling_seeds_and_deduplicates(tmp_path: Path) -> No
         posted3 = await poll_guild_erlc_logs(bot, 42, cfg)
         assert posted3 == 0
         log_channel.send.assert_not_awaited()
-
-        await bot.close()
-
-    asyncio.run(_run())
-
-
-def test_staff_shifts_start_end_status_active_and_leaderboard(tmp_path: Path) -> None:
-    assert format_duration(3665) == "1h 1m 5s"
-    assert format_duration(45) == "45s"
-
-    async def _run() -> None:
-        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
-        bot._register_app_commands()
-        bot.config_store.set(
-            42,
-            GuildConfig(
-                allowed_role_ids=[10],
-                shift_log_channel_id=888,
-            ),
-        )
-        shift_log = SimpleNamespace(id=888, send=AsyncMock())
-        guild = SimpleNamespace(
-            id=42,
-            get_channel=lambda cid: shift_log if cid == 888 else None,
-        )
-        staff = _make_member(5001, "OfficerSam", role_ids=[10])
-        regular = _make_member(5002, "Civilian")
-
-        shift_group = bot.tree.get_command("shift")
-        assert isinstance(shift_group, discord.app_commands.Group)
-        start_cmd = shift_group.get_command("start")
-        end_cmd = shift_group.get_command("end")
-        status_cmd = shift_group.get_command("status")
-        active_cmd = shift_group.get_command("active")
-        lb_cmd = shift_group.get_command("leaderboard")
-        assert all(c is not None for c in (start_cmd, end_cmd, status_cmd, active_cmd, lb_cmd))
-
-        # Unauthorized rejected
-        ix_unauth = _make_interaction(guild, regular)
-        await start_cmd.callback(ix_unauth, None)  # type: ignore[misc,union-attr]
-        assert "Only authorized staff" in ix_unauth.response.send_message.call_args.args[0]
-
-        # Start shift
-        ix_start = _make_interaction(guild, staff)
-        await start_cmd.callback(ix_start, "Patrolling downtown")  # type: ignore[misc,union-attr]
-        assert "Shift started" in ix_start.response.send_message.call_args.args[0]
-        shift_log.send.assert_awaited_once()
-
-        # Starting a second shift while active is rejected
-        ix_dup = _make_interaction(guild, staff)
-        await start_cmd.callback(ix_dup, None)  # type: ignore[misc,union-attr]
-        assert "already have an active shift" in ix_dup.response.send_message.call_args.args[0]
-
-        # /shift active lists OfficerSam
-        ix_active = _make_interaction(guild, staff)
-        await active_cmd.callback(ix_active)  # type: ignore[misc,union-attr]
-        active_embed = ix_active.response.send_message.call_args.kwargs["embed"]
-        assert "<@5001>" in (active_embed.description or "")
-
-        # End shift
-        ix_end = _make_interaction(guild, staff)
-        await end_cmd.callback(ix_end, "All quiet")  # type: ignore[misc,union-attr]
-        assert "Shift ended" in ix_end.response.send_message.call_args.args[0]
-        assert shift_log.send.await_count == 2
-
-        # Status & leaderboard show completed shift
-        ix_status = _make_interaction(guild, staff)
-        await status_cmd.callback(ix_status, None)  # type: ignore[misc,union-attr]
-        st_embed = ix_status.response.send_message.call_args.kwargs["embed"]
-        assert any("1 shift" in f.value for f in st_embed.fields)
-
-        ix_lb = _make_interaction(guild, staff)
-        await lb_cmd.callback(ix_lb, "30d")  # type: ignore[misc,union-attr]
-        lb_embed = ix_lb.response.send_message.call_args.kwargs["embed"]
-        assert "<@5001>" in (lb_embed.description or "")
 
         await bot.close()
 

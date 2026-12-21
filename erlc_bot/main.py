@@ -16,6 +16,11 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
+from erlc_bot.autoroles import (
+    build_autorole_group,
+    handle_member_join_autoroles,
+    handle_raw_reaction_role,
+)
 from erlc_bot.cogs import (
     register_admin_commands,
     register_erlc_commands,
@@ -39,11 +44,17 @@ from erlc_bot.licensing import (
 from erlc_bot.mod_scenes import ModSceneManager
 from erlc_bot.music import MusicManager
 from erlc_bot.music_sources import cleanup_stale_audio_cache
-from erlc_bot.shifts import build_shift_group
+from erlc_bot.permissions import can_run_erlc_command, is_erlc_mod
+from erlc_bot.staff_management import register_staff_management_commands
+from erlc_bot.stats_channels import (
+    update_join_code_channel,
+    update_member_count_channel,
+)
 from erlc_bot.tickets import TICKET_DYNAMIC_ITEMS, build_ticket_group
 from erlc_bot.transcripts import TranscriptStore
 from erlc_bot.utils import is_bot_owner, resolve_log_channel
 from erlc_bot.views import ServerStatusView, SessionView, VoteButton
+from erlc_bot.welcome import handle_member_join_welcome
 
 load_dotenv()
 logging.basicConfig(
@@ -340,11 +351,12 @@ class ErlcBot(commands.Bot):
         embed.add_field(
             name=f"{em('giftbox', '✨')} What This Bot Can Do",
             value=(
-                "• **ER:LC Management:** Live auto-updating status cards, in-game commands (`/command` or `;`), "
+                "• **ER:LC Management:** Live auto-updating status cards, 3-tier staff permissions, in-game commands (`/command` or `;`), "
                 "`/players`, `/serverinfo`, `/erlc` moderation, and live ER:LC log feeds.\n"
-                "• **Session Hosting:** `/ssv` startup votes, `/ss` session starts, and `/ssd` shutdowns with custom banners & co-hosts.\n"
+                "• **Session Hosting:** `/ssv` startup votes, `/ss` session starts, `/su reminder` reminders, and `/ssd` shutdowns with custom banners & co-hosts.\n"
                 "• **Support Tickets & Dashboard:** Categorized ticket panels, HTML transcripts, and a web dashboard.\n"
-                "• **Staff Tools & Music:** Shift tracking (`/shift`), staff feedback (`/staff`), join-to-create Mod Scenes, "
+                "• **Staff Management & Community:** Promotions (`/promote`), demotions (`/demote`), infractions (`/infraction`), "
+                "staff feedback (`/staff`), auto-roles (`/autorole`), welcome messages, live stats channels, join-to-create Mod Scenes, "
                 "and a multi-source VC music player (`/play`, `/playlist`)."
             ),
             inline=False,
@@ -414,6 +426,104 @@ class ErlcBot(commands.Bot):
         if await self.config_store.restore_async(guild.id):
             logger.info("Restored previously saved configuration for guild %s.", guild.id)
         await self._send_guild_owner_welcome_dm(guild)
+
+    async def on_member_join(self, member: discord.Member) -> None:
+        guild = getattr(member, "guild", None)
+        if guild is None:
+            return
+        config = self.config_store.get(guild.id)
+        if config is None:
+            return
+        if (
+            config.join_role_ids
+            and self.license.check_guild_access(guild.id, feature="autoroles").allowed
+        ):
+            try:
+                await handle_member_join_autoroles(member, config)
+            except Exception:
+                logger.warning(
+                    "Failed assigning join auto-roles for member %s in guild %s",
+                    getattr(member, "id", None),
+                    guild.id,
+                    exc_info=True,
+                )
+        if (
+            config.welcome_channel_id
+            and self.license.check_guild_access(guild.id, feature="welcome").allowed
+        ):
+            try:
+                await handle_member_join_welcome(member, config)
+            except Exception:
+                logger.warning(
+                    "Failed sending welcome embed for member %s in guild %s",
+                    getattr(member, "id", None),
+                    guild.id,
+                    exc_info=True,
+                )
+        if (
+            config.member_count_channel_id
+            and self.license.check_guild_access(
+                guild.id, feature="stats_channels"
+            ).allowed
+        ):
+            try:
+                await update_member_count_channel(guild, config)
+            except Exception:
+                logger.warning(
+                    "Failed updating member count channel in guild %s",
+                    guild.id,
+                    exc_info=True,
+                )
+
+    async def on_member_remove(self, member: discord.Member) -> None:
+        guild = getattr(member, "guild", None)
+        if guild is None:
+            return
+        config = self.config_store.get(guild.id)
+        if config is None:
+            return
+        if (
+            config.member_count_channel_id
+            and self.license.check_guild_access(
+                guild.id, feature="stats_channels"
+            ).allowed
+        ):
+            try:
+                await update_member_count_channel(guild, config)
+            except Exception:
+                logger.warning(
+                    "Failed updating member count channel in guild %s",
+                    guild.id,
+                    exc_info=True,
+                )
+
+    async def on_raw_reaction_add(
+        self, payload: discord.RawReactionActionEvent
+    ) -> None:
+        guild_id = getattr(payload, "guild_id", None)
+        if (
+            isinstance(guild_id, int)
+            and not isinstance(guild_id, bool)
+            and not self.license.check_guild_access(
+                guild_id, feature="autoroles"
+            ).allowed
+        ):
+            return
+        await handle_raw_reaction_role(self, payload, add=True)
+
+    async def on_raw_reaction_remove(
+        self, payload: discord.RawReactionActionEvent
+    ) -> None:
+        guild_id = getattr(payload, "guild_id", None)
+        if (
+            isinstance(guild_id, int)
+            and not isinstance(guild_id, bool)
+            and not self.license.check_guild_access(
+                guild_id, feature="autoroles"
+            ).allowed
+        ):
+            return
+        await handle_raw_reaction_role(self, payload, add=False)
 
     async def on_voice_state_update(
         self,
@@ -510,13 +620,18 @@ class ErlcBot(commands.Bot):
         ):
             return
 
-        if not owner_override and (
-            not isinstance(message.author, discord.Member)
-            or not config.is_authorized(message.author)
-        ):
+        allowed, denial_reason = can_run_erlc_command(
+            message.author, config, command, bot=self
+        )
+        if not allowed:
+            reply_text = (
+                denial_reason
+                if denial_reason and is_erlc_mod(message.author, config, bot=self)
+                else "You are not authorized to run ER:LC commands."
+            )
             await self._safe_reply(
                 message,
-                "You are not authorized to run ER:LC commands.",
+                reply_text,
                 delete_after=10,
             )
             return
@@ -741,11 +856,12 @@ class ErlcBot(commands.Bot):
             refresh_interval=STATUS_REFRESH_SECONDS,
         )
 
+        status_updated = False
         if isinstance(config.status_message_id, int):
             try:
                 partial_msg = channel.get_partial_message(config.status_message_id)
                 await partial_msg.edit(view=view)
-                return
+                status_updated = True
             except discord.NotFound:
                 config.status_message_id = None
             except discord.HTTPException:
@@ -755,19 +871,47 @@ class ErlcBot(commands.Bot):
                     guild_id,
                     exc_info=True,
                 )
-                return
+                status_updated = True
 
-        try:
-            sent = await channel.send(view=view)
-        except discord.HTTPException:
-            logger.exception("Could not send status panel for guild %s", guild_id)
-            return
+        if not status_updated:
+            try:
+                sent = await channel.send(view=view)
+            except discord.HTTPException:
+                logger.exception("Could not send status panel for guild %s", guild_id)
+            else:
+                config.status_message_id = sent.id
+                try:
+                    await self.config_store.save_async(int(guild_id))
+                except ValueError:
+                    await self.config_store.save_async()
 
-        config.status_message_id = sent.id
-        try:
-            await self.config_store.save_async(int(guild_id))
-        except ValueError:
-            await self.config_store.save_async()
+        guild_obj: discord.Guild | None = getattr(channel, "guild", None)
+        if guild_obj is None:
+            try:
+                guild_obj = self.get_guild(int(guild_id))
+            except ValueError:
+                guild_obj = None
+        if guild_obj is not None and self.license.check_guild_access(
+            guild_obj.id, feature="stats_channels"
+        ).allowed:
+            if config.join_code_channel_id:
+                try:
+                    await update_join_code_channel(guild_obj, config, join_key)
+                except Exception:
+                    logger.warning(
+                        "Failed updating join code stats channel for guild %s",
+                        guild_id,
+                        exc_info=True,
+                    )
+            if config.member_count_channel_id:
+                try:
+                    await update_member_count_channel(guild_obj, config)
+                except Exception:
+                    logger.warning(
+                        "Failed updating member count stats channel for guild %s",
+                        guild_id,
+                        exc_info=True,
+                    )
 
     async def refresh_session_message(
         self,
@@ -939,9 +1083,10 @@ class ErlcBot(commands.Bot):
         register_session_commands(self)
         register_erlc_commands(self)
         register_music_commands(self)
+        register_staff_management_commands(self)
         self.tree.add_command(build_staff_group(self))
         self.tree.add_command(build_ticket_group(self))
-        self.tree.add_command(build_shift_group(self))
+        self.tree.add_command(build_autorole_group(self))
 
 
 def main() -> None:

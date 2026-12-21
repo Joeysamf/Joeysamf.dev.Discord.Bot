@@ -6,6 +6,7 @@ import html
 import logging
 import mimetypes
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -29,6 +30,7 @@ from erlc_bot.transcripts import (
     get_dashboard_base_url,
     render_transcript_html,
 )
+from erlc_bot.uploads import DEFAULT_UPLOADS_DIR
 from erlc_bot.utils import is_bot_owner, is_valid_http_url
 from erlc_bot.views import count_staff_players
 
@@ -52,6 +54,14 @@ ADMINISTRATOR_BIT = 0x8
 DEFAULT_BOT_INVITE_PERMISSIONS = 281612805074001
 TRANSCRIPTS_PER_PAGE = 20
 BOT_ICON_ASSET_PATH = Path(__file__).resolve().parent / "assets" / "bot_icon.jpg"
+_SAFE_UPLOAD_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_UPLOAD_CONTENT_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -350,12 +360,14 @@ class TicketDashboardServer:
         host: str | None = None,
         port: int | None = None,
         base_url: str | None = None,
+        uploads_dir: Path | None = None,
     ) -> None:
         self.bot = bot
         self.host = host or os.getenv("DASHBOARD_HOST", DEFAULT_DASHBOARD_HOST).strip() or DEFAULT_DASHBOARD_HOST
         raw_port = port if port is not None else int(os.getenv("DASHBOARD_PORT", str(DEFAULT_DASHBOARD_PORT)))
         self.port = raw_port
         self.base_url = get_dashboard_base_url(base_url)
+        self.uploads_dir = uploads_dir
         self._sessions: dict[str, DashboardSession] = {}
         self._oauth_states: dict[str, float] = {}
         self._fallback_secret = secrets.token_hex(32)
@@ -488,6 +500,7 @@ class TicketDashboardServer:
         app.router.add_get("/health", self.handle_health)
         app.router.add_get("/favicon.ico", self.handle_bot_icon)
         app.router.add_get("/assets/bot-icon.jpg", self.handle_bot_icon)
+        app.router.add_get("/uploads/{guild_id}/{filename}", self.handle_upload)
         app.router.add_get("/auth/login", self.handle_login)
         app.router.add_get("/auth/callback", self.handle_callback)
         app.router.add_get("/auth/logout", self.handle_logout)
@@ -537,6 +550,44 @@ class TicketDashboardServer:
         return web.Response(
             body=BOT_ICON_ASSET_PATH.read_bytes(),
             content_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    async def handle_upload(self, request: web.Request) -> web.StreamResponse:
+        guild_id = request.match_info["guild_id"]
+        filename = request.match_info["filename"]
+
+        if not guild_id.isascii() or not guild_id.isdigit():
+            raise web.HTTPBadRequest(text="Invalid guild ID.")
+        if (
+            "/" in filename
+            or "\\" in filename
+            or ".." in filename
+            or "\x00" in filename
+            or not _SAFE_UPLOAD_FILENAME_RE.fullmatch(filename)
+        ):
+            raise web.HTTPBadRequest(text="Invalid filename.")
+
+        ext = Path(filename).suffix.lower()
+        content_type = _UPLOAD_CONTENT_TYPES.get(ext)
+        if content_type is None:
+            raise web.HTTPBadRequest(text="Unsupported image file type.")
+
+        base_dir = (self.uploads_dir or DEFAULT_UPLOADS_DIR).resolve()
+        guild_dir = (base_dir / guild_id).resolve()
+        file_path = (guild_dir / filename).resolve()
+        try:
+            guild_dir.relative_to(base_dir)
+            file_path.relative_to(guild_dir)
+        except ValueError:
+            raise web.HTTPBadRequest(text="Invalid upload path.")
+
+        if not file_path.is_file():
+            raise web.HTTPNotFound(text="Uploaded image not found.")
+
+        return web.Response(
+            body=file_path.read_bytes(),
+            content_type=content_type,
             headers={"Cache-Control": "public, max-age=86400"},
         )
 
@@ -1064,6 +1115,10 @@ class TicketDashboardServer:
                   <input class="input" type="url" name="shutdown_banner_url" value="{html.escape(config.shutdown_banner_url or '')}" placeholder="https://...">
                 </div>
                 <div class="field">
+                  <label>Session Reminder Banner URL (/su reminder)</label>
+                  <input class="input" type="url" name="reminder_banner_url" value="{html.escape(config.reminder_banner_url or '')}" placeholder="https://...">
+                </div>
+                <div class="field">
                   <label>Ticket Support Banner URL</label>
                   <input class="input" type="url" name="ticket_banner_url" value="{html.escape(config.ticket_banner_url or '')}" placeholder="https://...">
                 </div>
@@ -1422,6 +1477,7 @@ class TicketDashboardServer:
             ("vote_banner_url", "Session Vote Banner URL"),
             ("session_banner_url", "Startup Banner URL"),
             ("shutdown_banner_url", "Shutdown Banner URL"),
+            ("reminder_banner_url", "Session Reminder Banner URL"),
             ("ticket_banner_url", "Ticket Banner URL"),
             ("ticket_logo_url", "Ticket Bottom Logo URL"),
         )

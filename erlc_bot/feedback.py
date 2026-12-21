@@ -9,6 +9,7 @@ from discord import app_commands, ui
 
 from erlc_bot.config import GuildConfig
 from erlc_bot.emojis import btn_emoji, em
+from erlc_bot.permissions import is_erlc_mod, is_mod_manager
 from erlc_bot.utils import is_bot_owner
 from erlc_bot.utils import is_valid_http_url as _is_valid_http_url
 
@@ -42,14 +43,37 @@ __all__ = [
 ]
 
 
-def _is_staff_authorized(member: object, config: GuildConfig | None) -> bool:
-    if is_bot_owner(member):
-        return True
-    if not isinstance(member, discord.Member):
+def _has_three_tier_permissions(config: GuildConfig | None) -> bool:
+    if config is None:
         return False
-    if config is not None:
-        return config.is_authorized(member)
-    return bool(getattr(member.guild_permissions, "manage_guild", False))
+    return bool(
+        config.mod_manager_role_ids
+        or config.mod_manager_user_ids
+        or config.admin_role_ids
+        or config.admin_user_ids
+        or config.mod_role_ids
+        or config.mod_user_ids
+    )
+
+
+def _is_staff_authorized(
+    member: object,
+    config: GuildConfig | None,
+    bot: Any = None,
+    *,
+    require_mod_manager: bool = False,
+) -> bool:
+    if require_mod_manager:
+        if is_mod_manager(member, config, bot=bot):
+            return True
+        if (
+            config is not None
+            and not _has_three_tier_permissions(config)
+            and isinstance(member, discord.Member)
+        ):
+            return config.is_authorized(member)
+        return False
+    return is_erlc_mod(member, config, bot=bot)
 
 
 def _resolve_guild_icon_url(
@@ -207,7 +231,7 @@ class SpamReportButton(
             config_store.get(self.guild_id) if config_store is not None else None
         )
 
-        if not _is_staff_authorized(interaction.user, config):
+        if not _is_staff_authorized(interaction.user, config, bot=bot):
             await interaction.response.send_message(
                 "Only authorized staff can mark feedback as spam.",
                 ephemeral=True,
@@ -445,7 +469,9 @@ def build_staff_group(bot: ErlcBot) -> app_commands.Group:
             return
 
         config = bot.config_store.get(interaction.guild.id)
-        if not _is_staff_authorized(interaction.user, config):
+        if not _is_staff_authorized(
+            interaction.user, config, bot=bot, require_mod_manager=True
+        ):
             await interaction.response.send_message(
                 "You are not authorized to post the Staff Feedback panel.",
                 ephemeral=True,
