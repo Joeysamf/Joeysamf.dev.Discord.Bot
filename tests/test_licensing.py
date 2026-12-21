@@ -606,7 +606,7 @@ def test_bot_owner_can_run_any_command_in_any_guild_without_guild_perms(
         ix_setup.user = owner_member
         ix_setup.response = SimpleNamespace(send_message=AsyncMock())
         await setup_cmd.callback(ix_setup)
-        assert "staff roles" in ix_setup.response.send_message.call_args.args[0].lower()
+        assert "feature checklist" in ix_setup.response.send_message.call_args.args[0].lower()
 
         ix_cust = MagicMock(spec=discord.Interaction)
         ix_cust.guild = guild

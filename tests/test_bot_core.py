@@ -1008,11 +1008,12 @@ def test_session_vote_banner_separate_from_startup_banner(tmp_path: Path) -> Non
         )
         assert _gallery_urls(fallback_vote_view) == ["https://example.com/startup-banner.png"]
 
-        # CustomizeBannersModal exposes all 4 banner fields
+        # CustomizeBannersModal exposes all 5 banner fields (including reminder_banner_url)
         bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
         modal = CustomizeBannersModal(bot, 55, reloaded)
-        assert len(modal.children) == 4
+        assert len(modal.children) == 5
         assert modal.vote_banner_url is not None
+        assert modal.reminder_banner_url is not None
         await bot.close()
 
     asyncio.run(_run())
