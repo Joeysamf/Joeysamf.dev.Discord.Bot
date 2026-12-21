@@ -32,6 +32,7 @@ from erlc_bot.utils import is_bot_owner, is_valid_http_url
 from erlc_bot.views import count_staff_players
 
 if TYPE_CHECKING:
+    from erlc_bot.admin_panel import OwnerAdminPanel
     from erlc_bot.main import ErlcBot
 
 logger = logging.getLogger(__name__)
@@ -352,6 +353,7 @@ class TicketDashboardServer:
         self._fallback_secret = secrets.token_hex(32)
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
+        self.admin_panel: OwnerAdminPanel | None = None
         self.app = self._build_app()
 
     def _client_id(self) -> str:
