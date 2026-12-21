@@ -712,17 +712,40 @@ def test_admin_panel_join_server_invite_button_and_endpoint(tmp_path: Path) -> N
             }
 
             async with aiohttp.ClientSession() as http:
-                # 1. Join Server and Force Leave buttons appear on /admin/servers and /admin/servers/6001 even when unactivated
+                # 1. Join Server, Send Setup DM, and Force Leave buttons appear on /admin/servers and /admin/servers/6001 even when unactivated
                 async with http.get(f"{base_url}/admin/servers", cookies=owner_cookie) as r:
                     assert r.status == 200
                     servers_html = await r.text()
                     assert "/admin/servers/6001/invite" in servers_html
+                    assert "/admin/servers/6001/welcome-dm" in servers_html
                     assert "/admin/servers/6001/leave" in servers_html
                 async with http.get(f"{base_url}/admin/servers/6001", cookies=owner_cookie) as r:
                     assert r.status == 200
                     detail_html = await r.text()
                     assert "/admin/servers/6001/invite" in detail_html
+                    assert "/admin/servers/6001/welcome-dm" in detail_html
                     assert "/admin/servers/6001/leave" in detail_html
+
+                # 1b. Owner can trigger welcome/setup DM to the server's owner; non-owner gets 403
+                guild_owner = SimpleNamespace(id=919191, send=AsyncMock())
+                hosted_guild.owner = guild_owner
+                hosted_guild.owner_id = 919191
+                async with http.post(
+                    f"{base_url}/admin/servers/6001/welcome-dm",
+                    cookies=other_cookie,
+                    data={"csrf_token": other_sess.csrf_token},
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 403
+                async with http.post(
+                    f"{base_url}/admin/servers/6001/welcome-dm",
+                    cookies=owner_cookie,
+                    data={"csrf_token": owner_sess.csrf_token},
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 302
+                    assert "Sent%20setup" in r.headers["Location"]
+                guild_owner.send.assert_awaited_once()
 
                 # 2. Non-owner and bad CSRF are rejected with 403
                 async with http.post(

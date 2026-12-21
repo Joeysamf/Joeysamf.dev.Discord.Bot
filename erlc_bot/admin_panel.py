@@ -396,6 +396,30 @@ class OwnerAdminPanel:
             f"</form>"
         )
 
+    def _render_welcome_dm_button(
+        self,
+        guild_id: str | int,
+        csrf_token: str,
+        *,
+        compact: bool = True,
+    ) -> str:
+        gid_str = str(guild_id)
+        if not gid_str.isdigit() or self.bot.get_guild(int(gid_str)) is None:
+            return ""
+        style = (
+            "padding:5px 10px;font-size:12px;"
+            if compact
+            else "padding:8px 14px;font-size:13px;"
+        )
+        label = "✉️ DM Owner" if compact else "✉️ Send Setup DM to Owner"
+        return (
+            f'<form method="post" action="/admin/servers/{html.escape(gid_str)}/welcome-dm" '
+            f'style="display:inline;">'
+            f'<input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}">'
+            f'<button class="btn btn-ghost" style="{style}" type="submit">{label}</button>'
+            f"</form>"
+        )
+
     def _admin_subnav(self, active: str) -> str:
         def _btn(href: str, label: str, tab: str) -> str:
             cls = "btn btn-accent" if active == tab else "btn btn-ghost"
@@ -708,7 +732,7 @@ class OwnerAdminPanel:
               <td>{'<span style="color:#86efac;font-weight:700;">Active</span>' if g['enabled'] else '<span style="color:#fca5a5;font-weight:700;">Suspended</span>'}</td>
               <td>{usage_by_guild.get(g['guild_id'], 0)}</td>
               <td class="muted" style="font-size:12px;">{html.escape(_fmt_ago(g['last_seen_at']))}</td>
-              <td><a class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" href="/admin/servers/{html.escape(g['guild_id'])}">Inspect &amp; Controls</a> {self._render_join_button(g['guild_id'], session.csrf_token)}</td>
+              <td style="white-space:nowrap;"><a class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" href="/admin/servers/{html.escape(g['guild_id'])}">Inspect &amp; Controls</a> {self._render_join_button(g['guild_id'], session.csrf_token)} {self._render_welcome_dm_button(g['guild_id'], session.csrf_token)}</td>
             </tr>
             """
             for g in guilds
@@ -1075,6 +1099,7 @@ class OwnerAdminPanel:
                   <td style="white-space:nowrap;">
                     <a class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" href="/admin/servers/{html.escape(gid)}">Manage</a>
                     {self._render_join_button(gid, session.csrf_token)}
+                    {self._render_welcome_dm_button(gid, session.csrf_token)}
                   </td>
                 </tr>
                 """
@@ -1107,6 +1132,7 @@ class OwnerAdminPanel:
                   <td style="white-space:nowrap;">
                     <a class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" href="/admin/servers/{html.escape(gid)}">Inspect</a>
                     {self._render_join_button(gid, session.csrf_token)}
+                    {self._render_welcome_dm_button(gid, session.csrf_token)}
                     <form method="post" action="/admin/servers/{html.escape(gid)}/leave" style="display:inline;" onsubmit="return confirm('Make the bot leave {html.escape(live_guild.name)}?');">
                       <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
                       <button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;color:#fca5a5;border-color:rgba(239,68,68,.4);" type="submit">🚪 Leave</button>
@@ -1316,6 +1342,7 @@ class OwnerAdminPanel:
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
               {self._render_join_button(guild_id, session.csrf_token, compact=False)}
+              {self._render_welcome_dm_button(guild_id, session.csrf_token, compact=False)}
               <form method="post" action="/admin/servers/{html.escape(guild_id)}/leave" style="display:inline;" onsubmit="return confirm('Make the bot leave {html.escape(guild_name)}?');">
                 <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
                 <button class="btn btn-ghost" style="color:#fca5a5;border-color:rgba(239,68,68,.4);padding:8px 14px;font-size:13px;" type="submit">🚪 Force Leave Server</button>
@@ -1658,6 +1685,50 @@ class OwnerAdminPanel:
             )
         raise web.HTTPFound(invite_url, headers=NO_STORE_HEADERS)
 
+    async def handle_server_welcome_dm(self, request: web.Request) -> web.StreamResponse:
+        session = await self._require_owner(request)
+        guild_id = request.match_info["guild_id"].strip()
+        if not guild_id.isdigit():
+            raise web.HTTPNotFound(text="Invalid guild ID.", headers=NO_STORE_HEADERS)
+
+        form = await request.post()
+        self._verify_csrf(session, str(form.get("csrf_token", "")).strip())
+
+        referer = request.headers.get("Referer", "")
+        base_dest = (
+            f"/admin/servers/{quote(guild_id)}"
+            if f"/admin/servers/{guild_id}" in referer
+            else "/admin/servers"
+        )
+
+        live_guild = self.bot.get_guild(int(guild_id))
+        if live_guild is None:
+            raise web.HTTPFound(
+                f"{base_dest}?err={quote('Hosted bot is not currently in this server; cannot DM its owner.')}",
+                headers=NO_STORE_HEADERS,
+            )
+
+        sent = await self.bot._send_guild_owner_welcome_dm(live_guild)
+        guild_rec = await self.bot.db.run(self.bot.db.get_license_guild, guild_id)
+        license_id = guild_rec["license_id"] if guild_rec is not None else None
+        await self.bot.db.run(
+            self.bot.db.add_license_audit,
+            actor=f"owner:{session.user_id}",
+            action="admin_welcome_dm",
+            license_id=license_id,
+            guild_id=guild_id,
+            details={"ok": sent, "guild_name": live_guild.name},
+        )
+        if sent:
+            raise web.HTTPFound(
+                f"{base_dest}?msg={quote(f'Sent setup & license DM to the owner of {live_guild.name}.')}",
+                headers=NO_STORE_HEADERS,
+            )
+        raise web.HTTPFound(
+            f"{base_dest}?err={quote(f'Could not DM the owner of {live_guild.name} (DMs may be closed or owner unavailable).')}",
+            headers=NO_STORE_HEADERS,
+        )
+
     async def handle_server_unbind(self, request: web.Request) -> web.StreamResponse:
         session = await self._require_owner(request)
         guild_id = request.match_info["guild_id"].strip()
@@ -1725,6 +1796,9 @@ def register_admin_and_license_routes(
     )
     app.router.add_post(
         "/admin/servers/{guild_id}/invite", panel.handle_server_invite
+    )
+    app.router.add_post(
+        "/admin/servers/{guild_id}/welcome-dm", panel.handle_server_welcome_dm
     )
     app.router.add_post("/admin/servers/{guild_id}/unbind", panel.handle_server_unbind)
     app.router.add_post("/admin/servers/{guild_id}/leave", panel.handle_server_leave)
