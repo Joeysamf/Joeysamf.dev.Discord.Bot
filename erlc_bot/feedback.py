@@ -192,6 +192,12 @@ class SpamReportButton(
             return
 
         bot: Any = interaction.client
+        license_gate = getattr(bot, "license", None)
+        if license_gate is not None:
+            decision = license_gate.check_guild_access(self.guild_id, feature="feedback")
+            if not decision.allowed:
+                await interaction.response.send_message(decision.reason, ephemeral=True)
+                return
         config_store = getattr(bot, "config_store", None)
         config: GuildConfig | None = (
             config_store.get(self.guild_id) if config_store is not None else None

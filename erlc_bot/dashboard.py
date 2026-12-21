@@ -130,6 +130,7 @@ def _layout_page(
     title: str,
     body_html: str,
     session: DashboardSession | None = None,
+    is_owner: bool = False,
 ) -> str:
     if session is not None:
         avatar = (
@@ -137,10 +138,16 @@ def _layout_page(
             if session.avatar_url
             else f'<div class="nav-avatar nav-avatar-fallback">{html.escape(session.global_name[:1].upper())}</div>'
         )
+        owner_btn = (
+            '<a class="btn btn-accent" href="/admin">Owner Panel</a>'
+            if is_owner
+            else ""
+        )
         nav_right = f"""
         <div class="nav-user">
           {avatar}
           <span>{html.escape(session.global_name)}</span>
+          {owner_btn}
           <a class="btn btn-ghost" href="/dashboard">Servers</a>
           <a class="btn btn-ghost" href="/auth/logout">Log out</a>
         </div>
@@ -459,6 +466,12 @@ class TicketDashboardServer:
         for st in [k for k, exp in self._oauth_states.items() if exp < now]:
             self._oauth_states.pop(st, None)
 
+    def _is_owner_session(self, session: DashboardSession | None) -> bool:
+        license_gate = getattr(self.bot, "license", None)
+        if license_gate is None or not license_gate.is_server or session is None:
+            return False
+        return bool(license_gate.is_owner(session.user_id))
+
     def _build_app(self) -> web.Application:
         app = web.Application(middlewares=[_security_headers_middleware])
         app.router.add_get("/", self.handle_home)
@@ -474,6 +487,13 @@ class TicketDashboardServer:
             "/transcript/{transcript_id}/asset/{asset_name}",
             self.handle_transcript_asset,
         )
+        license_gate = getattr(self.bot, "license", None)
+        if license_gate is not None and license_gate.is_server:
+            from erlc_bot.admin_panel import register_admin_and_license_routes
+
+            self.admin_panel = register_admin_and_license_routes(app, self)
+        else:
+            self.admin_panel = None
         return app
 
     async def start(self) -> None:
@@ -921,7 +941,12 @@ class TicketDashboardServer:
         {other_section}
         """
         return web.Response(
-            text=_layout_page(title="Select a Server — Bot Dashboard", body_html=body, session=session),
+            text=_layout_page(
+                title="Select a Server — Bot Dashboard",
+                body_html=body,
+                session=session,
+                is_owner=self._is_owner_session(session),
+            ),
             content_type="text/html",
         )
 
@@ -1063,9 +1088,33 @@ class TicketDashboardServer:
             body = '<div class="alert">Server not found, or you do not have access to it.</div><a class="btn btn-ghost" href="/dashboard">← Back to Servers</a>'
             return web.Response(
                 status=404,
-                text=_layout_page(title="Server Not Found", body_html=body, session=session),
+                text=_layout_page(
+                    title="Server Not Found",
+                    body_html=body,
+                    session=session,
+                    is_owner=self._is_owner_session(session),
+                ),
                 content_type="text/html",
             )
+
+        license_gate = getattr(self.bot, "license", None)
+        if license_gate is not None:
+            decision = license_gate.check_guild_access(guild_id, feature="dashboard")
+            if not decision.allowed:
+                body = (
+                    f'<div class="alert">{html.escape(decision.reason)}</div>'
+                    '<a class="btn btn-ghost" href="/dashboard">← Back to Servers</a>'
+                )
+                return web.Response(
+                    status=403,
+                    text=_layout_page(
+                        title="Dashboard Disabled",
+                        body_html=body,
+                        session=session,
+                        is_owner=self._is_owner_session(session),
+                    ),
+                    content_type="text/html",
+                )
 
         is_admin, is_staff, allowed_cats = await self._allowed_categories_for_user_async(
             guild, session.user_id, oauth_guild
@@ -1278,7 +1327,12 @@ class TicketDashboardServer:
         {transcripts_html}
         """
         return web.Response(
-            text=_layout_page(title=f"{guild.name} — Dashboard", body_html=body, session=session),
+            text=_layout_page(
+                title=f"{guild.name} — Dashboard",
+                body_html=body,
+                session=session,
+                is_owner=self._is_owner_session(session),
+            ),
             content_type="text/html",
         )
 
@@ -1299,6 +1353,12 @@ class TicketDashboardServer:
         guild = self.bot.get_guild(guild_id)
         if oauth_guild is None or guild is None:
             raise web.HTTPNotFound(text="Server not found.")
+
+        license_gate = getattr(self.bot, "license", None)
+        if license_gate is not None:
+            decision = license_gate.check_guild_access(guild_id, feature="dashboard")
+            if not decision.allowed:
+                raise web.HTTPForbidden(text=decision.reason)
 
         is_admin, _, _ = await self._allowed_categories_for_user_async(
             guild, session.user_id, oauth_guild

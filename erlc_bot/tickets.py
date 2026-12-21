@@ -974,6 +974,12 @@ class TicketCategorySelect(
             return
 
         bot: ErlcBot = interaction.client  # type: ignore[assignment]
+        license_gate = getattr(bot, "license", None)
+        if license_gate is not None:
+            decision = license_gate.check_guild_access(self.guild_id, feature="tickets")
+            if not decision.allowed:
+                await interaction.response.send_message(decision.reason, ephemeral=True)
+                return
         category_key = values[0]
 
         if interaction.guild is None or interaction.guild.id != self.guild_id:
@@ -1050,6 +1056,12 @@ class TicketClaimButton(
 
     async def callback(self, interaction: discord.Interaction) -> None:
         bot: ErlcBot = interaction.client  # type: ignore[assignment]
+        license_gate = getattr(bot, "license", None)
+        if license_gate is not None:
+            decision = license_gate.check_guild_access(self.guild_id, feature="tickets")
+            if not decision.allowed:
+                await interaction.response.send_message(decision.reason, ephemeral=True)
+                return
         await claim_ticket_for_interaction(
             bot,
             interaction,
@@ -1086,6 +1098,12 @@ class TicketCloseButton(
 
     async def callback(self, interaction: discord.Interaction) -> None:
         bot: ErlcBot = interaction.client  # type: ignore[assignment]
+        license_gate = getattr(bot, "license", None)
+        if license_gate is not None:
+            decision = license_gate.check_guild_access(self.guild_id, feature="tickets")
+            if not decision.allowed:
+                await interaction.response.send_message(decision.reason, ephemeral=True)
+                return
         await close_ticket_for_interaction(
             bot,
             interaction,

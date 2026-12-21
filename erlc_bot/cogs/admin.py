@@ -1,4 +1,4 @@
-"""Admin & moderation utility commands (/setup, /customize, /purge)."""
+"""Admin & moderation utility commands (/setup, /customize, /purge, /activate, /license)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import discord
 from discord import app_commands
 
+from erlc_bot.licensing import ALL_FEATURES, FEATURE_LABELS
 from erlc_bot.views import CustomizeHubView, SetupWizardView
 
 if TYPE_CHECKING:
@@ -133,3 +134,90 @@ def register_admin_commands(bot: ErlcBot) -> None:
         await interaction.edit_original_response(
             content=f"🗑️ Purged **{count}** message{'s' if count != 1 else ''}."
         )
+
+    @bot.tree.command(
+        name="activate",
+        description="Activate this server with a bot license key (Manage Server only)",
+    )
+    @app_commands.describe(key="The license key provided by the bot owner")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    async def activate_cmd(interaction: discord.Interaction, key: str) -> None:
+        assert interaction.guild is not None
+        if (
+            not isinstance(interaction.user, discord.Member)
+            or not interaction.user.guild_permissions.manage_guild
+        ):
+            await interaction.response.send_message(
+                "You need **Manage Server** permission to run `/activate`.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        ok, msg = await bot.license.activate_guild(
+            key,
+            interaction.guild,
+            actor=f"user:{interaction.user.id}",
+        )
+        prefix = "✅ " if ok else "❌ "
+        await interaction.edit_original_response(content=f"{prefix}{msg}")
+
+    @bot.tree.command(
+        name="license",
+        description="View this server's bot license status and enabled features",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    async def license_cmd(interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        if (
+            not isinstance(interaction.user, discord.Member)
+            or not interaction.user.guild_permissions.manage_guild
+        ):
+            await interaction.response.send_message(
+                "You need **Manage Server** permission to run `/license`.",
+                ephemeral=True,
+            )
+            return
+
+        info = bot.license.get_guild_status_summary(interaction.guild.id)
+        active = bool(info.get("active"))
+        embed = discord.Embed(
+            title="🔑 Server License Status",
+            colour=discord.Colour.green() if active else discord.Colour.red(),
+        )
+        embed.add_field(
+            name="Status",
+            value="✅ Active" if active else "❌ Inactive / Restricted",
+            inline=True,
+        )
+        embed.add_field(
+            name="Mode",
+            value=f"`{info.get('mode', 'unknown')}`",
+            inline=True,
+        )
+        if info.get("key_prefix"):
+            embed.add_field(
+                name="Key",
+                value=f"`{info['key_prefix']}` ({info.get('label', '')})",
+                inline=False,
+            )
+        exp = info.get("expires_at")
+        if exp is not None:
+            embed.add_field(
+                name="Expires",
+                value=f"<t:{int(exp)}:F> (<t:{int(exp)}:R>)",
+                inline=False,
+            )
+        features = info.get("features") or {}
+        feature_lines = [
+            f"{'✅' if features.get(f, False) else '🚫'} **{FEATURE_LABELS.get(f, f)}**"
+            for f in ALL_FEATURES
+        ]
+        embed.add_field(
+            name="Feature Access",
+            value="\n".join(feature_lines),
+            inline=False,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)

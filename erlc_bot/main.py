@@ -29,6 +29,12 @@ from erlc_bot.database import BotDatabase
 from erlc_bot.erlc_api import ErlcClient
 from erlc_bot.erlc_logs import poll_guild_erlc_logs
 from erlc_bot.feedback import SpamReportButton, build_staff_group
+from erlc_bot.licensing import (
+    EXEMPT_COMMANDS,
+    LicenseGate,
+    LicenseValidationError,
+    feature_for_command,
+)
 from erlc_bot.mod_scenes import ModSceneManager
 from erlc_bot.music import MusicManager
 from erlc_bot.music_sources import cleanup_stale_audio_cache
@@ -52,11 +58,56 @@ ERLC_LOGS_POLL_SECONDS = 45
 COMMAND_DELETE_DELAY_SECONDS = 5.0
 STATUS_LOOP_CONCURRENCY = 8
 ERLC_LOGS_CONCURRENCY = 6
+LICENSE_HEARTBEAT_SECONDS = 60
 # Exit code (BSD EX_CONFIG) used for non-retryable config/auth errors so
 # systemd's RestartPreventExitStatus=78 halts immediately instead of looping.
 EXIT_CODE_FATAL_CONFIG = 78
 
-__all__ = ["EXIT_CODE_FATAL_CONFIG", "ErlcBot", "main", "normalize_erlc_command"]
+__all__ = [
+    "EXIT_CODE_FATAL_CONFIG",
+    "ErlcBot",
+    "LicensedCommandTree",
+    "main",
+    "normalize_erlc_command",
+]
+
+
+class LicensedCommandTree(app_commands.CommandTree):
+    """CommandTree that enforces license activation, feature toggles, and usage tracking."""
+
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        license_gate = getattr(self.client, "license", None)
+        if license_gate is None or license_gate.is_disabled:
+            return True
+
+        cmd = interaction.command
+        if cmd is None:
+            return True
+
+        root = getattr(cmd, "root_parent", None)
+        top_name = (root.name if root is not None else cmd.name).lower()
+        if top_name in EXEMPT_COMMANDS:
+            return True
+
+        guild = interaction.guild
+        if guild is None:
+            return True
+
+        feature = feature_for_command(top_name)
+        decision = license_gate.check_guild_access(guild.id, feature=feature)
+        if not decision.allowed:
+            try:
+                if interaction.response.is_done():
+                    await interaction.followup.send(decision.reason, ephemeral=True)
+                else:
+                    await interaction.response.send_message(decision.reason, ephemeral=True)
+            except discord.HTTPException:
+                pass
+            return False
+
+        qualified = getattr(cmd, "qualified_name", top_name)
+        license_gate.record_usage(guild.id, qualified, license_id=decision.license_id)
+        return True
 
 
 class ErlcBot(commands.Bot):
@@ -69,11 +120,21 @@ class ErlcBot(commands.Bot):
         db_path: Path | None = None,
         transcripts_dir: Path | None = None,
         enable_dashboard: bool = True,
+        license_mode: str | None = None,
+        license_owner_ids: set[int] | None = None,
+        license_exempt_guild_ids: set[int] | None = None,
+        license_key: str | None = None,
+        license_server_url: str | None = None,
     ) -> None:
         intents = discord.Intents.default()
         intents.message_content = True
         intents.members = os.getenv("DISCORD_MEMBERS_INTENT", "1").strip() != "0"
-        super().__init__(command_prefix=";", intents=intents, help_command=None)
+        super().__init__(
+            command_prefix=";",
+            intents=intents,
+            help_command=None,
+            tree_cls=LicensedCommandTree,
+        )
 
         data_dir = config_path.parent / "data"
         self.db = BotDatabase(db_path or (data_dir / "bot.db"))
@@ -81,6 +142,14 @@ class ErlcBot(commands.Bot):
         self.transcript_store = TranscriptStore(
             transcripts_dir or (data_dir / "transcripts"),
             db=self.db,
+        )
+        self.license = LicenseGate(
+            self,
+            mode=license_mode,
+            owner_ids=license_owner_ids,
+            exempt_guild_ids=license_exempt_guild_ids,
+            license_key=license_key,
+            server_url=license_server_url,
         )
         self.erlc = ErlcClient()
         self.music = MusicManager(self)
@@ -146,6 +215,8 @@ class ErlcBot(commands.Bot):
             pass
 
     async def setup_hook(self) -> None:
+        await self.license.startup_validate()
+
         cleaned = await asyncio.to_thread(cleanup_stale_audio_cache)
         if cleaned:
             logger.info("Cleaned %d stale temporary audio file(s) on startup.", cleaned)
@@ -158,6 +229,8 @@ class ErlcBot(commands.Bot):
             self.status_loop.start()
         if not self.erlc_logs_loop.is_running():
             self.erlc_logs_loop.start()
+        if not self.license.is_disabled and not self.license_heartbeat_loop.is_running():
+            self.license_heartbeat_loop.start()
 
         if self.dashboard is not None and os.getenv("DASHBOARD_ENABLED", "1").strip() != "0":
             try:
@@ -172,11 +245,14 @@ class ErlcBot(commands.Bot):
             self.status_loop.cancel()
         if self.erlc_logs_loop.is_running():
             self.erlc_logs_loop.cancel()
+        if self.license_heartbeat_loop.is_running():
+            self.license_heartbeat_loop.cancel()
         for task in list(self._background_tasks):
             task.cancel()
         self._background_tasks.clear()
         if self.dashboard is not None:
             await self.dashboard.stop()
+        await self.license.close()
         await self.music.close()
         await self.erlc.close()
         self.db.close()
@@ -212,6 +288,7 @@ class ErlcBot(commands.Bot):
         assert self.user is not None
         logger.info("Logged in as %s (%s)", self.user, self.user.id)
         await self.clear_stale_guild_commands_once()
+        await self.license.heartbeat()
         await self.mod_scenes.cleanup_empty_scenes()
         pruned = await self.config_store.prune_soft_deleted_async()
         if pruned:
@@ -235,7 +312,9 @@ class ErlcBot(commands.Bot):
         after: discord.VoiceState,
     ) -> None:
         await self.music.handle_voice_state_update(member, before, after)
-        await self.mod_scenes.handle_voice_state_update(member, before, after)
+        guild = getattr(member, "guild", None)
+        if guild is None or self.license.check_guild_access(guild.id, feature="mod_scenes").allowed:
+            await self.mod_scenes.handle_voice_state_update(member, before, after)
 
     async def _safe_reply(
         self,
@@ -299,6 +378,11 @@ class ErlcBot(commands.Bot):
             )
             return
 
+        decision = self.license.check_guild_access(message.guild.id, feature="erlc")
+        if not decision.allowed:
+            await self._safe_reply(message, decision.reason, delete_after=10)
+            return
+
         config = self.config_store.get(message.guild.id)
         if not config or not config.has_credentials():
             await self._safe_reply(
@@ -325,6 +409,9 @@ class ErlcBot(commands.Bot):
             config.authorization, config.server_key, command
         )
         if ok:
+            self.license.record_usage(
+                message.guild.id, "prefix:erlc", license_id=decision.license_id
+            )
             try:
                 await message.add_reaction("👍")
             except discord.HTTPException:
@@ -433,7 +520,9 @@ class ErlcBot(commands.Bot):
         targets = [
             (guild_id, config)
             for guild_id, config in self.config_store.items()
-            if config.status_channel_id and config.has_credentials()
+            if config.status_channel_id
+            and config.has_credentials()
+            and self.license.check_guild_access(int(guild_id), feature="erlc").allowed
         ]
         if targets:
             await asyncio.gather(*(_run_one(gid, cfg) for gid, cfg in targets))
@@ -460,13 +549,27 @@ class ErlcBot(commands.Bot):
         targets = [
             (gid, cfg)
             for gid, cfg in self.config_store.items()
-            if cfg.erlc_log_feeds and cfg.has_credentials() and (cfg.erlc_log_channel_id or cfg.log_channel_id)
+            if cfg.erlc_log_feeds
+            and cfg.has_credentials()
+            and (cfg.erlc_log_channel_id or cfg.log_channel_id)
+            and self.license.check_guild_access(int(gid), feature="erlc").allowed
         ]
         if targets:
             await asyncio.gather(*(_poll_one(gid, cfg) for gid, cfg in targets))
 
     @erlc_logs_loop.before_loop
     async def _before_erlc_logs_loop(self) -> None:
+        await self.wait_until_ready()
+
+    @tasks.loop(seconds=LICENSE_HEARTBEAT_SECONDS)
+    async def license_heartbeat_loop(self) -> None:
+        try:
+            await self.license.heartbeat()
+        except Exception:
+            logger.exception("Error during license heartbeat loop")
+
+    @license_heartbeat_loop.before_loop
+    async def _before_license_heartbeat_loop(self) -> None:
         await self.wait_until_ready()
 
     async def update_guild_status(
@@ -659,6 +762,9 @@ def main() -> None:
             "Discord rejected DISCORD_TOKEN (401 Unauthorized). Update DISCORD_TOKEN in .env; "
             "aborting without restart."
         )
+        sys.exit(EXIT_CODE_FATAL_CONFIG)
+    except LicenseValidationError as exc:
+        logger.error("%s Aborting without restart.", exc)
         sys.exit(EXIT_CODE_FATAL_CONFIG)
 
 

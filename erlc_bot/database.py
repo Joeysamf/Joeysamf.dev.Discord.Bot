@@ -67,6 +67,7 @@ class BotDatabase:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.execute("PRAGMA synchronous=NORMAL;")
+            self._conn.execute("PRAGMA foreign_keys=ON;")
             self._init_schema()
 
     def _init_schema(self) -> None:
@@ -143,6 +144,96 @@ class BotDatabase:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS license_keys (
+                id TEXT PRIMARY KEY,
+                key_hash TEXT NOT NULL UNIQUE,
+                key_prefix TEXT NOT NULL,
+                label TEXT NOT NULL,
+                notes TEXT NOT NULL DEFAULT '',
+                key_type TEXT NOT NULL DEFAULT 'both',
+                status TEXT NOT NULL DEFAULT 'active',
+                max_guilds INTEGER NOT NULL DEFAULT 1,
+                max_instances INTEGER NOT NULL DEFAULT 1,
+                features_json TEXT NOT NULL,
+                expires_at REAL NULL,
+                created_at REAL NOT NULL,
+                created_by INTEGER NOT NULL,
+                revoked_at REAL NULL,
+                last_used_at REAL NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS license_guilds (
+                guild_id TEXT PRIMARY KEY,
+                license_id TEXT NOT NULL REFERENCES license_keys(id) ON DELETE CASCADE,
+                mode TEXT NOT NULL,
+                instance_id TEXT NULL,
+                guild_name TEXT NOT NULL DEFAULT '',
+                member_count INTEGER NOT NULL DEFAULT 0,
+                icon_url TEXT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                feature_overrides_json TEXT NOT NULL DEFAULT '{}',
+                force_leave INTEGER NOT NULL DEFAULT 0,
+                activated_at REAL NOT NULL,
+                last_seen_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_license_guilds_license
+                ON license_guilds(license_id);
+
+            CREATE TABLE IF NOT EXISTS license_instances (
+                instance_id TEXT PRIMARY KEY,
+                license_id TEXT NOT NULL REFERENCES license_keys(id) ON DELETE CASCADE,
+                bot_user_id TEXT NULL,
+                bot_username TEXT NOT NULL DEFAULT '',
+                bot_version TEXT NOT NULL DEFAULT '',
+                host_label TEXT NOT NULL DEFAULT '',
+                last_ip TEXT NOT NULL DEFAULT '',
+                guild_count INTEGER NOT NULL DEFAULT 0,
+                uptime_seconds REAL NOT NULL DEFAULT 0,
+                first_seen_at REAL NOT NULL,
+                last_heartbeat_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_license_instances_license
+                ON license_instances(license_id);
+
+            CREATE TABLE IF NOT EXISTS license_guild_snapshots (
+                guild_id TEXT PRIMARY KEY,
+                license_id TEXT NOT NULL REFERENCES license_keys(id) ON DELETE CASCADE,
+                config_ciphertext TEXT NOT NULL,
+                pending_override_ciphertext TEXT NULL,
+                override_revision INTEGER NOT NULL DEFAULT 0,
+                applied_revision INTEGER NOT NULL DEFAULT 0,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_license_snapshots_license
+                ON license_guild_snapshots(license_id);
+
+            CREATE TABLE IF NOT EXISTS license_usage_daily (
+                day_utc TEXT NOT NULL,
+                license_id TEXT NOT NULL,
+                guild_id TEXT NOT NULL,
+                command_name TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (day_utc, license_id, guild_id, command_name)
+            );
+            CREATE INDEX IF NOT EXISTS idx_license_usage_license_day
+                ON license_usage_daily(license_id, day_utc);
+            CREATE INDEX IF NOT EXISTS idx_license_usage_guild_day
+                ON license_usage_daily(guild_id, day_utc);
+
+            CREATE TABLE IF NOT EXISTS license_audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp REAL NOT NULL,
+                actor TEXT NOT NULL,
+                action TEXT NOT NULL,
+                license_id TEXT NULL,
+                guild_id TEXT NULL,
+                details_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE INDEX IF NOT EXISTS idx_license_audit_license
+                ON license_audit_log(license_id, timestamp DESC);
+            CREATE INDEX IF NOT EXISTS idx_license_audit_guild
+                ON license_audit_log(guild_id, timestamp DESC);
             """
         )
         self._conn.commit()
@@ -729,6 +820,722 @@ class BotDatabase:
                 (guild_id, feed_type, last_seen_key, time.time()),
             )
             self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Licensing & Owner Control Plane
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_license_key(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            features = json.loads(row["features_json"])
+        except (TypeError, json.JSONDecodeError):
+            features = {}
+        return {
+            "id": str(row["id"]),
+            "key_hash": str(row["key_hash"]),
+            "key_prefix": str(row["key_prefix"]),
+            "label": str(row["label"]),
+            "notes": str(row["notes"]),
+            "key_type": str(row["key_type"]),
+            "status": str(row["status"]),
+            "max_guilds": int(row["max_guilds"]),
+            "max_instances": int(row["max_instances"]),
+            "features": features if isinstance(features, dict) else {},
+            "expires_at": float(row["expires_at"]) if row["expires_at"] is not None else None,
+            "created_at": float(row["created_at"]),
+            "created_by": int(row["created_by"]),
+            "revoked_at": float(row["revoked_at"]) if row["revoked_at"] is not None else None,
+            "last_used_at": float(row["last_used_at"]) if row["last_used_at"] is not None else None,
+        }
+
+    @staticmethod
+    def _row_to_license_guild(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            overrides = json.loads(row["feature_overrides_json"])
+        except (TypeError, json.JSONDecodeError):
+            overrides = {}
+        return {
+            "guild_id": str(row["guild_id"]),
+            "license_id": str(row["license_id"]),
+            "mode": str(row["mode"]),
+            "instance_id": str(row["instance_id"]) if row["instance_id"] is not None else None,
+            "guild_name": str(row["guild_name"]),
+            "member_count": int(row["member_count"]),
+            "icon_url": str(row["icon_url"]) if row["icon_url"] is not None else None,
+            "enabled": bool(row["enabled"]),
+            "feature_overrides": overrides if isinstance(overrides, dict) else {},
+            "force_leave": bool(row["force_leave"]),
+            "activated_at": float(row["activated_at"]),
+            "last_seen_at": float(row["last_seen_at"]),
+        }
+
+    @staticmethod
+    def _row_to_license_instance(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "instance_id": str(row["instance_id"]),
+            "license_id": str(row["license_id"]),
+            "bot_user_id": str(row["bot_user_id"]) if row["bot_user_id"] is not None else None,
+            "bot_username": str(row["bot_username"]),
+            "bot_version": str(row["bot_version"]),
+            "host_label": str(row["host_label"]),
+            "last_ip": str(row["last_ip"]),
+            "guild_count": int(row["guild_count"]),
+            "uptime_seconds": float(row["uptime_seconds"]),
+            "first_seen_at": float(row["first_seen_at"]),
+            "last_heartbeat_at": float(row["last_heartbeat_at"]),
+        }
+
+    def create_license_key(
+        self,
+        *,
+        license_id: str,
+        key_hash: str,
+        key_prefix: str,
+        label: str,
+        notes: str,
+        key_type: str,
+        max_guilds: int,
+        max_instances: int,
+        features: dict[str, bool],
+        expires_at: float | None,
+        created_by: int,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        ts = time.time() if now is None else now
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO license_keys (
+                    id, key_hash, key_prefix, label, notes, key_type, status,
+                    max_guilds, max_instances, features_json, expires_at,
+                    created_at, created_by
+                ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    license_id,
+                    key_hash,
+                    key_prefix,
+                    label,
+                    notes,
+                    key_type,
+                    max(1, int(max_guilds)),
+                    max(1, int(max_instances)),
+                    json.dumps(features),
+                    expires_at,
+                    ts,
+                    int(created_by),
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM license_keys WHERE id = ?", (license_id,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_license_key(row)
+
+    def get_license_key_by_id(self, license_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM license_keys WHERE id = ?", (license_id,)
+            ).fetchone()
+        return self._row_to_license_key(row) if row is not None else None
+
+    def get_license_key_by_hash(self, key_hash: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM license_keys WHERE key_hash = ?", (key_hash,)
+            ).fetchone()
+        return self._row_to_license_key(row) if row is not None else None
+
+    def list_license_keys(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM license_keys ORDER BY created_at DESC"
+            ).fetchall()
+        return [self._row_to_license_key(r) for r in rows]
+
+    def update_license_key(
+        self,
+        license_id: str,
+        *,
+        label: str,
+        notes: str,
+        key_type: str,
+        max_guilds: int,
+        max_instances: int,
+        features: dict[str, bool],
+        expires_at: float | None,
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE license_keys
+                SET label = ?, notes = ?, key_type = ?, max_guilds = ?,
+                    max_instances = ?, features_json = ?, expires_at = ?
+                WHERE id = ?
+                """,
+                (
+                    label,
+                    notes,
+                    key_type,
+                    max(1, int(max_guilds)),
+                    max(1, int(max_instances)),
+                    json.dumps(features),
+                    expires_at,
+                    license_id,
+                ),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                return None
+            row = self._conn.execute(
+                "SELECT * FROM license_keys WHERE id = ?", (license_id,)
+            ).fetchone()
+        return self._row_to_license_key(row) if row is not None else None
+
+    def set_license_key_status(
+        self,
+        license_id: str,
+        status: str,
+        *,
+        revoked_at: float | None = None,
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE license_keys SET status = ?, revoked_at = ? WHERE id = ?",
+                (status, revoked_at, license_id),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                return None
+            row = self._conn.execute(
+                "SELECT * FROM license_keys WHERE id = ?", (license_id,)
+            ).fetchone()
+        return self._row_to_license_key(row) if row is not None else None
+
+    def touch_license_key_last_used(
+        self, license_id: str, now: float | None = None
+    ) -> None:
+        ts = time.time() if now is None else now
+        with self._lock:
+            self._conn.execute(
+                "UPDATE license_keys SET last_used_at = ? WHERE id = ?",
+                (ts, license_id),
+            )
+            self._conn.commit()
+
+    def delete_license_key(self, license_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM license_keys WHERE id = ?", (license_id,)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def upsert_license_guild(
+        self,
+        *,
+        guild_id: str,
+        license_id: str,
+        mode: str,
+        instance_id: str | None = None,
+        guild_name: str = "",
+        member_count: int = 0,
+        icon_url: str | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        ts = time.time() if now is None else now
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO license_guilds (
+                    guild_id, license_id, mode, instance_id, guild_name,
+                    member_count, icon_url, enabled, feature_overrides_json,
+                    force_leave, activated_at, last_seen_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, '{}', 0, ?, ?)
+                ON CONFLICT(guild_id) DO UPDATE SET
+                    license_id = excluded.license_id,
+                    mode = excluded.mode,
+                    instance_id = excluded.instance_id,
+                    guild_name = CASE WHEN excluded.guild_name != '' THEN excluded.guild_name ELSE license_guilds.guild_name END,
+                    member_count = CASE WHEN excluded.member_count > 0 THEN excluded.member_count ELSE license_guilds.member_count END,
+                    icon_url = COALESCE(excluded.icon_url, license_guilds.icon_url),
+                    last_seen_at = excluded.last_seen_at
+                """,
+                (
+                    str(guild_id),
+                    license_id,
+                    mode,
+                    instance_id,
+                    guild_name,
+                    int(member_count),
+                    icon_url,
+                    ts,
+                    ts,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM license_guilds WHERE guild_id = ?", (str(guild_id),)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_license_guild(row)
+
+    def get_license_guild(self, guild_id: str | int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM license_guilds WHERE guild_id = ?", (str(guild_id),)
+            ).fetchone()
+        return self._row_to_license_guild(row) if row is not None else None
+
+    def list_license_guilds(
+        self, *, license_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if license_id is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM license_guilds WHERE license_id = ? ORDER BY last_seen_at DESC",
+                    (license_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM license_guilds ORDER BY last_seen_at DESC"
+                ).fetchall()
+        return [self._row_to_license_guild(r) for r in rows]
+
+    def count_license_guilds(self, license_id: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM license_guilds WHERE license_id = ?",
+                (license_id,),
+            ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    def update_license_guild_access(
+        self,
+        guild_id: str | int,
+        *,
+        enabled: bool,
+        feature_overrides: dict[str, bool],
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE license_guilds
+                SET enabled = ?, feature_overrides_json = ?
+                WHERE guild_id = ?
+                """,
+                (1 if enabled else 0, json.dumps(feature_overrides), str(guild_id)),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                return None
+            row = self._conn.execute(
+                "SELECT * FROM license_guilds WHERE guild_id = ?", (str(guild_id),)
+            ).fetchone()
+        return self._row_to_license_guild(row) if row is not None else None
+
+    def set_license_guild_force_leave(
+        self, guild_id: str | int, force_leave: bool
+    ) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE license_guilds SET force_leave = ? WHERE guild_id = ?",
+                (1 if force_leave else 0, str(guild_id)),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def delete_license_guild(self, guild_id: str | int) -> bool:
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM license_guild_snapshots WHERE guild_id = ?",
+                (str(guild_id),),
+            )
+            cur = self._conn.execute(
+                "DELETE FROM license_guilds WHERE guild_id = ?", (str(guild_id),)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def upsert_license_instance(
+        self,
+        *,
+        instance_id: str,
+        license_id: str,
+        bot_user_id: str | None = None,
+        bot_username: str = "",
+        bot_version: str = "",
+        host_label: str = "",
+        last_ip: str = "",
+        guild_count: int = 0,
+        uptime_seconds: float = 0.0,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        ts = time.time() if now is None else now
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO license_instances (
+                    instance_id, license_id, bot_user_id, bot_username,
+                    bot_version, host_label, last_ip, guild_count,
+                    uptime_seconds, first_seen_at, last_heartbeat_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(instance_id) DO UPDATE SET
+                    license_id = excluded.license_id,
+                    bot_user_id = COALESCE(excluded.bot_user_id, license_instances.bot_user_id),
+                    bot_username = CASE WHEN excluded.bot_username != '' THEN excluded.bot_username ELSE license_instances.bot_username END,
+                    bot_version = CASE WHEN excluded.bot_version != '' THEN excluded.bot_version ELSE license_instances.bot_version END,
+                    host_label = CASE WHEN excluded.host_label != '' THEN excluded.host_label ELSE license_instances.host_label END,
+                    last_ip = CASE WHEN excluded.last_ip != '' THEN excluded.last_ip ELSE license_instances.last_ip END,
+                    guild_count = excluded.guild_count,
+                    uptime_seconds = excluded.uptime_seconds,
+                    last_heartbeat_at = excluded.last_heartbeat_at
+                """,
+                (
+                    instance_id,
+                    license_id,
+                    bot_user_id,
+                    bot_username,
+                    bot_version,
+                    host_label,
+                    last_ip,
+                    int(guild_count),
+                    float(uptime_seconds),
+                    ts,
+                    ts,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM license_instances WHERE instance_id = ?",
+                (instance_id,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_license_instance(row)
+
+    def list_license_instances(
+        self, *, license_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if license_id is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM license_instances WHERE license_id = ? ORDER BY last_heartbeat_at DESC",
+                    (license_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM license_instances ORDER BY last_heartbeat_at DESC"
+                ).fetchall()
+        return [self._row_to_license_instance(r) for r in rows]
+
+    def upsert_license_guild_snapshot(
+        self,
+        *,
+        guild_id: str | int,
+        license_id: str,
+        config_ciphertext: str,
+        now: float | None = None,
+    ) -> None:
+        ts = time.time() if now is None else now
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO license_guild_snapshots (
+                    guild_id, license_id, config_ciphertext, updated_at
+                ) VALUES (?, ?, ?, ?)
+                ON CONFLICT(guild_id) DO UPDATE SET
+                    license_id = excluded.license_id,
+                    config_ciphertext = excluded.config_ciphertext,
+                    updated_at = excluded.updated_at
+                """,
+                (str(guild_id), license_id, config_ciphertext, ts),
+            )
+            self._conn.commit()
+
+    def get_license_guild_snapshot(self, guild_id: str | int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM license_guild_snapshots WHERE guild_id = ?",
+                (str(guild_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "guild_id": str(row["guild_id"]),
+            "license_id": str(row["license_id"]),
+            "config_ciphertext": str(row["config_ciphertext"]),
+            "pending_override_ciphertext": (
+                str(row["pending_override_ciphertext"])
+                if row["pending_override_ciphertext"] is not None
+                else None
+            ),
+            "override_revision": int(row["override_revision"]),
+            "applied_revision": int(row["applied_revision"]),
+            "updated_at": float(row["updated_at"]),
+        }
+
+    def set_license_guild_override(
+        self,
+        *,
+        guild_id: str | int,
+        license_id: str,
+        override_ciphertext: str,
+        now: float | None = None,
+    ) -> int:
+        ts = time.time() if now is None else now
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT override_revision FROM license_guild_snapshots WHERE guild_id = ?",
+                (str(guild_id),),
+            ).fetchone()
+            next_rev = (int(existing["override_revision"]) + 1) if existing is not None else 1
+            if existing is not None:
+                self._conn.execute(
+                    """
+                    UPDATE license_guild_snapshots
+                    SET config_ciphertext = ?,
+                        pending_override_ciphertext = ?,
+                        override_revision = ?,
+                        updated_at = ?
+                    WHERE guild_id = ?
+                    """,
+                    (override_ciphertext, override_ciphertext, next_rev, ts, str(guild_id)),
+                )
+            else:
+                self._conn.execute(
+                    """
+                    INSERT INTO license_guild_snapshots (
+                        guild_id, license_id, config_ciphertext,
+                        pending_override_ciphertext, override_revision,
+                        applied_revision, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 0, ?)
+                    """,
+                    (
+                        str(guild_id),
+                        license_id,
+                        override_ciphertext,
+                        override_ciphertext,
+                        next_rev,
+                        ts,
+                    ),
+                )
+            self._conn.commit()
+            return next_rev
+
+    def mark_license_guild_override_applied(
+        self, guild_id: str | int, applied_revision: int
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE license_guild_snapshots
+                SET applied_revision = MAX(applied_revision, ?),
+                    pending_override_ciphertext = CASE
+                        WHEN ? >= override_revision THEN NULL
+                        ELSE pending_override_ciphertext
+                    END
+                WHERE guild_id = ?
+                """,
+                (int(applied_revision), int(applied_revision), str(guild_id)),
+            )
+            self._conn.commit()
+
+    def increment_license_usage_batch(
+        self,
+        *,
+        day_utc: str,
+        license_id: str,
+        guild_id: str | int,
+        counts: dict[str, int],
+    ) -> None:
+        if not counts:
+            return
+        with self._lock:
+            for cmd_name, delta in counts.items():
+                if not cmd_name or delta <= 0:
+                    continue
+                self._conn.execute(
+                    """
+                    INSERT INTO license_usage_daily (day_utc, license_id, guild_id, command_name, count)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(day_utc, license_id, guild_id, command_name)
+                    DO UPDATE SET count = count + excluded.count
+                    """,
+                    (day_utc, license_id, str(guild_id), str(cmd_name)[:80], int(delta)),
+                )
+            self._conn.commit()
+
+    def get_license_usage_totals(
+        self,
+        *,
+        license_id: str | None = None,
+        guild_id: str | int | None = None,
+        since_day_utc: str | None = None,
+    ) -> int:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if license_id is not None:
+            clauses.append("license_id = ?")
+            params.append(license_id)
+        if guild_id is not None:
+            clauses.append("guild_id = ?")
+            params.append(str(guild_id))
+        if since_day_utc is not None:
+            clauses.append("day_utc >= ?")
+            params.append(since_day_utc)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT COALESCE(SUM(count), 0) AS total FROM license_usage_daily {where}",
+                params,
+            ).fetchone()
+        return int(row["total"]) if row is not None else 0
+
+    def get_license_usage_by_command(
+        self,
+        *,
+        license_id: str | None = None,
+        guild_id: str | int | None = None,
+        since_day_utc: str | None = None,
+        limit: int = 25,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if license_id is not None:
+            clauses.append("license_id = ?")
+            params.append(license_id)
+        if guild_id is not None:
+            clauses.append("guild_id = ?")
+            params.append(str(guild_id))
+        if since_day_utc is not None:
+            clauses.append("day_utc >= ?")
+            params.append(since_day_utc)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT command_name, SUM(count) AS total
+                FROM license_usage_daily
+                {where}
+                GROUP BY command_name
+                ORDER BY total DESC, command_name ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [
+            {"command_name": str(r["command_name"]), "count": int(r["total"])}
+            for r in rows
+        ]
+
+    def get_license_usage_by_license(
+        self, *, since_day_utc: str | None = None
+    ) -> dict[str, int]:
+        with self._lock:
+            if since_day_utc is not None:
+                rows = self._conn.execute(
+                    "SELECT license_id, SUM(count) AS total FROM license_usage_daily WHERE day_utc >= ? GROUP BY license_id",
+                    (since_day_utc,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT license_id, SUM(count) AS total FROM license_usage_daily GROUP BY license_id"
+                ).fetchall()
+        return {str(r["license_id"]): int(r["total"]) for r in rows}
+
+    def get_license_usage_by_guild(
+        self,
+        *,
+        license_id: str | None = None,
+        since_day_utc: str | None = None,
+    ) -> dict[str, int]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if license_id is not None:
+            clauses.append("license_id = ?")
+            params.append(license_id)
+        if since_day_utc is not None:
+            clauses.append("day_utc >= ?")
+            params.append(since_day_utc)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT guild_id, SUM(count) AS total FROM license_usage_daily {where} GROUP BY guild_id",
+                params,
+            ).fetchall()
+        return {str(r["guild_id"]): int(r["total"]) for r in rows}
+
+    def add_license_audit(
+        self,
+        *,
+        actor: str,
+        action: str,
+        license_id: str | None = None,
+        guild_id: str | int | None = None,
+        details: dict[str, Any] | None = None,
+        now: float | None = None,
+    ) -> None:
+        ts = time.time() if now is None else now
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO license_audit_log (timestamp, actor, action, license_id, guild_id, details_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ts,
+                    str(actor),
+                    str(action),
+                    license_id,
+                    str(guild_id) if guild_id is not None else None,
+                    json.dumps(details or {}),
+                ),
+            )
+            self._conn.commit()
+
+    def list_license_audit(
+        self,
+        *,
+        license_id: str | None = None,
+        guild_id: str | int | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if license_id is not None:
+            clauses.append("license_id = ?")
+            params.append(license_id)
+        if guild_id is not None:
+            clauses.append("guild_id = ?")
+            params.append(str(guild_id))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM license_audit_log {where} ORDER BY timestamp DESC, id DESC LIMIT ?",
+                params,
+            ).fetchall()
+        result: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                details = json.loads(r["details_json"])
+            except (TypeError, json.JSONDecodeError):
+                details = {}
+            result.append(
+                {
+                    "id": int(r["id"]),
+                    "timestamp": float(r["timestamp"]),
+                    "actor": str(r["actor"]),
+                    "action": str(r["action"]),
+                    "license_id": str(r["license_id"]) if r["license_id"] is not None else None,
+                    "guild_id": str(r["guild_id"]) if r["guild_id"] is not None else None,
+                    "details": details if isinstance(details, dict) else {},
+                }
+            )
+        return result
 
     # ------------------------------------------------------------------
     # Async offload convenience

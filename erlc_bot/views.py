@@ -351,6 +351,12 @@ class VoteButton(
 
     async def callback(self, interaction: discord.Interaction) -> None:
         bot: ErlcBot = interaction.client  # type: ignore[assignment]
+        license_gate = getattr(bot, "license", None)
+        if license_gate is not None:
+            decision = license_gate.check_guild_access(self.guild_id, feature="sessions")
+            if not decision.allowed:
+                await interaction.response.send_message(decision.reason, ephemeral=True)
+                return
         await bot.handle_vote_interaction(interaction, self.guild_id)
 
 
