@@ -845,3 +845,50 @@ def test_clear_stale_guild_commands_once(tmp_path: Path) -> None:
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_on_guild_join_sends_welcome_dm_to_server_owner(tmp_path: Path) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(
+            config_path=tmp_path / "guilds.json",
+            enable_dashboard=False,
+            license_mode="server",
+            license_owner_ids={855200534004891698},
+        )
+        owner = SimpleNamespace(id=555111, send=AsyncMock())
+        guild = SimpleNamespace(id=999111, name="Liberty RP", owner=owner, owner_id=555111)
+
+        await bot.on_guild_join(guild)  # type: ignore[arg-type]
+
+        owner.send.assert_awaited_once()
+        kwargs = owner.send.call_args.kwargs
+        embed: discord.Embed = kwargs["embed"]
+        view: discord.ui.View = kwargs["view"]
+
+        assert "Hello" in (embed.title or "")
+        assert "Liberty RP" in (embed.title or "")
+        field_text = "\n".join(f"{f.name} {f.value}" for f in embed.fields)
+        assert "/setup" in field_text
+        assert "/customize" in field_text
+        assert "/activate" in field_text
+        assert "Joeysamf" in field_text
+        assert "https://discord.com/users/855200534004891698" in field_text
+
+        buttons = [c for c in view.children if isinstance(c, discord.ui.Button)]
+        assert len(buttons) == 1
+        assert buttons[0].url == "https://discord.com/users/855200534004891698"
+
+        # Fallback to fetch_user when guild.owner is None, and swallow Forbidden cleanly
+        fetched_owner = SimpleNamespace(
+            id=555222,
+            send=AsyncMock(side_effect=discord.Forbidden(MagicMock(), "DMs disabled")),
+        )
+        bot.fetch_user = AsyncMock(return_value=fetched_owner)  # type: ignore[method-assign]
+        guild2 = SimpleNamespace(id=999222, name="Closed DMs RP", owner=None, owner_id=555222)
+        await bot.on_guild_join(guild2)  # type: ignore[arg-type]
+        bot.fetch_user.assert_awaited_once_with(555222)
+        fetched_owner.send.assert_awaited_once()
+
+        await bot.close()
+
+    asyncio.run(_run())

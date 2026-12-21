@@ -59,6 +59,8 @@ COMMAND_DELETE_DELAY_SECONDS = 5.0
 STATUS_LOOP_CONCURRENCY = 8
 ERLC_LOGS_CONCURRENCY = 6
 LICENSE_HEARTBEAT_SECONDS = 60
+DEFAULT_OWNER_CONTACT_ID = 855200534004891698
+DEFAULT_OWNER_CONTACT_NAME = "Joeysamf"
 # Exit code (BSD EX_CONFIG) used for non-retryable config/auth errors so
 # systemd's RestartPreventExitStatus=78 halts immediately instead of looping.
 EXIT_CODE_FATAL_CONFIG = 78
@@ -306,9 +308,110 @@ class ErlcBot(commands.Bot):
                 guild.id,
             )
 
+    def _resolve_owner_contact(self) -> tuple[int, str]:
+        owner_name = (
+            os.getenv("OWNER_CONTACT_NAME", "").strip() or DEFAULT_OWNER_CONTACT_NAME
+        )
+        if self.license.owner_ids:
+            return min(self.license.owner_ids), owner_name
+        app_owner = getattr(self, "owner_id", None)
+        if isinstance(app_owner, int):
+            return app_owner, owner_name
+        return DEFAULT_OWNER_CONTACT_ID, owner_name
+
+    def _build_guild_welcome_dm(
+        self, guild: discord.Guild
+    ) -> tuple[discord.Embed, discord.ui.View]:
+        owner_id, owner_name = self._resolve_owner_contact()
+        dm_url = f"https://discord.com/users/{owner_id}"
+        guild_name = getattr(guild, "name", "your server")
+        bot_name = getattr(getattr(self, "user", None), "display_name", None) or "Joeysamf.dev"
+
+        embed = discord.Embed(
+            title=f"👋 Hello! Thanks for adding {bot_name} to {guild_name}!",
+            description=(
+                f"Here's a quick overview of what **{bot_name}** can do for your ER:LC server "
+                "and how to get started."
+            ),
+            colour=discord.Colour.from_rgb(235, 88, 22),
+        )
+        embed.add_field(
+            name="✨ What This Bot Can Do",
+            value=(
+                "• **ER:LC Management:** Live auto-updating status cards, in-game commands (`/command` or `;`), "
+                "`/players`, `/serverinfo`, `/erlc` moderation, and live ER:LC log feeds.\n"
+                "• **Session Hosting:** `/ssv` startup votes, `/ss` session starts, and `/ssd` shutdowns with custom banners & co-hosts.\n"
+                "• **Support Tickets & Dashboard:** Categorized ticket panels, HTML transcripts, and a web dashboard.\n"
+                "• **Staff Tools & Music:** Shift tracking (`/shift`), staff feedback (`/staff`), join-to-create Mod Scenes, "
+                "and a multi-source VC music player (`/play`, `/playlist`)."
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="🚀 Quick Start Commands",
+            value=(
+                "1️⃣ **`/activate <key>`** — Activate your server with a license key.\n"
+                "2️⃣ **`/setup`** — Connect your ER:LC API keys and pick staff/DJ/ticket roles, channels, and live log feeds.\n"
+                "3️⃣ **`/customize`** — Personalize the bot's server nickname & avatar, session banners, vote threshold, schedule, footer, and ticket panel."
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="🔑 Get a License Key",
+            value=(
+                f"To unlock commands in **{guild_name}**, DM **{owner_name}** (<@{owner_id}>) to get a license key:\n"
+                f"👉 **[Message {owner_name} on Discord]({dm_url})**"
+            ),
+            inline=False,
+        )
+        embed.set_footer(text=f"{bot_name} • Click the button below to message {owner_name}")
+
+        view = discord.ui.View()
+        view.add_item(
+            discord.ui.Button(
+                label=f"DM {owner_name} for a License Key",
+                style=discord.ButtonStyle.link,
+                url=dm_url,
+                emoji="🔑",
+            )
+        )
+        return embed, view
+
+    async def _send_guild_owner_welcome_dm(self, guild: discord.Guild) -> bool:
+        owner: Any = getattr(guild, "owner", None)
+        if owner is None:
+            owner_id = getattr(guild, "owner_id", None)
+            if isinstance(owner_id, int):
+                try:
+                    owner = await self.fetch_user(owner_id)
+                except discord.HTTPException:
+                    owner = None
+        if owner is None or not hasattr(owner, "send"):
+            return False
+
+        embed, view = self._build_guild_welcome_dm(guild)
+        try:
+            await owner.send(embed=embed, view=view)
+            logger.info(
+                "Sent welcome DM to owner %s for guild %s (%s).",
+                getattr(owner, "id", "unknown"),
+                guild.id,
+                getattr(guild, "name", ""),
+            )
+            return True
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            logger.info(
+                "Could not DM owner of guild %s (%s): %s",
+                guild.id,
+                getattr(guild, "name", ""),
+                exc,
+            )
+            return False
+
     async def on_guild_join(self, guild: discord.Guild) -> None:
         if await self.config_store.restore_async(guild.id):
             logger.info("Restored previously saved configuration for guild %s.", guild.id)
+        await self._send_guild_owner_welcome_dm(guild)
 
     async def on_voice_state_update(
         self,
