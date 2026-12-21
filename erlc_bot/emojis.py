@@ -10,6 +10,23 @@ logger = logging.getLogger(__name__)
 
 _APP_EMOJIS: dict[str, discord.PartialEmoji] = {}
 
+_EMOJI_ALIASES: dict[str, tuple[str, ...]] = {
+    "thumbsup": ("whitethumbsup", "thumbsup"),
+    "thumbsdown": ("whitethumbsdown", "thumbsdown"),
+}
+
+
+def _lookup_emoji(name: str) -> discord.PartialEmoji | None:
+    key = name.strip().lower()
+    direct = _APP_EMOJIS.get(key)
+    if direct is not None:
+        return direct
+    for alias in _EMOJI_ALIASES.get(key, ()):
+        found = _APP_EMOJIS.get(alias)
+        if found is not None:
+            return found
+    return None
+
 
 def set_application_emojis(emojis: Iterable[Any]) -> int:
     """Replace the in-memory registry of Discord Application Emojis."""
@@ -61,7 +78,7 @@ async def load_application_emojis(client: Any) -> int:
 
 def em(name: str, fallback: str) -> str:
     """Return ``<:Name:ID>`` markup for a loaded Application Emoji, or ``fallback``."""
-    partial = _APP_EMOJIS.get(name.strip().lower())
+    partial = _lookup_emoji(name)
     if partial is not None:
         return str(partial)
     return fallback
@@ -85,7 +102,7 @@ def btn_emoji(
     name: str, fallback: str | None = None
 ) -> discord.PartialEmoji | str | None:
     """Return a ``PartialEmoji`` for Discord buttons/select options, or ``fallback``."""
-    partial = _APP_EMOJIS.get(name.strip().lower())
+    partial = _lookup_emoji(name)
     if partial is not None:
         return partial
     return fallback

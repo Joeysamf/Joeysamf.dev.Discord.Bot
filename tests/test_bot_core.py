@@ -1116,8 +1116,8 @@ def test_application_emojis_dynamic_registry_and_views() -> None:
                     return_value=[
                         SimpleNamespace(name="Checkmark", id=1001, animated=False),
                         SimpleNamespace(name="Failure", id=1002, animated=False),
-                        SimpleNamespace(name="Thumbsup", id=1003, animated=False),
-                        SimpleNamespace(name="Thumbsdown", id=1004, animated=False),
+                        SimpleNamespace(name="Whitethumbsup", id=1003, animated=False),
+                        SimpleNamespace(name="Whitethumbsdown", id=1004, animated=False),
                         SimpleNamespace(name="Holdinghands", id=1005, animated=False),
                         SimpleNamespace(name="Nowifi", id=1006, animated=False),
                         SimpleNamespace(name="Headset", id=1007, animated=False),
@@ -1131,10 +1131,10 @@ def test_application_emojis_dynamic_registry_and_views() -> None:
             assert em("checkmark", "✅") == "<:Checkmark:1001>"
             assert em_prefix("nowifi") == "<:Nowifi:1006> "
 
-            # VoteButton uses Thumbsup PartialEmoji
+            # VoteButton uses Whitethumbsup/Thumbsup PartialEmoji
             vote_btn = VoteButton(guild_id=1, votes=3, threshold=10)
             assert isinstance(vote_btn.item.emoji, discord.PartialEmoji)
-            assert vote_btn.item.emoji.name == "Thumbsup"
+            assert vote_btn.item.emoji.name == "Whitethumbsup"
             assert vote_btn.item.emoji.id == 1003
 
             # SpamReportButton uses Thumbsdown PartialEmoji
