@@ -10,7 +10,7 @@ from discord import app_commands
 from erlc_bot.config import GuildConfig
 from erlc_bot.emojis import em
 from erlc_bot.licensing import ALL_FEATURES, FEATURE_LABELS
-from erlc_bot.permissions import is_mod_manager
+from erlc_bot.permissions import is_erlc_mod, is_mod_manager
 from erlc_bot.uploads import save_uploaded_attachment
 from erlc_bot.utils import is_bot_owner
 from erlc_bot.views import (
@@ -157,16 +157,7 @@ def register_admin_commands(bot: ErlcBot) -> None:
     ) -> None:
         assert interaction.guild is not None
         config = bot.config_store.get(interaction.guild.id)
-        user = interaction.user
-        authorized = is_bot_owner(user, bot) or (
-            isinstance(user, discord.Member)
-            and (
-                config.is_authorized(user)
-                if config is not None
-                else user.guild_permissions.manage_guild
-            )
-        )
-        if not authorized:
+        if not is_erlc_mod(interaction.user, config, bot):
             await interaction.response.send_message(
                 "You are not authorized to purge messages.",
                 ephemeral=True,

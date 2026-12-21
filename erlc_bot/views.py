@@ -4567,7 +4567,7 @@ class V4SetupFlowView(ui.View):
         for m in self.reaction_role_mappings:
             try:
                 await sent_msg.add_reaction(m["emoji"])
-            except discord.HTTPException:
+            except (discord.HTTPException, TypeError, ValueError):
                 pass
 
         cfg = self.build_config()
