@@ -240,6 +240,10 @@ class GuildConfig:
     server_name: str | None = None
     game_icon_url: str | None = None
     feedback_channel_id: int | None = None
+    feedback_panel_channel_id: int | None = None
+    feedback_panel_message_id: int | None = None
+    ticket_panel_channel_id: int | None = None
+    ticket_panel_message_id: int | None = None
     ticket_category_id: int | None = None
     ticket_general_category_id: int | None = None
     ticket_ia_category_id: int | None = None
@@ -327,6 +331,18 @@ class GuildConfig:
             server_name=_as_optional_str(data.get("server_name")),
             game_icon_url=_as_optional_str(data.get("game_icon_url")),
             feedback_channel_id=_as_optional_int(data.get("feedback_channel_id")),
+            feedback_panel_channel_id=_as_optional_int(
+                data.get("feedback_panel_channel_id")
+            ),
+            feedback_panel_message_id=_as_optional_int(
+                data.get("feedback_panel_message_id")
+            ),
+            ticket_panel_channel_id=_as_optional_int(
+                data.get("ticket_panel_channel_id")
+            ),
+            ticket_panel_message_id=_as_optional_int(
+                data.get("ticket_panel_message_id")
+            ),
             ticket_category_id=_as_optional_int(data.get("ticket_category_id")),
             ticket_general_category_id=_as_optional_int(
                 data.get("ticket_general_category_id")
@@ -410,6 +426,10 @@ class GuildConfig:
             "status_footer_text": self.status_footer_text,
             "game_icon_url": self.game_icon_url,
             "feedback_channel_id": self.feedback_channel_id,
+            "feedback_panel_channel_id": self.feedback_panel_channel_id,
+            "feedback_panel_message_id": self.feedback_panel_message_id,
+            "ticket_panel_channel_id": self.ticket_panel_channel_id,
+            "ticket_panel_message_id": self.ticket_panel_message_id,
             "ticket_category_id": self.ticket_category_id,
             "ticket_general_category_id": self.ticket_general_category_id,
             "ticket_ia_category_id": self.ticket_ia_category_id,

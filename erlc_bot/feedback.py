@@ -40,6 +40,7 @@ __all__ = [
     "build_staff_feedback_panel_embed",
     "build_staff_group",
     "build_staff_review_embed",
+    "post_or_update_feedback_panel",
 ]
 
 
@@ -125,6 +126,68 @@ def build_staff_feedback_panel_embed(
     icon_url = _resolve_guild_icon_url(guild, config)
     embed.set_footer(text=PANEL_FOOTER, icon_url=icon_url)
     return embed
+
+
+async def post_or_update_feedback_panel(
+    guild: discord.Guild,
+    config: GuildConfig,
+    channel: discord.abc.Messageable | None = None,
+) -> discord.Message | None:
+    """Post or edit the auto-updating Staff Feedback informational panel embed."""
+    target: Any = channel
+    if target is None:
+        target = _resolve_feedback_channel(
+            guild, getattr(config, "feedback_panel_channel_id", None)
+        )
+    if (
+        target is None
+        or not hasattr(target, "send")
+        or isinstance(target, (discord.CategoryChannel, discord.ForumChannel))
+    ):
+        return None
+
+    embed = build_staff_feedback_panel_embed(guild, config)
+    target_channel_id = getattr(target, "id", None)
+    existing_channel_id = getattr(config, "feedback_panel_channel_id", None)
+    existing_message_id = getattr(config, "feedback_panel_message_id", None)
+    allowed = discord.AllowedMentions.none()
+
+    if (
+        isinstance(existing_message_id, int)
+        and not isinstance(existing_message_id, bool)
+        and (
+            existing_channel_id is None
+            or target_channel_id is None
+            or existing_channel_id == target_channel_id
+        )
+    ):
+        try:
+            if hasattr(target, "get_partial_message"):
+                partial = target.get_partial_message(existing_message_id)
+                edited = await partial.edit(embed=embed, allowed_mentions=allowed)
+                return edited
+            if hasattr(target, "fetch_message"):
+                fetched = await target.fetch_message(existing_message_id)
+                edited = await fetched.edit(embed=embed, allowed_mentions=allowed)
+                return edited
+        except discord.NotFound:
+            config.feedback_panel_message_id = None
+        except discord.HTTPException as exc:
+            logger.warning(
+                "Could not edit Staff Feedback panel message %s in guild %s: %s",
+                existing_message_id,
+                guild.id,
+                exc,
+            )
+            return None
+
+    sent = await target.send(embed=embed, allowed_mentions=allowed)
+    if isinstance(target_channel_id, int) and not isinstance(target_channel_id, bool):
+        config.feedback_panel_channel_id = target_channel_id
+    sent_id = getattr(sent, "id", None)
+    if isinstance(sent_id, int) and not isinstance(sent_id, bool):
+        config.feedback_panel_message_id = sent_id
+    return sent
 
 
 def build_staff_review_embed(
@@ -448,91 +511,6 @@ def build_staff_group(bot: ErlcBot) -> app_commands.Group:
                 f"{em('checkmark', '✅')} Your staff feedback for {staff_member.mention} "
                 f"has been submitted in {channel_mention}."
             )
-        await interaction.response.send_message(confirmation, ephemeral=True)
-
-    @staff_group.command(
-        name="panel",
-        description="Post the Staff Feedback information panel",
-    )
-    @app_commands.describe(
-        channel="Optional channel override (defaults to configured feedback channel or current channel)"
-    )
-    async def panel_cmd(
-        interaction: discord.Interaction,
-        channel: discord.TextChannel | None = None,
-    ) -> None:
-        if interaction.guild is None:
-            await interaction.response.send_message(
-                "This command can only be used in a server.",
-                ephemeral=True,
-            )
-            return
-
-        config = bot.config_store.get(interaction.guild.id)
-        if not _is_staff_authorized(
-            interaction.user, config, bot=bot, require_mod_manager=True
-        ):
-            await interaction.response.send_message(
-                "You are not authorized to post the Staff Feedback panel.",
-                ephemeral=True,
-            )
-            return
-
-        target_channel: Any = channel
-        if target_channel is None:
-            feedback_channel_id = (
-                getattr(config, "feedback_channel_id", None)
-                if config is not None
-                else None
-            )
-            if feedback_channel_id:
-                target_channel = _resolve_feedback_channel(
-                    interaction.guild, feedback_channel_id
-                )
-                if target_channel is None:
-                    await interaction.response.send_message(
-                        "The configured Staff Feedback channel is missing or invalid. Update it in `/setup`.",
-                        ephemeral=True,
-                    )
-                    return
-            else:
-                target_channel = interaction.channel
-
-        if target_channel is None or not hasattr(target_channel, "send"):
-            await interaction.response.send_message(
-                "Cannot post the Staff Feedback panel in this channel.",
-                ephemeral=True,
-            )
-            return
-
-        embed = build_staff_feedback_panel_embed(interaction.guild, config)
-        try:
-            msg = await target_channel.send(
-                embed=embed,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-        except discord.HTTPException as exc:
-            logger.warning(
-                "Could not post Staff Feedback panel in channel %s (guild %s): %s",
-                getattr(target_channel, "id", None),
-                interaction.guild.id,
-                exc,
-            )
-            channel_mention = getattr(target_channel, "mention", "that channel")
-            await interaction.response.send_message(
-                f"Could not post the Staff Feedback panel in {channel_mention}. Check my channel permissions.",
-                ephemeral=True,
-            )
-            return
-
-        jump_url = getattr(msg, "jump_url", None)
-        channel_mention = getattr(target_channel, "mention", "this channel")
-        if jump_url:
-            confirmation = (
-                f"{em('checkmark', '✅')} Posted the [Staff Feedback panel]({jump_url}) in {channel_mention}."
-            )
-        else:
-            confirmation = f"{em('checkmark', '✅')} Posted the Staff Feedback panel in {channel_mention}."
         await interaction.response.send_message(confirmation, ephemeral=True)
 
     return staff_group

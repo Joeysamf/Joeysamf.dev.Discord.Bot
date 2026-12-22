@@ -537,3 +537,111 @@ def test_per_ticket_type_discord_categories(tmp_path: Path, monkeypatch) -> None
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_web_setup_auto_posts_and_auto_updates_ticket_and_feedback_embeds(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
+
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        guild, refs = _make_guild(7001)
+
+        ticket_ch = refs["text_ch"]
+        feedback_ch = refs["news_ch"]
+        ticket_partial = SimpleNamespace(
+            id=8001, edit=AsyncMock(return_value=SimpleNamespace(id=8001))
+        )
+        feedback_partial = SimpleNamespace(
+            id=8002, edit=AsyncMock(return_value=SimpleNamespace(id=8002))
+        )
+        ticket_ch.send = AsyncMock(return_value=SimpleNamespace(id=8001))
+        ticket_ch.get_partial_message = MagicMock(return_value=ticket_partial)
+        feedback_ch.send = AsyncMock(return_value=SimpleNamespace(id=8002))
+        feedback_ch.get_partial_message = MagicMock(return_value=feedback_partial)
+
+        bot.get_guild = MagicMock(side_effect=lambda gid: guild if gid == 7001 else None)  # type: ignore[method-assign]
+        server = TicketDashboardServer(bot, uploads_dir=tmp_path / "uploads")
+        adm_cookie, adm_csrf = _make_session(server, 1001, "ServerAdmin")
+
+        async with TestClient(TestServer(server.app)) as client:
+            # 1. Saving setup with ticket & feedback embed channels posts both automatically
+            r1 = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                json={
+                    "config": {
+                        "enabled_features": ["tickets", "feedback"],
+                        "ticket_panel_channel_id": "501",
+                        "feedback_channel_id": "502",
+                        "feedback_panel_channel_id": "502",
+                    }
+                },
+            )
+            assert r1.status == 200
+            d1 = await r1.json()
+            assert d1["ok"] is True
+            assert "ticket_panel" in d1["applied"]
+            assert "feedback_panel" in d1["applied"]
+            ticket_ch.send.assert_awaited_once()
+            feedback_ch.send.assert_awaited_once()
+
+            cfg = bot.config_store.get(7001)
+            assert cfg is not None
+            assert cfg.ticket_panel_channel_id == 501
+            assert cfg.ticket_panel_message_id == 8001
+            assert cfg.feedback_panel_channel_id == 502
+            assert cfg.feedback_panel_message_id == 8002
+
+            # 2. Re-saving setup edits existing messages in place (no duplicates)
+            r2 = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                json={
+                    "config": {
+                        "ticket_panel_channel_id": "501",
+                        "feedback_panel_channel_id": "502",
+                        "ticket_banner_url": "https://example.com/new-banner.png",
+                    }
+                },
+            )
+            assert r2.status == 200
+            assert ticket_ch.send.await_count == 1
+            assert feedback_ch.send.await_count == 1
+            ticket_partial.edit.assert_awaited_once()
+            feedback_partial.edit.assert_awaited_once()
+
+            # 3. Changing ticket_panel_channel_id resets message ID and posts to new channel
+            feedback_ch.send.reset_mock()
+            feedback_ch.send.return_value = SimpleNamespace(id=8003)
+            r3 = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                json={
+                    "config": {
+                        "ticket_panel_channel_id": "502",
+                    }
+                },
+            )
+            assert r3.status == 200
+            cfg3 = bot.config_store.get(7001)
+            assert cfg3 is not None
+            assert cfg3.ticket_panel_channel_id == 502
+            assert cfg3.ticket_panel_message_id == 8003
+            feedback_ch.send.assert_awaited_once()
+
+            # 4. on_guild_update (server rename/icon change) auto-updates both panels
+            ticket_partial.edit.reset_mock()
+            feedback_partial.edit.reset_mock()
+            before_guild = SimpleNamespace(id=7001, name="Old Name", icon=None)
+            after_guild = SimpleNamespace(id=7001, name="New Name", icon=None)
+            await bot.on_guild_update(before_guild, after_guild)  # type: ignore[arg-type]
+            assert feedback_partial.edit.await_count == 2
+
+        await bot.close()
+
+    asyncio.run(_run())

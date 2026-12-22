@@ -444,37 +444,9 @@ def test_custom_ticket_categories_fallback_and_end_to_end(
         assert affil_role not in create_kwargs["overwrites"]
         assert "<@&401>" in created_ch.send.call_args.kwargs["content"]
 
-        # /ticket panel enforces is_mod_manager when mod_manager_role_ids is set
+        # /ticket panel command has been removed (panel is auto-posted from setup)
         group = build_ticket_group(bot)
-        panel_cmd = group.get_command("panel")
-        assert panel_cmd is not None
-
-        target_ch = SimpleNamespace(
-            id=505,
-            mention="<#505>",
-            send=AsyncMock(return_value=SimpleNamespace(jump_url="https://discord.com/1")),
-        )
-        # Tier 2 Admin denied when Mod Manager role is configured
-        ix_admin = _make_interaction(
-            client=bot,
-            guild=guild,
-            channel=target_ch,
-            user=_make_member(5001, "AdminOnly", role_ids=[20]),
-        )
-        await panel_cmd.callback(ix_admin, None)  # type: ignore[misc]
-        ix_admin.response.send_message.assert_awaited_once()
-        assert "not authorized" in ix_admin.response.send_message.call_args.args[0]
-        target_ch.send.assert_not_awaited()
-
-        # Tier 3 Mod Manager allowed
-        ix_mgr = _make_interaction(
-            client=bot,
-            guild=guild,
-            channel=target_ch,
-            user=_make_member(5002, "ModMgr", role_ids=[30]),
-        )
-        await panel_cmd.callback(ix_mgr, None)  # type: ignore[misc]
-        target_ch.send.assert_awaited_once()
+        assert group.get_command("panel") is None
 
         await bot.close()
 

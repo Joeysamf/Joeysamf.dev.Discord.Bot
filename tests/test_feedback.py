@@ -378,78 +378,50 @@ def test_staff_feedback_command_flow_and_validations(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
-def test_staff_panel_command_auth_and_channel_resolution(tmp_path: Path) -> None:
-    async def _run() -> None:
-        configured_channel = _make_text_channel(channel_id=777)
-        current_channel = _make_text_channel(channel_id=888)
-        override_channel = _make_text_channel(channel_id=999)
+def test_staff_panel_command_removed_and_auto_update_helper(tmp_path: Path) -> None:
+    from erlc_bot.feedback import post_or_update_feedback_panel
 
-        cfg = GuildConfig(allowed_role_ids=[10])
-        setattr(cfg, "feedback_channel_id", 777)
+    async def _run() -> None:
+        panel_channel = _make_text_channel(channel_id=777)
+        partial_msg = SimpleNamespace(id=9999, edit=AsyncMock(return_value=SimpleNamespace(id=9999)))
+        panel_channel.get_partial_message = MagicMock(return_value=partial_msg)
+
+        cfg = GuildConfig(allowed_role_ids=[10], feedback_panel_channel_id=777)
         bot = _make_bot(tmp_path, guild_id=42, config=cfg)
 
+        # /staff panel command has been removed
         group = build_staff_group(bot)  # type: ignore[arg-type]
-        panel_cmd = group.get_command("panel")
-        assert panel_cmd is not None
+        assert group.get_command("panel") is None
 
-        guild = _make_guild(guild_id=42, channels={777: configured_channel})
-        unauthorized = _make_member(user_id=101, name="regular", role_ids=[99])
-        staff = _make_member(user_id=102, name="staff_admin", role_ids=[10])
+        guild = _make_guild(guild_id=42, channels={777: panel_channel})
 
-        # 1. Unauthorized user blocked
-        unauth_inter = _make_interaction(
-            guild=guild, user=unauthorized, channel=current_channel
-        )
-        await panel_cmd.callback(unauth_inter)
-        unauth_inter.response.send_message.assert_awaited_once()
-        assert "not authorized" in unauth_inter.response.send_message.call_args.args[0].lower()
-        configured_channel.send.assert_not_awaited()
-
-        # 2. Authorized user posts to configured feedback_channel_id
-        staff_inter = _make_interaction(
-            guild=guild, user=staff, channel=current_channel
-        )
-        await panel_cmd.callback(staff_inter)
-        configured_channel.send.assert_awaited_once()
-        posted_embed: discord.Embed = configured_channel.send.call_args.kwargs["embed"]
+        # 1. First call posts the embed and stores feedback_panel_message_id
+        sent = await post_or_update_feedback_panel(guild, cfg)
+        assert sent is not None
+        panel_channel.send.assert_awaited_once()
+        posted_embed: discord.Embed = panel_channel.send.call_args.kwargs["embed"]
         assert posted_embed.title == "Staff Feedback"
         assert (
             posted_embed.description
             == '> To leave a feedback on a staff member feel free to use: "/staff feedback"'
         )
         assert posted_embed.footer.text == "Any troll feedback will be marked as spam"
-        staff_inter.response.send_message.assert_awaited_once()
-        assert "https://discord.com/channels/42/777/9999" in staff_inter.response.send_message.call_args.args[0]
-        assert staff_inter.response.send_message.call_args.kwargs["ephemeral"] is True
+        assert cfg.feedback_panel_message_id == 9999
 
-        # 3. When feedback_channel_id is unset, falls back to current channel
-        setattr(cfg, "feedback_channel_id", None)
-        fallback_inter = _make_interaction(
-            guild=guild, user=staff, channel=current_channel
-        )
-        await panel_cmd.callback(fallback_inter)
-        current_channel.send.assert_awaited_once()
-        fallback_inter.response.send_message.assert_awaited_once()
+        # 2. Subsequent call edits existing message in place instead of sending a duplicate
+        await post_or_update_feedback_panel(guild, cfg)
+        partial_msg.edit.assert_awaited_once()
+        assert panel_channel.send.await_count == 1
 
-        # 4. Explicit channel argument overrides default
-        override_inter = _make_interaction(
-            guild=guild, user=staff, channel=current_channel
+        # 3. If message was deleted (NotFound), recreates it and updates stored message ID
+        panel_channel.send.return_value = SimpleNamespace(id=10001)
+        partial_msg.edit.side_effect = discord.NotFound(
+            SimpleNamespace(status=404, reason="Not Found"), "Unknown Message"
         )
-        await panel_cmd.callback(override_inter, override_channel)
-        override_channel.send.assert_awaited_once()
-
-        # 5. Manage Guild user succeeds even when no config exists
-        bot_no_cfg = _make_bot(tmp_path)
-        group_no_cfg = build_staff_group(bot_no_cfg)  # type: ignore[arg-type]
-        panel_no_cfg = group_no_cfg.get_command("panel")
-        assert panel_no_cfg is not None
-        admin = _make_member(user_id=103, name="owner", manage_guild=True)
-        current_channel.send.reset_mock()
-        admin_inter = _make_interaction(
-            guild=guild, user=admin, channel=current_channel
-        )
-        await panel_no_cfg.callback(admin_inter)
-        current_channel.send.assert_awaited_once()
+        reposted = await post_or_update_feedback_panel(guild, cfg)
+        assert reposted is not None
+        assert panel_channel.send.await_count == 2
+        assert cfg.feedback_panel_message_id == 10001
 
     asyncio.run(_run())
 

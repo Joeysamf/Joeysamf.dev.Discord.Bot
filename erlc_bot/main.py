@@ -34,7 +34,11 @@ from erlc_bot.database import BotDatabase
 from erlc_bot.emojis import em, load_application_emojis
 from erlc_bot.erlc_api import ErlcClient
 from erlc_bot.erlc_logs import poll_guild_erlc_logs
-from erlc_bot.feedback import SpamReportButton, build_staff_group
+from erlc_bot.feedback import (
+    SpamReportButton,
+    build_staff_group,
+    post_or_update_feedback_panel,
+)
 from erlc_bot.licensing import (
     EXEMPT_COMMANDS,
     LicenseGate,
@@ -54,6 +58,7 @@ from erlc_bot.tickets import (
     TICKET_DYNAMIC_ITEMS,
     build_escalate_command,
     build_ticket_group,
+    post_or_update_ticket_panel,
 )
 from erlc_bot.transcripts import TranscriptStore
 from erlc_bot.utils import is_bot_owner, resolve_log_channel
@@ -76,6 +81,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "guilds.json"
 STATUS_REFRESH_SECONDS = 30
 ERLC_LOGS_POLL_SECONDS = 45
+PANEL_REFRESH_SECONDS = 600
 COMMAND_DELETE_DELAY_SECONDS = 5.0
 STATUS_LOOP_CONCURRENCY = 8
 ERLC_LOGS_CONCURRENCY = 6
@@ -263,6 +269,8 @@ class ErlcBot(commands.Bot):
             self.status_loop.start()
         if not self.erlc_logs_loop.is_running():
             self.erlc_logs_loop.start()
+        if not self.panel_refresh_loop.is_running():
+            self.panel_refresh_loop.start()
         if not self.license.is_disabled and not self.license_heartbeat_loop.is_running():
             self.license_heartbeat_loop.start()
 
@@ -279,6 +287,8 @@ class ErlcBot(commands.Bot):
             self.status_loop.cancel()
         if self.erlc_logs_loop.is_running():
             self.erlc_logs_loop.cancel()
+        if self.panel_refresh_loop.is_running():
+            self.panel_refresh_loop.cancel()
         if self.license_heartbeat_loop.is_running():
             self.license_heartbeat_loop.cancel()
         for task in list(self._background_tasks):
@@ -806,6 +816,60 @@ class ErlcBot(commands.Bot):
     async def _before_erlc_logs_loop(self) -> None:
         await self.wait_until_ready()
 
+    @tasks.loop(seconds=PANEL_REFRESH_SECONDS)
+    async def panel_refresh_loop(self) -> None:
+        sem = asyncio.Semaphore(STATUS_LOOP_CONCURRENCY)
+
+        async def _refresh_one(guild_id_str: str, config: GuildConfig) -> None:
+            try:
+                guild_id = int(guild_id_str)
+            except ValueError:
+                return
+            async with sem:
+                if config.ticket_panel_channel_id:
+                    try:
+                        await self.refresh_ticket_panel(guild_id, config)
+                    except Exception:
+                        logger.warning(
+                            "Failed auto-updating ticket panel for guild %s",
+                            guild_id,
+                            exc_info=True,
+                        )
+                if config.feedback_panel_channel_id:
+                    try:
+                        await self.refresh_feedback_panel(guild_id, config)
+                    except Exception:
+                        logger.warning(
+                            "Failed auto-updating staff feedback panel for guild %s",
+                            guild_id,
+                            exc_info=True,
+                        )
+
+        targets = [
+            (gid, cfg)
+            for gid, cfg in self.config_store.items()
+            if cfg.ticket_panel_channel_id or cfg.feedback_panel_channel_id
+        ]
+        if targets:
+            await asyncio.gather(*(_refresh_one(gid, cfg) for gid, cfg in targets))
+
+    @panel_refresh_loop.before_loop
+    async def _before_panel_refresh_loop(self) -> None:
+        await self.wait_until_ready()
+
+    async def on_guild_update(
+        self, before: discord.Guild, after: discord.Guild
+    ) -> None:
+        if before.name == after.name and before.icon == after.icon:
+            return
+        config = self.config_store.get(after.id)
+        if config is None:
+            return
+        if config.ticket_panel_channel_id:
+            await self.refresh_ticket_panel(after.id, config)
+        if config.feedback_panel_channel_id:
+            await self.refresh_feedback_panel(after.id, config)
+
     @tasks.loop(seconds=LICENSE_HEARTBEAT_SECONDS)
     async def license_heartbeat_loop(self) -> None:
         try:
@@ -977,10 +1041,64 @@ class ErlcBot(commands.Bot):
                 exc_info=True,
             )
 
-    async def refresh_guild_embeds(
+    async def refresh_ticket_panel(
         self, guild_id: int, config: GuildConfig
+    ) -> bool:
+        """Post or update the auto-updating Ticket Support panel embed for a guild."""
+        if not config.ticket_panel_channel_id:
+            return False
+        if not self.license.check_guild_access(guild_id, feature="tickets").allowed:
+            return False
+        guild = self.get_guild(guild_id)
+        if guild is None:
+            return False
+        prev_msg_id = config.ticket_panel_message_id
+        try:
+            msg = await post_or_update_ticket_panel(guild, config)
+        except discord.HTTPException as exc:
+            logger.warning(
+                "Could not refresh Ticket Support panel for guild %s: %s",
+                guild_id,
+                exc,
+            )
+            return False
+        if config.ticket_panel_message_id != prev_msg_id:
+            await self.config_store.save_async(guild_id)
+        return msg is not None
+
+    async def refresh_feedback_panel(
+        self, guild_id: int, config: GuildConfig
+    ) -> bool:
+        """Post or update the auto-updating Staff Feedback panel embed for a guild."""
+        if not config.feedback_panel_channel_id:
+            return False
+        if not self.license.check_guild_access(guild_id, feature="feedback").allowed:
+            return False
+        guild = self.get_guild(guild_id)
+        if guild is None:
+            return False
+        prev_msg_id = config.feedback_panel_message_id
+        try:
+            msg = await post_or_update_feedback_panel(guild, config)
+        except discord.HTTPException as exc:
+            logger.warning(
+                "Could not refresh Staff Feedback panel for guild %s: %s",
+                guild_id,
+                exc,
+            )
+            return False
+        if config.feedback_panel_message_id != prev_msg_id:
+            await self.config_store.save_async(guild_id)
+        return msg is not None
+
+    async def refresh_guild_embeds(
+        self,
+        guild_id: int,
+        config: GuildConfig,
+        *,
+        include_panels: bool = True,
     ) -> None:
-        """Immediately refresh both the live status panel and active session card after config edits."""
+        """Immediately refresh live status, session, ticket, and feedback embeds after config edits."""
         prefetched: dict[str, Any] | None = None
         if config.has_credentials():
             try:
@@ -1000,6 +1118,11 @@ class ErlcBot(commands.Bot):
         await self.refresh_session_message(
             guild_id, config, prefetched_data=prefetched
         )
+        if include_panels:
+            if config.ticket_panel_channel_id:
+                await self.refresh_ticket_panel(guild_id, config)
+            if config.feedback_panel_channel_id:
+                await self.refresh_feedback_panel(guild_id, config)
 
     async def handle_vote_interaction(
         self, interaction: discord.Interaction, guild_id: int

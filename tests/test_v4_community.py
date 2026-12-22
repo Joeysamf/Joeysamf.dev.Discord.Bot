@@ -621,48 +621,57 @@ def test_autorole_command_group_full_lifecycle_and_permissions() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_build_welcome_embed_default_includes_username_mention_count_and_avatar() -> None:
-    guild = _make_guild(name="Riverside RP", member_count=1234)
-    member = _make_member(
-        501,
-        name="jdoe99",
-        display_name="Deputy Jane",
-        guild=guild,
-        avatar_url="https://cdn.discordapp.com/avatars/501/pfp.png",
-    )
+def test_build_welcome_message_default_plain_text_and_disabled_button() -> None:
+    async def _run() -> None:
+        guild = _make_guild(name="Salt Lake City Roleplay", member_count=32)
+        member = _make_member(
+            501,
+            name="joeysamf",
+            display_name="JoeySamF",
+            guild=guild,
+            avatar_url="https://cdn.discordapp.com/avatars/501/pfp.png",
+        )
 
-    embed = welcome.build_welcome_embed(member)  # type: ignore[arg-type]
+        content, view = welcome.build_welcome_message(member)  # type: ignore[arg-type]
 
-    assert embed.title == "Welcome to Riverside RP!"
-    assert embed.description is not None
-    assert "<@501>" in embed.description
-    assert "Deputy Jane" in embed.description
-    assert "1,234" in embed.description
-    assert embed.thumbnail.url == "https://cdn.discordapp.com/avatars/501/pfp.png"
-    field_values = {f.name: f.value for f in embed.fields}
-    assert "Deputy Jane (@jdoe99)" in (field_values["Member"] or "")
-    assert "1,234" in (field_values["Member Count"] or "")
+        assert content == "Welcome to Salt Lake City Roleplay, <@501>! You're member **#32**."
+        assert view is not None
+        assert len(view.children) == 1
+        btn = view.children[0]
+        assert isinstance(btn, discord.ui.Button)
+        assert btn.label == "Members: 32"
+        assert btn.disabled is True
+        assert btn.style == discord.ButtonStyle.secondary
+
+    asyncio.run(_run())
 
 
-def test_build_welcome_embed_custom_placeholders_and_safe_braces() -> None:
-    guild = _make_guild(name="Metro County", member_count=42)
-    member = _make_member(
-        77,
-        name="alex_rp",
-        display_name="Alex",
-        guild=guild,
-        avatar_url="https://cdn.discordapp.com/avatars/77/a.png",
-    )
-    config = SimpleNamespace(
-        welcome_message="Hey {user} ({username})! Welcome to {server} — member #{member_count}. {unknown} {broken"
-    )
+def test_build_welcome_message_custom_placeholders_and_safe_braces() -> None:
+    async def _run() -> None:
+        guild = _make_guild(name="Metro County", member_count=42)
+        member = _make_member(
+            77,
+            name="alex_rp",
+            display_name="Alex",
+            guild=guild,
+            avatar_url="https://cdn.discordapp.com/avatars/77/a.png",
+        )
+        config = SimpleNamespace(
+            welcome_message="Hey {user} ({username})! Welcome to {server} — member #{member_count}. {unknown} {broken"
+        )
 
-    embed = welcome.build_welcome_embed(member, config)  # type: ignore[arg-type]
+        content, view = welcome.build_welcome_message(member, config)  # type: ignore[arg-type]
 
-    assert embed.description == (
-        "Hey <@77> (Alex)! Welcome to Metro County — member #42. {unknown} {broken"
-    )
-    assert embed.thumbnail.url == "https://cdn.discordapp.com/avatars/77/a.png"
+        assert content == (
+            "Hey <@77> (Alex)! Welcome to Metro County — member #42. {unknown} {broken"
+        )
+        assert view is not None
+        btn = view.children[0]
+        assert isinstance(btn, discord.ui.Button)
+        assert btn.label == "Members: 42"
+        assert btn.disabled is True
+
+    asyncio.run(_run())
 
 
 def test_handle_member_join_welcome_sends_skips_bots_and_handles_errors() -> None:
@@ -675,8 +684,13 @@ def test_handle_member_join_welcome_sends_skips_bots_and_handles_errors() -> Non
         msg = await welcome.handle_member_join_welcome(member, config)  # type: ignore[arg-type]
         assert msg is not None
         assert ch.send.await_count == 1
-        sent_embed = ch.send.call_args.kwargs["embed"]
-        assert sent_embed.thumbnail.url == member.display_avatar.url
+        send_kwargs = ch.send.call_args.kwargs
+        assert "embed" not in send_kwargs
+        assert send_kwargs["content"] == "Welcome to Metro County, <@77>! You're member **#50**."
+        sent_view = send_kwargs["view"]
+        assert isinstance(sent_view, welcome.WelcomeMemberCountView)
+        assert sent_view.children[0].label == "Members: 50"  # type: ignore[attr-defined]
+        assert sent_view.children[0].disabled is True  # type: ignore[attr-defined]
 
         # Skips bots
         bot_member = _make_member(78, guild=guild, bot=True)

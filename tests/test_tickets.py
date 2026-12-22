@@ -612,68 +612,67 @@ def test_close_button_and_slash_close_permissions_and_logging(tmp_path: Path) ->
     asyncio.run(_run())
 
 
-def test_ticket_panel_slash_command(tmp_path: Path) -> None:
+def test_ticket_panel_command_removed_and_auto_update_helper(tmp_path: Path) -> None:
+    from erlc_bot.tickets import post_or_update_ticket_panel
+
     async def _run() -> None:
         bot = ErlcBot(config_path=tmp_path / "guilds.json")
-        cfg = GuildConfig(allowed_role_ids=[100], server_name="Pinal County Roleplay")
+        cfg = GuildConfig(
+            allowed_role_ids=[100],
+            server_name="Pinal County Roleplay",
+            ticket_panel_channel_id=500,
+        )
         bot.config_store.set(42, cfg)
 
         group = build_ticket_group(bot)
         assert group.name == "ticket"
         assert group.guild_only is True
-        panel_cmd = group.get_command("panel")
-        assert panel_cmd is not None
+        assert group.get_command("panel") is None
 
-        guild = SimpleNamespace(id=42, name="PCRP", icon=None)
-        current_channel = SimpleNamespace(
+        partial_msg = SimpleNamespace(
+            id=101,
+            edit=AsyncMock(return_value=SimpleNamespace(id=101)),
+        )
+        panel_channel = SimpleNamespace(
             id=500,
             mention="<#500>",
-            send=AsyncMock(return_value=SimpleNamespace(jump_url="https://discord.com/channels/42/500/1")),
+            send=AsyncMock(
+                return_value=SimpleNamespace(
+                    id=101, jump_url="https://discord.com/channels/42/500/101"
+                )
+            ),
+            get_partial_message=MagicMock(return_value=partial_msg),
         )
-        other_channel = SimpleNamespace(
-            id=501,
-            mention="<#501>",
-            send=AsyncMock(return_value=SimpleNamespace(jump_url="https://discord.com/channels/42/501/2")),
+        guild = SimpleNamespace(
+            id=42,
+            name="PCRP",
+            icon=None,
+            get_channel=MagicMock(side_effect=lambda cid: panel_channel if cid == 500 else None),
+            get_thread=MagicMock(return_value=None),
         )
 
-        # 1. Unauthorized user rejected
-        unauth_inter = _make_interaction(
-            client=bot,
-            guild=guild,
-            channel=current_channel,
-            user=_make_member(3001, "RegularUser"),
-        )
-        await panel_cmd.callback(unauth_inter, None)  # type: ignore[misc]
-        unauth_inter.response.send_message.assert_awaited_once()
-        assert "not authorized" in unauth_inter.response.send_message.call_args.args[0]
-        current_channel.send.assert_not_awaited()
+        # 1. First call posts TicketPanelView and records ticket_panel_message_id
+        sent = await post_or_update_ticket_panel(guild, cfg)  # type: ignore[arg-type]
+        assert sent is not None
+        panel_channel.send.assert_awaited_once()
+        assert isinstance(panel_channel.send.call_args.kwargs["view"], TicketPanelView)
+        assert cfg.ticket_panel_message_id == 101
 
-        # 2. Authorized staff posts to current channel by default
-        staff_inter = _make_interaction(
-            client=bot,
-            guild=guild,
-            channel=current_channel,
-            user=_make_member(4001, "StaffUser", role_ids=[100]),
-        )
-        await panel_cmd.callback(staff_inter, None)  # type: ignore[misc]
-        staff_inter.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
-        current_channel.send.assert_awaited_once()
-        assert isinstance(current_channel.send.call_args.kwargs["view"], TicketPanelView)
-        staff_inter.edit_original_response.assert_awaited_once()
-        assert "<#500>" in staff_inter.edit_original_response.call_args.kwargs["content"]
+        # 2. Second call edits the existing message in place
+        await post_or_update_ticket_panel(guild, cfg)  # type: ignore[arg-type]
+        partial_msg.edit.assert_awaited_once()
+        assert isinstance(partial_msg.edit.call_args.kwargs["view"], TicketPanelView)
+        assert panel_channel.send.await_count == 1
 
-        # 3. Admin with manage_guild posts to explicit target channel even if guild not in config_store
-        unconfigured_guild = SimpleNamespace(id=99, name="Fresh Server", icon=None)
-        admin_inter = _make_interaction(
-            client=bot,
-            guild=unconfigured_guild,
-            channel=current_channel,
-            user=_make_member(5001, "AdminUser", manage_guild=True),
+        # 3. If message was deleted (NotFound), posts a new panel and updates stored ID
+        panel_channel.send.return_value = SimpleNamespace(id=202)
+        partial_msg.edit.side_effect = discord.NotFound(
+            SimpleNamespace(status=404, reason="Not Found"), "Unknown Message"
         )
-        await panel_cmd.callback(admin_inter, other_channel)  # type: ignore[misc]
-        other_channel.send.assert_awaited_once()
-        assert isinstance(other_channel.send.call_args.kwargs["view"], TicketPanelView)
-        assert "<#501>" in admin_inter.edit_original_response.call_args.kwargs["content"]
+        reposted = await post_or_update_ticket_panel(guild, cfg)  # type: ignore[arg-type]
+        assert reposted is not None
+        assert panel_channel.send.await_count == 2
+        assert cfg.ticket_panel_message_id == 202
 
         await bot.close()
 

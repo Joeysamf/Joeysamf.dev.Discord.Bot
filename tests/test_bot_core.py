@@ -506,14 +506,16 @@ def test_setup_extra_channels_and_customize_tickets(tmp_path: Path) -> None:
         bad_ix.response.send_message.assert_awaited_once()
         assert "valid `http://` or `https://` URL" in bad_ix.response.send_message.call_args.args[0]
 
-        # Valid URLs saved to config and disk
+        # Valid URLs saved to config and disk and trigger embed refresh
+        bot.refresh_guild_embeds = AsyncMock()  # type: ignore[method-assign]
         modal.ticket_banner_url._value = "https://example.com/ticket-banner.png"
         modal.ticket_logo_url._value = "https://example.com/ticket-logo.png"
         ok_ix = MagicMock(spec=discord.Interaction)
         ok_ix.response = SimpleNamespace(send_message=AsyncMock())
         await modal.on_submit(ok_ix)
         ok_ix.response.send_message.assert_awaited_once()
-        assert "/ticket panel" in ok_ix.response.send_message.call_args.args[0]
+        assert "automatically" in ok_ix.response.send_message.call_args.args[0].lower()
+        bot.refresh_guild_embeds.assert_awaited_once_with(42, saved_cfg)
         reloaded2 = ConfigStore(tmp_path / "guilds.json").get(42)
         assert reloaded2 is not None
         assert reloaded2.ticket_banner_url == "https://example.com/ticket-banner.png"
@@ -541,6 +543,7 @@ def test_bot_registers_staff_ticket_mod_scenes_and_hooks(tmp_path: Path) -> None
         bot.tree.sync = AsyncMock(return_value=[])  # type: ignore[method-assign]
         bot.status_loop.start = MagicMock()  # type: ignore[method-assign]
         bot.erlc_logs_loop.start = MagicMock()  # type: ignore[method-assign]
+        bot.panel_refresh_loop.start = MagicMock()  # type: ignore[method-assign]
 
         await bot.setup_hook()
 
@@ -552,11 +555,11 @@ def test_bot_registers_staff_ticket_mod_scenes_and_hooks(tmp_path: Path) -> None
         staff_group = bot.tree.get_command("staff")
         assert isinstance(staff_group, discord.app_commands.Group)
         assert staff_group.get_command("feedback") is not None
-        assert staff_group.get_command("panel") is not None
+        assert staff_group.get_command("panel") is None
 
         ticket_group = bot.tree.get_command("ticket")
         assert isinstance(ticket_group, discord.app_commands.Group)
-        assert ticket_group.get_command("panel") is not None
+        assert ticket_group.get_command("panel") is None
         assert ticket_group.get_command("close") is not None
         assert ticket_group.get_command("add") is not None
         assert ticket_group.get_command("remove") is not None

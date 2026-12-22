@@ -50,6 +50,8 @@ CHANNEL_FIELDS = (
     "log_channel_id",
     "erlc_log_channel_id",
     "feedback_channel_id",
+    "feedback_panel_channel_id",
+    "ticket_panel_channel_id",
     "ticket_category_id",
     "ticket_general_category_id",
     "ticket_ia_category_id",
@@ -252,6 +254,8 @@ async def apply_setup_payload(
         setattr(config, name, ids)
 
     # ---- channels ----------------------------------------------------------
+    prev_ticket_panel_ch = config.ticket_panel_channel_id
+    prev_feedback_panel_ch = config.feedback_panel_channel_id
     for name in CHANNEL_FIELDS:
         if name not in payload:
             continue
@@ -272,6 +276,11 @@ async def apply_setup_payload(
             errors.append(f"{name}: unknown channel(s).")
             continue
         setattr(config, name, ids)
+
+    if "ticket_panel_channel_id" in payload and prev_ticket_panel_ch != config.ticket_panel_channel_id:
+        config.ticket_panel_message_id = None
+    if "feedback_panel_channel_id" in payload and prev_feedback_panel_ch != config.feedback_panel_channel_id:
+        config.feedback_panel_message_id = None
 
     if payload.get("status_channel_id") not in (None, "") and "status_channel_id" in payload:
         if config.session_channel_id is None or "session_channel_id" not in payload:
@@ -474,6 +483,60 @@ async def apply_setup_payload(
         else:
             warnings.append("The reaction-role channel isn't a text channel I can post in.")
 
+    # Ticket Support embed panel (auto-posted & auto-updated).
+    posted_ticket_panel = False
+    if config.ticket_panel_channel_id:
+        license_gate = getattr(bot, "license", None)
+        tickets_allowed = (
+            license_gate is None
+            or license_gate.check_guild_access(guild.id, feature="tickets").allowed
+        )
+        if tickets_allowed:
+            channel = guild.get_channel(config.ticket_panel_channel_id)
+            if (
+                channel is not None
+                and hasattr(channel, "send")
+                and not isinstance(channel, (discord.CategoryChannel, discord.ForumChannel))
+            ):
+                try:
+                    from erlc_bot.tickets import post_or_update_ticket_panel
+
+                    await post_or_update_ticket_panel(guild, config, channel)
+                    await bot.config_store.set_async(guild.id, config)
+                    result.applied.append("ticket_panel")
+                    posted_ticket_panel = True
+                except Exception as exc:
+                    warnings.append(f"Couldn't post the ticket support embed: {exc}")
+            else:
+                warnings.append("The ticket embed channel isn't a text channel I can post in.")
+
+    # Staff Feedback embed panel (auto-posted & auto-updated).
+    posted_feedback_panel = False
+    if config.feedback_panel_channel_id:
+        license_gate = getattr(bot, "license", None)
+        feedback_allowed = (
+            license_gate is None
+            or license_gate.check_guild_access(guild.id, feature="feedback").allowed
+        )
+        if feedback_allowed:
+            channel = guild.get_channel(config.feedback_panel_channel_id)
+            if (
+                channel is not None
+                and hasattr(channel, "send")
+                and not isinstance(channel, (discord.CategoryChannel, discord.ForumChannel))
+            ):
+                try:
+                    from erlc_bot.feedback import post_or_update_feedback_panel
+
+                    await post_or_update_feedback_panel(guild, config, channel)
+                    await bot.config_store.set_async(guild.id, config)
+                    result.applied.append("feedback_panel")
+                    posted_feedback_panel = True
+                except Exception as exc:
+                    warnings.append(f"Couldn't post the staff feedback embed: {exc}")
+            else:
+                warnings.append("The staff feedback embed channel isn't a text channel I can post in.")
+
     # Live stats channels.
     try:
         from erlc_bot.stats_channels import update_join_code_channel, update_member_count_channel
@@ -488,7 +551,10 @@ async def apply_setup_payload(
     # Refresh live embeds.
     if config.status_channel_id is not None or config.session_message_id is not None:
         try:
-            await bot.refresh_guild_embeds(guild.id, config)
+            if posted_ticket_panel or posted_feedback_panel:
+                await bot.refresh_guild_embeds(guild.id, config, include_panels=False)
+            else:
+                await bot.refresh_guild_embeds(guild.id, config)
             result.applied.append("embeds")
         except Exception:
             logger.debug("Embed refresh after web setup failed", exc_info=True)

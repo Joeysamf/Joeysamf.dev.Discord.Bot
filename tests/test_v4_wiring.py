@@ -352,19 +352,7 @@ def test_feedback_three_tier_permissions(tmp_path: Path) -> None:
         mm_user = _make_member(3, "Tier3MM", role_ids=[30])
 
         staff_group = build_staff_group(bot)
-        panel_cmd = staff_group.get_command("panel")
-        assert panel_cmd is not None
-
-        # Only Mod Manager can post /staff panel when 3-tier roles are configured
-        for denied in (mod_user, admin_user):
-            ix = _make_interaction(guild, denied, fb_channel)
-            await panel_cmd.callback(ix)  # type: ignore[misc]
-            assert "not authorized" in ix.response.send_message.call_args.args[0].lower()
-        fb_channel.send.assert_not_awaited()
-
-        ix_mm = _make_interaction(guild, mm_user, fb_channel)
-        await panel_cmd.callback(ix_mm)  # type: ignore[misc]
-        fb_channel.send.assert_awaited_once()
+        assert staff_group.get_command("panel") is None
 
         # Tier 1 Mod CAN mark feedback as spam
         review_embed = build_staff_review_embed(admin_user, mod_user, 1, "troll")

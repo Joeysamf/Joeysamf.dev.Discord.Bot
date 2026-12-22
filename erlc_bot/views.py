@@ -1921,9 +1921,12 @@ class CustomizeTicketsModal(ui.Modal, title="Customize Ticket Support Panel"):
         self.config.ticket_banner_url = ticket_banner
         self.config.ticket_logo_url = ticket_logo
         await self.bot.config_store.save_async()
+        if hasattr(self.bot, "refresh_guild_embeds"):
+            await self.bot.refresh_guild_embeds(self.guild_id, self.config)
 
         await interaction.response.send_message(
-            f"{em('checkmark', '✅')} Ticket Support banner & bottom logo updated! Run `/ticket panel` to post or refresh the panel.",
+            f"{em('checkmark', '✅')} Ticket Support banner & bottom logo updated! "
+            "Your ticket panel embed will update automatically.",
             ephemeral=True,
         )
 
@@ -3295,6 +3298,9 @@ class V4SetupFlowView(ui.View):
         self._upload_banner_slot: str = "session_banner"
 
         # Tickets
+        self.ticket_panel_channel_id: int | None = (
+            existing.ticket_panel_channel_id if existing else None
+        )
         self.ticket_category_id: int | None = (
             existing.ticket_category_id if existing else None
         )
@@ -3334,6 +3340,9 @@ class V4SetupFlowView(ui.View):
         # Feedback
         self.feedback_channel_id: int | None = (
             existing.feedback_channel_id if existing else None
+        )
+        self.feedback_panel_channel_id: int | None = (
+            existing.feedback_panel_channel_id if existing else None
         )
 
         # Mod Scenes
@@ -3455,7 +3464,7 @@ class V4SetupFlowView(ui.View):
                 "Configure who can moderate ER:LC and manage this bot:\n"
                 f"• **Tier 1 — Mods** (mod-level in-game commands only; no ban/shutdown): {_format_role_mentions(self.mod_role_ids)}\n"
                 f"• **Tier 2 — Admins** (all ER:LC in-game commands): {_format_role_mentions(self.admin_role_ids)}\n"
-                f"• **Tier 3 — Mod Managers (Roles)** (`/setup`, `/customize`, `/upload`, `/ticket panel`, sessions, staff mgmt, autoroles): {_format_role_mentions(self.mod_manager_role_ids)}\n"
+                f"• **Tier 3 — Mod Managers (Roles)** (`/setup`, `/customize`, `/upload`, sessions, staff mgmt, autoroles): {_format_role_mentions(self.mod_manager_role_ids)}\n"
                 f"• **Tier 3 — Mod Managers (Specific Users):** {_format_user_mentions(self.mod_manager_user_ids)}"
             )
 
@@ -3513,6 +3522,7 @@ class V4SetupFlowView(ui.View):
             )
             return (
                 f"{self._step_header('Support Tickets')}\n"
+                f"• **Ticket Embed Channel:** {_format_channel_mention(self.ticket_panel_channel_id)}\n"
                 f"• **Ticket Category:** {_format_channel_mention(self.ticket_category_id)}\n"
                 f"• **Ticket Limit:** {limit_mode} • **Pre-Open Modal:** {modal_mode}\n"
                 f"• **Ticket Types ({len(active_cats)}):** {cat_summary}\n"
@@ -3538,7 +3548,8 @@ class V4SetupFlowView(ui.View):
         if step == "feedback":
             return (
                 f"{self._step_header('Staff Feedback')}\n"
-                f"• **Feedback Channel:** {_format_channel_mention(self.feedback_channel_id)}"
+                f"• **Feedback Reviews Channel:** {_format_channel_mention(self.feedback_channel_id)}\n"
+                f"• **Feedback Embed Channel:** {_format_channel_mention(self.feedback_panel_channel_id)}"
             )
 
         if step == "mod_scenes":
@@ -4060,13 +4071,33 @@ class V4SetupFlowView(ui.View):
         self._add_navigation_buttons(row=3)
 
     def _build_tickets_items(self) -> None:
+        panel_select: ui.ChannelSelect[V4SetupFlowView] = ui.ChannelSelect(
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            placeholder="Select Ticket Support embed channel",
+            min_values=0,
+            max_values=1,
+            default_values=_channel_defaults(self.ticket_panel_channel_id),
+            row=0,
+        )
+
+        async def _on_panel_ch(interaction: discord.Interaction) -> None:
+            self.ticket_panel_channel_id = (
+                panel_select.values[0].id if panel_select.values else None
+            )
+            await interaction.response.edit_message(
+                content=self.build_prompt(), view=self
+            )
+
+        panel_select.callback = _on_panel_ch  # type: ignore[method-assign]
+        self.add_item(panel_select)
+
         cat_select: ui.ChannelSelect[V4SetupFlowView] = ui.ChannelSelect(
             channel_types=[discord.ChannelType.category],
             placeholder="Select Ticket Support category channel",
             min_values=0,
             max_values=1,
             default_values=_channel_defaults(self.ticket_category_id),
-            row=0,
+            row=1,
         )
 
         async def _on_cat(interaction: discord.Interaction) -> None:
@@ -4090,7 +4121,7 @@ class V4SetupFlowView(ui.View):
                 )
                 for s in ("ticket_banner", "ticket_logo")
             ],
-            row=1,
+            row=2,
         )
 
         async def _on_ticket_slot(interaction: discord.Interaction) -> None:
@@ -4115,7 +4146,7 @@ class V4SetupFlowView(ui.View):
                 if self.ticket_per_category_limit
                 else discord.ButtonStyle.secondary
             ),
-            row=2,
+            row=3,
         )
 
         async def _on_limit(interaction: discord.Interaction) -> None:
@@ -4140,7 +4171,7 @@ class V4SetupFlowView(ui.View):
                 if self.ticket_require_modal
                 else discord.ButtonStyle.secondary
             ),
-            row=2,
+            row=3,
         )
 
         async def _on_modal_toggle(interaction: discord.Interaction) -> None:
@@ -4157,7 +4188,7 @@ class V4SetupFlowView(ui.View):
             label="Custom Ticket Types",
             emoji="🏷️",
             style=discord.ButtonStyle.primary,
-            row=2,
+            row=3,
         )
 
         async def _on_types(interaction: discord.Interaction) -> None:
@@ -4173,7 +4204,7 @@ class V4SetupFlowView(ui.View):
             label="Banner & Logo URLs",
             emoji="🖼️",
             style=discord.ButtonStyle.secondary,
-            row=2,
+            row=3,
         )
 
         async def _on_banner_urls(interaction: discord.Interaction) -> None:
@@ -4186,7 +4217,7 @@ class V4SetupFlowView(ui.View):
             label="Upload Photo Directly",
             emoji="📤",
             style=discord.ButtonStyle.success,
-            row=2,
+            row=3,
         )
 
         async def _on_upload_ticket_img(interaction: discord.Interaction) -> None:
@@ -4210,7 +4241,7 @@ class V4SetupFlowView(ui.View):
         upload_btn.callback = _on_upload_ticket_img  # type: ignore[method-assign]
         self.add_item(upload_btn)
 
-        self._add_navigation_buttons(row=3)
+        self._add_navigation_buttons(row=4)
 
     def _build_music_items(self) -> None:
         dj_select: ui.RoleSelect[V4SetupFlowView] = ui.RoleSelect(
@@ -4278,7 +4309,7 @@ class V4SetupFlowView(ui.View):
     def _build_feedback_items(self) -> None:
         fb_ch: ui.ChannelSelect[V4SetupFlowView] = ui.ChannelSelect(
             channel_types=[discord.ChannelType.text, discord.ChannelType.news],
-            placeholder="Select Staff Feedback channel",
+            placeholder="Select Staff Feedback reviews channel",
             min_values=0,
             max_values=1,
             default_values=_channel_defaults(self.feedback_channel_id),
@@ -4294,7 +4325,27 @@ class V4SetupFlowView(ui.View):
         fb_ch.callback = _on_fb  # type: ignore[method-assign]
         self.add_item(fb_ch)
 
-        self._add_navigation_buttons(row=1)
+        fb_panel_ch: ui.ChannelSelect[V4SetupFlowView] = ui.ChannelSelect(
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            placeholder="Select Staff Feedback embed channel",
+            min_values=0,
+            max_values=1,
+            default_values=_channel_defaults(self.feedback_panel_channel_id),
+            row=1,
+        )
+
+        async def _on_fb_panel(interaction: discord.Interaction) -> None:
+            self.feedback_panel_channel_id = (
+                fb_panel_ch.values[0].id if fb_panel_ch.values else None
+            )
+            await interaction.response.edit_message(
+                content=self.build_prompt(), view=self
+            )
+
+        fb_panel_ch.callback = _on_fb_panel  # type: ignore[method-assign]
+        self.add_item(fb_panel_ch)
+
+        self._add_navigation_buttons(row=2)
 
     def _build_mod_scenes_items(self) -> None:
         vc_ch: ui.ChannelSelect[V4SetupFlowView] = ui.ChannelSelect(
@@ -4690,6 +4741,9 @@ class V4SetupFlowView(ui.View):
         config.reminder_banner_url = self.reminder_banner_url
 
         # Tickets
+        if config.ticket_panel_channel_id != self.ticket_panel_channel_id:
+            config.ticket_panel_message_id = None
+        config.ticket_panel_channel_id = self.ticket_panel_channel_id
         config.ticket_category_id = self.ticket_category_id
         config.ticket_per_category_limit = self.ticket_per_category_limit
         config.ticket_require_modal = self.ticket_require_modal
@@ -4709,6 +4763,9 @@ class V4SetupFlowView(ui.View):
         config.staff_promotions_channel_id = self.staff_promotions_channel_id
         config.staff_infractions_channel_id = self.staff_infractions_channel_id
         config.feedback_channel_id = self.feedback_channel_id
+        if config.feedback_panel_channel_id != self.feedback_panel_channel_id:
+            config.feedback_panel_message_id = None
+        config.feedback_panel_channel_id = self.feedback_panel_channel_id
         config.mod_scene_lobby_vc_id = self.mod_scene_lobby_vc_id
 
         # Auto-Roles & Reaction Roles
@@ -4749,7 +4806,10 @@ class V4SetupFlowView(ui.View):
                 pass
 
         if hasattr(self.bot, "refresh_guild_embeds") and (
-            config.status_channel_id is not None or config.session_message_id is not None
+            config.status_channel_id is not None
+            or config.session_message_id is not None
+            or config.ticket_panel_channel_id is not None
+            or config.feedback_panel_channel_id is not None
         ):
             await self.bot.refresh_guild_embeds(self.guild.id, config)
 

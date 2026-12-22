@@ -1,10 +1,9 @@
-"""Welcome messages and member-join greeting embeds for V4."""
+"""Welcome messages for member joins."""
 
 from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -16,14 +15,27 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-WELCOME_ACCENT_COLOUR = discord.Colour.from_rgb(87, 242, 135)
 _PLACEHOLDER_RE = re.compile(r"\{(user|username|server|member_count)\}")
 
 __all__ = [
-    "WELCOME_ACCENT_COLOUR",
-    "build_welcome_embed",
+    "WelcomeMemberCountView",
+    "build_welcome_message",
     "handle_member_join_welcome",
 ]
+
+
+class WelcomeMemberCountView(discord.ui.View):
+    """Disabled button row displaying the server's member count under a welcome message."""
+
+    def __init__(self, member_count: int) -> None:
+        super().__init__(timeout=None)
+        self.add_item(
+            discord.ui.Button(
+                label=f"Members: {member_count}",
+                style=discord.ButtonStyle.secondary,
+                disabled=True,
+            )
+        )
 
 
 def _resolve_member_count(guild: Any) -> int | None:
@@ -55,11 +67,11 @@ def _render_welcome_template(
     return _PLACEHOLDER_RE.sub(lambda m: replacements[m.group(1)], template)
 
 
-def build_welcome_embed(
+def build_welcome_message(
     member: discord.Member,
     config: GuildConfig | None = None,
-) -> discord.Embed:
-    """Build a welcome embed featuring the member's username, mention, count, and avatar."""
+) -> tuple[str, WelcomeMemberCountView | None]:
+    """Build a plain-text welcome message and disabled member-count button view."""
     guild = getattr(member, "guild", None)
     server_name = (
         getattr(guild, "name", None)
@@ -74,7 +86,6 @@ def build_welcome_embed(
         or str(member)
     )
     display_name = str(display_name)
-    raw_name = str(getattr(member, "name", display_name) or display_name)
     mention = getattr(member, "mention", f"<@{getattr(member, 'id', 0)}>")
     member_count = _resolve_member_count(guild)
 
@@ -86,72 +97,30 @@ def build_welcome_embed(
     )
 
     if custom_template:
-        description = _render_welcome_template(
+        content = _render_welcome_template(
             custom_template,
             user_mention=mention,
             username=display_name,
             server_name=server_name,
             member_count=member_count,
         )
+    elif member_count is not None:
+        content = f"Welcome to {server_name}, {mention}! You're member **#{member_count}**."
     else:
-        count_line = (
-            f"\nYou are member **#{member_count:,}** in **{server_name}**."
-            if member_count is not None
-            else ""
-        )
-        description = (
-            f"Welcome to **{server_name}**, {mention} (**{display_name}**)!"
-            f"{count_line}"
-        )
+        content = f"Welcome to {server_name}, {mention}!"
 
-    if len(description) > 4096:
-        description = f"{description[:4093]}..."
+    if len(content) > 2000:
+        content = f"{content[:1997]}..."
 
-    title = f"Welcome to {server_name}!"
-    if len(title) > 256:
-        title = f"{title[:253]}..."
-
-    embed = discord.Embed(
-        title=title,
-        description=description,
-        colour=WELCOME_ACCENT_COLOUR,
-        timestamp=datetime.now(timezone.utc),
-    )
-
-    user_label = (
-        f"{display_name} (@{raw_name})"
-        if raw_name and raw_name != display_name
-        else display_name
-    )
-    embed.add_field(name="Member", value=f"{mention}\n`{user_label}`", inline=True)
-    if member_count is not None:
-        embed.add_field(name="Member Count", value=f"**{member_count:,}**", inline=True)
-
-    avatar = getattr(member, "display_avatar", None)
-    avatar_url = getattr(avatar, "url", None) if avatar is not None else None
-    if avatar_url:
-        embed.set_thumbnail(url=str(avatar_url))
-
-    guild_icon = getattr(guild, "icon", None) if guild is not None else None
-    guild_icon_url = (
-        str(guild_icon.url)
-        if guild_icon is not None and getattr(guild_icon, "url", None)
-        else None
-    )
-    footer_text = (
-        f"{server_name} • Member #{member_count:,}"
-        if member_count is not None
-        else server_name
-    )
-    embed.set_footer(text=footer_text[:2048], icon_url=guild_icon_url)
-    return embed
+    view = WelcomeMemberCountView(member_count) if member_count is not None else None
+    return content, view
 
 
 async def handle_member_join_welcome(
     member: discord.Member,
     config: GuildConfig,
 ) -> discord.Message | None:
-    """Send a welcome embed to ``config.welcome_channel_id`` when a human member joins."""
+    """Send a plain-text welcome message to ``config.welcome_channel_id`` when a human member joins."""
     if getattr(member, "bot", False):
         return None
 
@@ -164,9 +133,20 @@ async def handle_member_join_welcome(
     if channel is None:
         return None
 
-    embed = build_welcome_embed(member, config)
+    content, view = build_welcome_message(member, config)
+    send_kwargs: dict[str, Any] = {
+        "content": content,
+        "allowed_mentions": discord.AllowedMentions(
+            everyone=False,
+            roles=False,
+            users=True,
+        ),
+    }
+    if view is not None:
+        send_kwargs["view"] = view
+
     try:
-        return await channel.send(embed=embed)
+        return await channel.send(**send_kwargs)
     except discord.HTTPException as exc:
         logger.warning(
             "Failed to send welcome message for member %s in guild %s: %s",

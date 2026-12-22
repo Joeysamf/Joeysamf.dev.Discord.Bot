@@ -368,10 +368,11 @@
   STEP_RENDER.tickets = () => {
     const c = S.cfg; const cats = c.ticket_categories; const wrap = h('div');
     wrap.append(section('Setup', h('div', { class: 'grid cols-2' },
-      channelField('ticket_category_id', 'Default ticket category', ['category'], 'Fallback Discord category when a ticket type does not pick its own.', 'Choose a default category…'),
-      h('div', { class: 'grid' },
+      channelField('ticket_panel_channel_id', 'Ticket embed channel', ['text', 'news'], 'The auto-updating ticket support embed is posted here automatically when you save.'),
+      channelField('ticket_category_id', 'Default ticket category', ['category'], 'Fallback Discord category when a ticket type does not pick its own.', 'Choose a default category…')),
+      h('div', { class: 'grid cols-2', style: { marginTop: '14px' } },
         toggle('ticket_per_category_limit', 'One ticket per type', 'Members can have one open ticket in each type instead of one total.'),
-        toggle('ticket_require_modal', 'Ask a few questions first', 'Show a short form before the ticket opens.')))));
+        toggle('ticket_require_modal', 'Ask a few questions first', 'Show a short form before the ticket opens.'))));
     if (!cats.length) {
       wrap.append(section('Ticket types',
         h('div', { class: 'alert info', text: 'Using the 3 default ticket types. Pick staff roles and an optional separate Discord category for each one, or customize the types below.' }),
@@ -400,8 +401,8 @@
         h('button', { class: 'btn btn-sm', type: 'button', text: '+ Add ticket type', disabled: cats.length >= 25, onclick: () => { cats.push({ key: '', short_slug: '', label: 'New ticket type', emoji: '🎫', description: '', select_description: '', role_ids: [], category_id: null }); touch(); render(); } }),
         h('button', { class: 'btn btn-sm btn-ghost btn-danger', type: 'button', text: 'Reset to defaults', onclick: () => { if (confirm('Remove your custom ticket types and use the 3 defaults?')) { c.ticket_categories = []; touch(); render(); } } }))));
     }
-    wrap.append(section('Panel images', h('div', { class: 'grid' }, uploader('ticket_banner', 'Ticket panel banner', 'Shown at the top of /ticket panel.'), uploader('ticket_logo', 'Ticket panel bottom logo', null))),
-      h('div', { class: 'alert info', style: { marginTop: '18px' }, text: 'After saving, run /ticket panel in Discord to post or refresh the ticket panel.' }));
+    wrap.append(section('Panel images', h('div', { class: 'grid' }, uploader('ticket_banner', 'Ticket panel banner', 'Shown at the top of the ticket support embed.'), uploader('ticket_logo', 'Ticket panel bottom logo', null))),
+      h('div', { class: 'alert info', style: { marginTop: '18px' }, text: 'Your ticket embed is posted automatically to the selected channel when you save and stays updated whenever settings change.' }));
     return wrap;
   };
 
@@ -411,7 +412,10 @@
     h('div', { class: 'grid cols-2' },
       channelField('staff_promotions_channel_id', 'Promotions channel', ['text', 'news']),
       channelField('staff_infractions_channel_id', 'Infractions & demotions channel', ['text', 'news'])));
-  STEP_RENDER.feedback = () => h('div', {}, channelField('feedback_channel_id', 'Staff feedback channel', ['text', 'news'], 'Reviews from /staff feedback are posted here.'));
+  STEP_RENDER.feedback = () => h('div', {},
+    h('div', { class: 'grid cols-2' },
+      channelField('feedback_channel_id', 'Staff feedback reviews channel', ['text', 'news'], 'Reviews from /staff feedback are posted here.'),
+      channelField('feedback_panel_channel_id', 'Staff feedback embed channel', ['text', 'news'], 'The auto-updating Staff Feedback info embed is posted here automatically when you save.')));
   STEP_RENDER.mod_scenes = () => h('div', {}, channelField('mod_scene_lobby_vc_id', 'Mod scene lobby voice channel', ['voice', 'stage'], 'Joining this channel creates a temporary private scene channel.', 'Choose a voice channel…'));
 
   STEP_RENDER.autoroles = () => {
@@ -437,17 +441,20 @@
   STEP_RENDER.welcome = () => {
     const out = h('div');
     const paint = () => {
-      const msg = (S.cfg.welcome_message || 'Welcome to {server}, {user}! You are member #{member_count}.')
+      const count = S.boot.guild.member_count || 1;
+      const msg = (S.cfg.welcome_message || "Welcome to {server}, {user}! You're member #{member_count}.")
         .replace(/\{user\}/g, `@${S.boot.user.name}`).replace(/\{username\}/g, S.boot.user.name)
-        .replace(/\{server\}/g, S.boot.guild.name).replace(/\{member_count\}/g, String(S.boot.guild.member_count || 1));
-      out.replaceChildren(embedPreview({ title: `Welcome, ${S.boot.user.name}!`, body: msg, thumb: S.boot.user.avatar }));
+        .replace(/\{server\}/g, S.boot.guild.name).replace(/\{member_count\}/g, String(count));
+      out.replaceChildren(h('div', { class: 'preview', style: { borderLeft: 'none', padding: '14px 16px' } },
+        h('div', { class: 'p-body', style: { marginBottom: '10px' }, text: msg }),
+        h('button', { class: 'btn btn-sm', type: 'button', disabled: true, text: `Members: ${count}` })));
     };
     paint();
     return h('div', {},
       h('div', { class: 'grid cols-2' },
         h('div', { class: 'grid' },
-          channelField('welcome_channel_id', 'Welcome channel', ['text', 'news'], 'Every new member gets a welcome embed with their name and profile picture.'),
-          field('Custom message (optional)', textArea('welcome_message', { max: 1000, onchange: paint, placeholder: 'Welcome to {server}, {user}!' }), 'Placeholders: {user} {username} {server} {member_count}')),
+          channelField('welcome_channel_id', 'Welcome channel', ['text', 'news'], 'Every new member gets a welcome message with a member count button.'),
+          field('Custom message (optional)', textArea('welcome_message', { max: 1000, onchange: paint, placeholder: "Welcome to {server}, {user}! You're member **#{member_count}**." }), 'Placeholders: {user} {username} {server} {member_count}')),
         h('div', {}, h('h3', { class: 'section-title', text: 'Preview' }), out)));
   };
 
@@ -478,12 +485,12 @@
       const ch = (k) => { if (c[k]) chosen.push(labelFor(channelOptions(['text', 'news', 'voice', 'stage', 'category']), c[k]).label); };
       if (f.key === 'erlc') { ch('status_channel_id'); chosen.push(c.has_server_key || S.secrets.server_key ? 'connected' : 'NOT connected'); }
       if (f.key === 'sessions') chosen.push(`${count(c.ping_role_ids)} ping role(s)`, `vote ${c.vote_threshold}`);
-      if (f.key === 'tickets') chosen.push(count(c.ticket_categories) ? `${count(c.ticket_categories)} custom types` : '3 default types');
+      if (f.key === 'tickets') { ch('ticket_panel_channel_id'); chosen.push(count(c.ticket_categories) ? `${count(c.ticket_categories)} custom types` : '3 default types'); }
       if (f.key === 'autoroles') chosen.push(`${count(c.join_role_ids)} join role(s)`, `${count(c.reaction_role_mappings)} reaction role(s)`);
       if (f.key === 'welcome') ch('welcome_channel_id');
       if (f.key === 'stats_channels') { ch('member_count_channel_id'); ch('join_code_channel_id'); }
       if (f.key === 'staff_management') { ch('staff_promotions_channel_id'); ch('staff_infractions_channel_id'); }
-      if (f.key === 'feedback') ch('feedback_channel_id');
+      if (f.key === 'feedback') { ch('feedback_channel_id'); ch('feedback_panel_channel_id'); }
       if (f.key === 'mod_scenes') ch('mod_scene_lobby_vc_id');
       if (f.key === 'music') chosen.push(`${count(c.dj_role_ids)} DJ role(s)`);
       if (f.key === 'branding') chosen.push(c.bot_nickname || 'default name');
@@ -606,7 +613,7 @@
       h('div', { class: 'big', text: '✓' }), h('h1', { text: 'Your server is set up!' }),
       h('p', { class: 'muted', text: 'Live cards, panels and channels have been updated.' }),
       d.warnings && d.warnings.length ? h('div', { style: { textAlign: 'left', maxWidth: '560px', margin: '18px auto' } }, d.warnings.map((w) => h('div', { class: 'alert warn', text: w }))) : null,
-      h('div', { class: 'alert info', style: { maxWidth: '560px', margin: '18px auto', textAlign: 'left' }, text: 'Next in Discord: run /ticket panel to post your ticket panel, and /ssv or /ss to host a session.' }),
+      h('div', { class: 'alert info', style: { maxWidth: '560px', margin: '18px auto', textAlign: 'left' }, text: 'Next in Discord: your configured embeds have been posted automatically — use /ssv or /ss when you are ready to host a session.' }),
       h('div', { style: { display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap', marginTop: '10px' } },
         h('a', { class: 'btn btn-primary', href: S.boot.dashboard_url, text: 'Open dashboard' }),
         h('button', { class: 'btn', type: 'button', text: 'Keep editing', onclick: () => { S.done = null; S.visited.clear(); location.reload(); } }))));

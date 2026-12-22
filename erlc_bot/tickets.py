@@ -1328,6 +1328,91 @@ class TicketPanelView(ui.LayoutView):
         )
 
 
+def _resolve_ticket_panel_channel(
+    guild: discord.Guild,
+    channel_id: int | None,
+) -> Any | None:
+    if not isinstance(channel_id, int) or isinstance(channel_id, bool):
+        return None
+    channel = guild.get_channel(channel_id)
+    if channel is None:
+        get_thread = getattr(guild, "get_thread", None)
+        if callable(get_thread):
+            channel = get_thread(channel_id)
+    if (
+        channel is not None
+        and hasattr(channel, "send")
+        and not isinstance(channel, (discord.CategoryChannel, discord.ForumChannel))
+    ):
+        return channel
+    return None
+
+
+async def post_or_update_ticket_panel(
+    guild: discord.Guild,
+    config: GuildConfig,
+    channel: discord.abc.Messageable | None = None,
+) -> discord.Message | None:
+    """Post or edit the auto-updating Ticket Support panel embed."""
+    target: Any = channel
+    if target is None:
+        target = _resolve_ticket_panel_channel(
+            guild, getattr(config, "ticket_panel_channel_id", None)
+        )
+    if (
+        target is None
+        or not hasattr(target, "send")
+        or isinstance(target, (discord.CategoryChannel, discord.ForumChannel))
+    ):
+        return None
+
+    view = TicketPanelView(
+        guild_id=guild.id,
+        config=config,
+        guild=guild,
+    )
+    target_channel_id = getattr(target, "id", None)
+    existing_channel_id = getattr(config, "ticket_panel_channel_id", None)
+    existing_message_id = getattr(config, "ticket_panel_message_id", None)
+
+    if (
+        isinstance(existing_message_id, int)
+        and not isinstance(existing_message_id, bool)
+        and (
+            existing_channel_id is None
+            or target_channel_id is None
+            or existing_channel_id == target_channel_id
+        )
+    ):
+        try:
+            if hasattr(target, "get_partial_message"):
+                partial = target.get_partial_message(existing_message_id)
+                edited = await partial.edit(view=view)
+                return edited
+            if hasattr(target, "fetch_message"):
+                fetched = await target.fetch_message(existing_message_id)
+                edited = await fetched.edit(view=view)
+                return edited
+        except discord.NotFound:
+            config.ticket_panel_message_id = None
+        except discord.HTTPException as exc:
+            logger.warning(
+                "Could not edit Ticket Support panel message %s in guild %s: %s",
+                existing_message_id,
+                guild.id,
+                exc,
+            )
+            return None
+
+    sent = await target.send(view=view)
+    if isinstance(target_channel_id, int) and not isinstance(target_channel_id, bool):
+        config.ticket_panel_channel_id = target_channel_id
+    sent_id = getattr(sent, "id", None)
+    if isinstance(sent_id, int) and not isinstance(sent_id, bool):
+        config.ticket_panel_message_id = sent_id
+    return sent
+
+
 def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
     """Build the `/ticket` slash command group."""
     group = app_commands.Group(
@@ -1335,74 +1420,6 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
         description="Ticket support commands",
         guild_only=True,
     )
-
-    @group.command(
-        name="panel",
-        description="Post the Ticket Support panel in this or a specified channel",
-    )
-    @app_commands.describe(
-        channel="Channel where the ticket support panel should be posted (defaults to current channel)"
-    )
-    async def ticket_panel_cmd(
-        interaction: discord.Interaction,
-        channel: discord.TextChannel | None = None,
-    ) -> None:
-        if interaction.guild is None:
-            await interaction.response.send_message(
-                "This command can only be used in a server.",
-                ephemeral=True,
-            )
-            return
-
-        config = bot.config_store.get(interaction.guild.id)
-        if not _can_post_ticket_panel(interaction.user, config, bot):
-            await interaction.response.send_message(
-                "You are not authorized to post the ticket support panel.",
-                ephemeral=True,
-            )
-            return
-
-        target = channel if channel is not None else interaction.channel
-        if (
-            target is None
-            or not hasattr(target, "send")
-            or isinstance(target, (discord.CategoryChannel, discord.ForumChannel))
-        ):
-            await interaction.response.send_message(
-                "Please run this in a text channel or specify a valid text channel.",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.defer(ephemeral=True, thinking=True)
-
-        view = TicketPanelView(
-            guild_id=interaction.guild.id,
-            config=config,
-            guild=interaction.guild,
-        )
-        try:
-            sent = await target.send(view=view)
-        except discord.HTTPException:
-            mention = getattr(target, "mention", "that channel")
-            await interaction.edit_original_response(
-                content=(
-                    f"Could not post the ticket support panel in {mention}. "
-                    "Check my channel permissions."
-                )
-            )
-            return
-
-        jump_url = getattr(sent, "jump_url", None)
-        mention = getattr(target, "mention", f"<#{getattr(target, 'id', '')}>")
-        if jump_url:
-            await interaction.edit_original_response(
-                content=f"{em('checkmark', '✅')} [Ticket support panel]({jump_url}) posted in {mention}."
-            )
-        else:
-            await interaction.edit_original_response(
-                content=f"{em('checkmark', '✅')} Ticket support panel posted in {mention}."
-            )
 
     @group.command(
         name="close",
