@@ -1,0 +1,435 @@
+"""Tests for the web-based /setup wizard (API, auth, validation, uploads, Discord link/fallback)."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import aiohttp
+import discord
+from aiohttp.test_utils import TestClient, TestServer
+
+from erlc_bot.config import GuildConfig
+from erlc_bot.dashboard import (
+    SESSION_COOKIE_NAME,
+    DashboardSession,
+    TicketDashboardServer,
+)
+from erlc_bot.main import ErlcBot
+
+
+def _make_role(
+    role_id: int,
+    name: str,
+    *,
+    position: int = 1,
+    color_val: int = 0xEB5816,
+    default: bool = False,
+    managed: bool = False,
+) -> MagicMock:
+    r = MagicMock(spec=discord.Role)
+    r.id = role_id
+    r.name = name
+    r.position = position
+    r.color = SimpleNamespace(value=color_val)
+    r.is_default = MagicMock(return_value=default)
+    r.managed = managed
+    r.__lt__ = lambda self, other: self.position < other.position
+    r.__ge__ = lambda self, other: self.position >= other.position
+    return r
+
+
+def _make_channel(
+    channel_id: int,
+    name: str,
+    ch_type: discord.ChannelType = discord.ChannelType.text,
+    *,
+    position: int = 0,
+    category_name: str | None = None,
+) -> MagicMock:
+    ch = MagicMock()
+    ch.id = channel_id
+    ch.name = name
+    ch.type = ch_type
+    ch.position = position
+    ch.category = SimpleNamespace(name=category_name) if category_name else None
+    ch.send = AsyncMock()
+    ch.edit = AsyncMock()
+    return ch
+
+
+def _make_member(
+    user_id: int,
+    name: str,
+    *,
+    roles: list[MagicMock] | None = None,
+    manage_guild: bool = False,
+    administrator: bool = False,
+    bot: bool = False,
+) -> MagicMock:
+    m = MagicMock(spec=discord.Member)
+    m.id = user_id
+    m.name = name.lower()
+    m.display_name = name
+    m.bot = bot
+    m.display_avatar = SimpleNamespace(url=f"https://cdn.discordapp.com/avatars/{user_id}/a.png")
+    m.guild_permissions = SimpleNamespace(
+        manage_guild=manage_guild,
+        administrator=administrator,
+    )
+    m.roles = list(roles or [])
+    m.__str__ = MagicMock(return_value=name)
+    return m
+
+
+def _make_guild(guild_id: int = 7001) -> tuple[MagicMock, dict[str, MagicMock]]:
+    everyone = _make_role(guild_id, "@everyone", position=0, default=True)
+    mod_role = _make_role(101, "Moderator", position=2)
+    admin_role = _make_role(102, "Admin", position=3)
+    mm_role = _make_role(103, "Mod Manager", position=4)
+    bot_top = _make_role(199, "BotRole", position=5, managed=True)
+    high_role = _make_role(200, "OwnerRole", position=10)
+
+    text_ch = _make_channel(501, "server-status", discord.ChannelType.text, category_name="ERLC")
+    news_ch = _make_channel(502, "announcements", discord.ChannelType.news, category_name="ERLC")
+    vc_ch = _make_channel(503, "Members: 0", discord.ChannelType.voice, category_name="Stats")
+    cat_ch = _make_channel(504, "Tickets", discord.ChannelType.category)
+
+    admin_member = _make_member(1001, "ServerAdmin", roles=[everyone], manage_guild=True)
+    mm_member = _make_member(1002, "ModMgrUser", roles=[everyone, mm_role])
+    regular_member = _make_member(1003, "RegularJoe", roles=[everyone])
+
+    me = MagicMock(spec=discord.Member)
+    me.id = 9999
+    me.nick = None
+    me.top_role = bot_top
+    me.guild_permissions = SimpleNamespace(
+        view_channel=True,
+        send_messages=True,
+        embed_links=True,
+        add_reactions=True,
+        manage_messages=True,
+        manage_channels=True,
+        manage_roles=True,
+        change_nickname=True,
+        connect=True,
+        speak=True,
+    )
+    me.edit = AsyncMock()
+
+    roles_by_id = {r.id: r for r in (everyone, mod_role, admin_role, mm_role, bot_top, high_role)}
+    chans_by_id = {c.id: c for c in (text_ch, news_ch, vc_ch, cat_ch)}
+    members_by_id = {m.id: m for m in (admin_member, mm_member, regular_member)}
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = guild_id
+    guild.name = "Liberty County RP"
+    guild.icon = SimpleNamespace(url="https://cdn.discordapp.com/icons/7001/icon.png")
+    guild.member_count = 42
+    guild.me = me
+    guild.roles = list(roles_by_id.values())
+    guild.channels = list(chans_by_id.values())
+    guild.members = list(members_by_id.values())
+    guild.get_role = MagicMock(side_effect=lambda rid: roles_by_id.get(rid))
+    guild.get_channel = MagicMock(side_effect=lambda cid: chans_by_id.get(cid))
+    guild.get_member = MagicMock(side_effect=lambda uid: members_by_id.get(uid))
+    guild.fetch_member = AsyncMock(side_effect=lambda uid: members_by_id[uid] if uid in members_by_id else (_ for _ in ()).throw(discord.NotFound(MagicMock(), "not found")))
+
+    refs = {
+        "mod_role": mod_role,
+        "admin_role": admin_role,
+        "mm_role": mm_role,
+        "high_role": high_role,
+        "text_ch": text_ch,
+        "news_ch": news_ch,
+        "vc_ch": vc_ch,
+        "cat_ch": cat_ch,
+        "admin_member": admin_member,
+        "mm_member": mm_member,
+        "regular_member": regular_member,
+        "me": me,
+    }
+    return guild, refs
+
+
+def _make_session(
+    server: TicketDashboardServer, user_id: int, name: str, guild_id: int = 7001
+) -> tuple[str, str]:
+    sid = f"sid-{user_id}"
+    sess = DashboardSession(
+        session_id=sid,
+        user_id=user_id,
+        username=name.lower(),
+        global_name=name,
+        avatar_url=None,
+        guilds=[{"id": str(guild_id), "name": "Liberty County RP", "permissions": "0"}],
+        expires_at=time.time() + 3600,
+    )
+    server._sessions[sid] = sess
+    return server._sign_token(sid), sess.csrf_token
+
+
+def test_web_setup_auth_permissions_and_csrf(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
+    monkeypatch.setenv("ERLC_GLOBAL_AUTHORIZATION", "global-auth-secret")
+
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        guild, refs = _make_guild(7001)
+        bot.get_guild = MagicMock(side_effect=lambda gid: guild if gid == 7001 else None)  # type: ignore[method-assign]
+        bot.config_store.set(
+            7001,
+            GuildConfig(
+                mod_manager_role_ids=[103],
+                server_key="super-secret-erlc-key",
+                authorization="super-secret-auth",
+                mod_user_ids=[1002],
+            ),
+        )
+        server = TicketDashboardServer(bot, uploads_dir=tmp_path / "uploads")
+
+        async with TestClient(TestServer(server.app)) as client:
+            # 1. Unauthenticated page redirects to login; API returns 401
+            r_page = await client.get("/setup/7001", allow_redirects=False)
+            assert r_page.status == 302
+            assert r_page.headers["Location"] in (
+                "/auth/login?next=%2Fsetup%2F7001",
+                "/auth/login?next=/setup/7001",
+            )
+            r_api = await client.get("/api/setup/7001/bootstrap")
+            assert r_api.status == 401
+
+            # 2. Static assets serve cleanly
+            r_css = await client.get("/static/setup/setup.css")
+            assert r_css.status == 200
+            assert "text/css" in r_css.headers["Content-Type"]
+            r_bad = await client.get("/static/setup/secret.py")
+            assert r_bad.status == 404
+
+            # 3. Regular member without Manage Server / Mod Manager gets 403
+            reg_cookie, _ = _make_session(server, 1003, "RegularJoe")
+            r_reg = await client.get(
+                "/api/setup/7001/bootstrap",
+                cookies={SESSION_COOKIE_NAME: reg_cookie},
+            )
+            assert r_reg.status == 403
+
+            # 4. Manage Server admin gets full bootstrap, with secrets NEVER leaked
+            adm_cookie, adm_csrf = _make_session(server, 1001, "ServerAdmin")
+            r_adm = await client.get(
+                "/api/setup/7001/bootstrap",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+            )
+            assert r_adm.status == 200
+            boot = await r_adm.json()
+            assert boot["privileged"] is True
+            assert boot["guild"]["id"] == "7001"
+            assert boot["config"]["has_server_key"] is True
+            assert "super-secret-erlc-key" not in str(boot)
+            assert "super-secret-auth" not in str(boot)
+            assert boot["users"]["1002"]["name"] == "ModMgrUser"
+            assert len(boot["channels"]) == 4
+            assert len(boot["roles"]) == 5  # excludes @everyone
+
+            # 5. Missing CSRF header is rejected with 403
+            r_nocsrf = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                json={"config": {"enabled_features": ["erlc"]}},
+            )
+            assert r_nocsrf.status == 403
+
+            # 6. Mod Manager (without Manage Server) gets privileged=False and cannot alter mod_manager_role_ids
+            mm_cookie, mm_csrf = _make_session(server, 1002, "ModMgrUser")
+            r_mm = await client.get(
+                "/api/setup/7001/bootstrap",
+                cookies={SESSION_COOKIE_NAME: mm_cookie},
+            )
+            assert r_mm.status == 200
+            assert (await r_mm.json())["privileged"] is False
+
+            r_mm_apply = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: mm_cookie},
+                headers={"X-CSRF-Token": mm_csrf},
+                json={"config": {"mod_manager_role_ids": [101], "vote_threshold": 20}},
+            )
+            assert r_mm_apply.status == 200
+            mm_res = await r_mm_apply.json()
+            assert mm_res["ok"] is True
+            assert any("Manage Server" in w for w in mm_res["warnings"])
+            saved = bot.config_store.get(7001)
+            assert saved is not None
+            assert saved.mod_manager_role_ids == [103]  # unchanged
+            assert saved.vote_threshold == 20
+
+            # 7. Foreign channel/role IDs rejected with 422
+            r_bad_ids = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                json={"config": {"status_channel_id": "999999999"}},
+            )
+            assert r_bad_ids.status == 422
+            assert (await r_bad_ids.json())["ok"] is False
+
+            # 8. Member search returns matching non-bot members
+            r_mem = await client.get(
+                "/api/setup/7001/members?q=mod",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+            )
+            assert r_mem.status == 200
+            mems = (await r_mem.json())["members"]
+            assert any(m["id"] == "1002" for m in mems)
+
+        await bot.close()
+
+    asyncio.run(_run())
+
+
+def test_web_setup_apply_uploads_and_erlc_test(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
+    monkeypatch.setenv("ERLC_GLOBAL_AUTHORIZATION", "global-auth-xyz")
+
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        bot.erlc.validate_credentials = AsyncMock(  # type: ignore[method-assign]
+            return_value=(True, {"Name": "Liberty RP", "CurrentPlayers": 12, "MaxPlayers": 40, "JoinKey": "LIB123"})
+        )
+        bot.refresh_guild_embeds = AsyncMock()  # type: ignore[method-assign]
+
+        guild, refs = _make_guild(7001)
+        bot.get_guild = MagicMock(side_effect=lambda gid: guild if gid == 7001 else None)  # type: ignore[method-assign]
+        server = TicketDashboardServer(bot, uploads_dir=tmp_path / "uploads")
+        adm_cookie, adm_csrf = _make_session(server, 1001, "ServerAdmin")
+
+        async with TestClient(TestServer(server.app)) as client:
+            # 1. Test ER:LC connection endpoint
+            r_test = await client.post(
+                "/api/setup/7001/erlc/test",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                json={"server_key": "live-key-123"},
+            )
+            assert r_test.status == 200
+            t_data = await r_test.json()
+            assert t_data["ok"] is True
+            assert t_data["server_name"] == "Liberty RP"
+
+            # 2. Upload valid PNG banner
+            fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+            form = aiohttp.FormData()
+            form.add_field("file", fake_png, filename="banner.png", content_type="image/png")
+            r_up = await client.post(
+                "/api/setup/7001/upload/status_banner",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                data=form,
+            )
+            assert r_up.status == 200
+            up_data = await r_up.json()
+            assert up_data["ok"] is True
+            assert "/uploads/7001/status_banner.png" in up_data["url"]
+
+            # 3. Upload rejects non-image & unknown slot
+            bad_form = aiohttp.FormData()
+            bad_form.add_field("file", b"not an image", filename="bad.txt", content_type="text/plain")
+            r_bad_up = await client.post(
+                "/api/setup/7001/upload/status_banner",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                data=bad_form,
+            )
+            assert r_bad_up.status == 400
+
+            # 4. Full apply with role hierarchy warning (OwnerRole >= BotRole)
+            r_apply = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                json={
+                    "config": {
+                        "enabled_features": ["erlc", "sessions", "tickets", "autoroles", "welcome", "branding"],
+                        "mod_role_ids": ["101"],
+                        "admin_role_ids": ["102"],
+                        "mod_manager_role_ids": ["103"],
+                        "status_channel_id": "502",
+                        "welcome_channel_id": "501",
+                        "welcome_message": "Hey {user}!",
+                        "join_role_ids": ["200"],
+                        "bot_nickname": "Liberty Ops",
+                        "status_banner_url": up_data["url"],
+                        "server_key": "live-key-123",
+                    }
+                },
+            )
+            assert r_apply.status == 200
+            res = await r_apply.json()
+            assert res["ok"] is True
+            assert any("OwnerRole" in w for w in res["warnings"])
+            assert "embeds" in res["applied"]
+            bot.refresh_guild_embeds.assert_awaited_once()
+            refs["me"].edit.assert_awaited_once()
+
+            cfg = bot.config_store.get(7001)
+            assert cfg is not None
+            assert cfg.server_key == "live-key-123"
+            assert cfg.status_channel_id == 502
+            assert cfg.welcome_channel_id == 501
+            assert cfg.bot_nickname == "Liberty Ops"
+            assert cfg.mod_role_ids == [101]
+
+        await bot.close()
+
+    asyncio.run(_run())
+
+
+def test_slash_setup_links_to_web_when_enabled_and_falls_back_when_disabled(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
+
+    async def _run() -> None:
+        # 1. With dashboard enabled + DISCORD_CLIENT_SECRET set -> sends link button
+        monkeypatch.setenv("DISCORD_CLIENT_SECRET", "test-oauth-secret")
+        monkeypatch.setenv("DASHBOARD_ENABLED", "1")
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=True)
+        bot._register_app_commands()
+        setup_cmd = bot.tree.get_command("setup")
+        assert setup_cmd is not None
+
+        guild, refs = _make_guild(7001)
+        ix = MagicMock(spec=discord.Interaction)
+        ix.guild = guild
+        ix.user = refs["admin_member"]
+        ix.response = SimpleNamespace(send_message=AsyncMock())
+
+        await setup_cmd.callback(ix)
+        kwargs = ix.response.send_message.call_args.kwargs
+        assert kwargs["ephemeral"] is True
+        assert "embed" in kwargs
+        buttons = [item for item in kwargs["view"].children if isinstance(item, discord.ui.Button)]
+        assert len(buttons) == 1
+        assert buttons[0].url == "https://bot.joeysamf.dev/setup/7001"
+        await bot.close()
+
+        # 2. Without DISCORD_CLIENT_SECRET -> falls back to in-Discord V4SetupFlowView
+        monkeypatch.delenv("DISCORD_CLIENT_SECRET", raising=False)
+        bot2 = ErlcBot(config_path=tmp_path / "guilds2.json", enable_dashboard=True)
+        bot2._register_app_commands()
+        setup_cmd2 = bot2.tree.get_command("setup")
+        assert setup_cmd2 is not None
+
+        ix2 = MagicMock(spec=discord.Interaction)
+        ix2.guild = guild
+        ix2.user = refs["admin_member"]
+        ix2.response = SimpleNamespace(send_message=AsyncMock())
+
+        await setup_cmd2.callback(ix2)
+        assert "feature checklist" in ix2.response.send_message.call_args.args[0].lower()
+        await bot2.close()
+
+    asyncio.run(_run())

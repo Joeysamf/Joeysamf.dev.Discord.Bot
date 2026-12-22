@@ -19,6 +19,7 @@ from erlc_bot.views import (
     apply_uploaded_image_to_config,
     get_upload_public_base_url,
 )
+from erlc_bot.web_setup import build_setup_url, web_setup_enabled
 
 if TYPE_CHECKING:
     from erlc_bot.main import ErlcBot
@@ -51,6 +52,30 @@ def register_admin_commands(bot: ErlcBot) -> None:
             )
             return
 
+        if web_setup_enabled(bot):
+            url = build_setup_url(interaction.guild.id)
+            embed = discord.Embed(
+                title="Set up your server",
+                description=(
+                    f"Configure **{interaction.guild.name}** on the setup page: pick your "
+                    "features, permissions, channels, tickets, branding and more.\n\n"
+                    "Sign in with Discord when prompted — only people with **Manage Server** "
+                    "or a **Mod Manager** role can open it."
+                ),
+                colour=discord.Colour.from_rgb(235, 88, 22),
+            )
+            view = discord.ui.View()
+            view.add_item(
+                discord.ui.Button(
+                    label="Open Setup Page",
+                    style=discord.ButtonStyle.link,
+                    url=url,
+                )
+            )
+            await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+            return
+
+        # Fallback for self-hosters without the website configured.
         wizard = V4SetupFlowView(bot, interaction.guild, interaction.user.id, existing)
         await interaction.response.send_message(
             wizard.build_prompt(),

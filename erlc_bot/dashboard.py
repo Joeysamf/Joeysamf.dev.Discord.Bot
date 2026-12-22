@@ -512,6 +512,10 @@ class TicketDashboardServer:
             "/transcript/{transcript_id}/asset/{asset_name}",
             self.handle_transcript_asset,
         )
+        from erlc_bot.web_setup import WebSetup
+
+        self.web_setup = WebSetup(self)
+        self.web_setup.register(app)
         license_gate = getattr(self.bot, "license", None)
         if license_gate is not None and license_gate.is_server:
             from erlc_bot.admin_panel import register_admin_and_license_routes
@@ -943,6 +947,12 @@ class TicketDashboardServer:
             else:
                 role_pill = '<span class="pill">Member</span>'
 
+            setup_btn = (
+                f'<a class="btn btn-ghost" href="/setup/{bg.id}">⚙️ Setup</a>'
+                if is_admin
+                else ""
+            )
+
             with_bot_cards.append(
                 f"""
                 <div class="card card-clickable">
@@ -957,7 +967,10 @@ class TicketDashboardServer:
                       </div>
                     </div>
                   </div>
-                  <a class="btn btn-accent" href="/dashboard/{bg.id}">Open Server Dashboard →</a>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <a class="btn btn-accent" href="/dashboard/{bg.id}" style="flex:1;text-align:center;">Open Dashboard →</a>
+                    {setup_btn}
+                  </div>
                 </div>
                 """
             )
@@ -1375,9 +1388,16 @@ class TicketDashboardServer:
             for k, lbl in filter_links
         )
 
+        setup_wizard_btn = (
+            f'<a class="btn btn-accent" href="/setup/{guild.id}">⚙️ Open Setup Wizard</a>'
+            if is_admin
+            else ""
+        )
+
         body = f"""
-        <div style="margin-bottom:20px;">
+        <div style="margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
           <a class="btn btn-ghost" href="/dashboard">← All Servers</a>
+          {setup_wizard_btn}
         </div>
         {flash_banner}
         <div class="card" style="margin-bottom:24px;">
