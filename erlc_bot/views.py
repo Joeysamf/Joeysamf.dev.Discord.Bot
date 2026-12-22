@@ -611,6 +611,76 @@ class VoteButton(
         await bot.handle_vote_interaction(interaction, self.guild_id)
 
 
+class UpdateDmOptOutButton(
+    ui.DynamicItem[ui.Button],
+    template=r"erlc:updates:optout:(?P<action>off|on)",
+):
+    """Persistent button allowing server owners to opt out of (or re-enable) update DMs."""
+
+    def __init__(self, *, opted_out: bool = False) -> None:
+        self.opted_out = opted_out
+        self.action = "on" if opted_out else "off"
+        super().__init__(
+            ui.Button(
+                label="Re-enable Update DMs" if opted_out else "Opt Out of Update DMs",
+                emoji="🔔" if opted_out else "🔕",
+                style=(
+                    discord.ButtonStyle.success
+                    if opted_out
+                    else discord.ButtonStyle.secondary
+                ),
+                custom_id=f"erlc:updates:optout:{self.action}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(  # type: ignore[override]
+        cls,
+        interaction: discord.Interaction,
+        item: ui.Button[Any],
+        match: re.Match[str],
+    ) -> UpdateDmOptOutButton:
+        return cls(opted_out=(match["action"] == "on"))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot: ErlcBot = interaction.client  # type: ignore[assignment]
+        want_opt_out = self.action == "off"
+        await bot.db.run(
+            bot.db.set_update_dm_opt_out, interaction.user.id, want_opt_out
+        )
+
+        # Rebuild the message's button row, preserving any link buttons while toggling this button
+        new_view = ui.View(timeout=None)
+        msg = interaction.message
+        if msg is not None:
+            for row in getattr(msg, "components", None) or []:
+                for comp in getattr(row, "children", None) or []:
+                    url = getattr(comp, "url", None)
+                    if isinstance(url, str) and url:
+                        new_view.add_item(
+                            ui.Button(
+                                label=getattr(comp, "label", None) or "Link",
+                                style=discord.ButtonStyle.link,
+                                url=url,
+                                emoji=getattr(comp, "emoji", None),
+                            )
+                        )
+        new_view.add_item(UpdateDmOptOutButton(opted_out=want_opt_out))
+
+        confirmation = (
+            "🔕 You've opted out of future bot update DMs. "
+            "You won't receive future update announcements (click **Re-enable Update DMs** anytime if you change your mind)."
+            if want_opt_out
+            else "🔔 Update DMs re-enabled! You'll receive future major update notices again."
+        )
+        try:
+            await interaction.response.edit_message(view=new_view)
+            await interaction.followup.send(confirmation, ephemeral=True)
+        except discord.HTTPException:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(confirmation, ephemeral=True)
+
+
 class SessionView(ui.LayoutView):
     """Discord Components V2 session announcement card (vote / open / reminder / ended)."""
 

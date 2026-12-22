@@ -1048,3 +1048,99 @@ def test_admin_panel_major_update_broadcast_dedup_and_scopes(tmp_path: Path) -> 
             await bot.close()
 
     asyncio.run(_run())
+
+
+def test_update_dm_opt_out_button_and_broadcast_filtering(tmp_path: Path) -> None:
+    from erlc_bot.views import UpdateDmOptOutButton
+
+    async def _run() -> None:
+        bot = ErlcBot(
+            config_path=tmp_path / "guilds.json",
+            enable_dashboard=True,
+            license_mode="server",
+            license_owner_ids={777001},
+        )
+        assert bot.dashboard is not None
+        assert bot.dashboard.admin_panel is not None
+
+        # 1. Update DM embed always includes the persistent Opt Out button
+        embed, view = bot.dashboard.admin_panel._build_update_notice_dm(
+            title="v4.1",
+            preview="New web setup wizard",
+            action_required="",
+            changelog_url="https://example.com/changelog",
+        )
+        assert "Opt Out" in (embed.footer.text or "")
+        optout_items = [c for c in view.children if isinstance(c, UpdateDmOptOutButton)]
+        assert len(optout_items) == 1
+        assert optout_items[0].item.custom_id == "erlc:updates:optout:off"
+
+        # 2. Clicking Opt Out saves to DB and toggles button to Re-enable; clicking again re-enables
+        ix = MagicMock(spec=discord.Interaction)
+        ix.client = bot
+        ix.user = SimpleNamespace(id=919001)
+        ix.message = SimpleNamespace(components=[])
+        ix.response = SimpleNamespace(
+            edit_message=AsyncMock(),
+            send_message=AsyncMock(),
+            is_done=MagicMock(return_value=True),
+        )
+        ix.followup = SimpleNamespace(send=AsyncMock())
+
+        await optout_items[0].callback(ix)
+        assert bot.db.is_update_dm_opted_out(919001) is True
+        edited_view = ix.response.edit_message.call_args.kwargs["view"]
+        toggled = [c for c in edited_view.children if isinstance(c, UpdateDmOptOutButton)]
+        assert len(toggled) == 1
+        assert toggled[0].item.custom_id == "erlc:updates:optout:on"
+
+        # 3. Broadcast skips opted-out owner while still delivering to active owner
+        opted_out_owner = SimpleNamespace(id=919001, send=AsyncMock())
+        active_owner = SimpleNamespace(id=919002, send=AsyncMock())
+        g1 = _make_guild_stub(6101, "Opted Out RP", member_count=10)
+        g1.owner = opted_out_owner
+        g1.owner_id = 919001
+        g2 = _make_guild_stub(6102, "Active RP", member_count=10)
+        g2.owner = active_owner
+        g2.owner_id = 919002
+        bot._connection._guilds[6101] = g1  # type: ignore[assignment]
+        bot._connection._guilds[6102] = g2  # type: ignore[assignment]
+
+        owner_sess = DashboardSession(
+            session_id="sid-optout-test",
+            user_id=777001,
+            username="joey",
+            global_name="Joey",
+            avatar_url=None,
+            guilds=[],
+            expires_at=time.time() + 3600,
+        )
+        sent, failed, total = await bot.dashboard.admin_panel._deliver_update_notice(
+            session=owner_sess,
+            title="v4.1",
+            preview="Preview text",
+            action_required="",
+            changelog_url=None,
+            scope="all",
+        )
+        assert (sent, failed, total) == (1, 0, 1)
+        opted_out_owner.send.assert_not_awaited()
+        active_owner.send.assert_awaited_once()
+
+        # 4. Clicking Re-enable clears the opt-out
+        ix2 = MagicMock(spec=discord.Interaction)
+        ix2.client = bot
+        ix2.user = SimpleNamespace(id=919001)
+        ix2.message = SimpleNamespace(components=[])
+        ix2.response = SimpleNamespace(
+            edit_message=AsyncMock(),
+            send_message=AsyncMock(),
+            is_done=MagicMock(return_value=True),
+        )
+        ix2.followup = SimpleNamespace(send=AsyncMock())
+        await toggled[0].callback(ix2)
+        assert bot.db.is_update_dm_opted_out(919001) is False
+
+        await bot.close()
+
+    asyncio.run(_run())

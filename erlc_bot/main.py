@@ -53,7 +53,12 @@ from erlc_bot.stats_channels import (
 from erlc_bot.tickets import TICKET_DYNAMIC_ITEMS, build_ticket_group
 from erlc_bot.transcripts import TranscriptStore
 from erlc_bot.utils import is_bot_owner, resolve_log_channel
-from erlc_bot.views import ServerStatusView, SessionView, VoteButton
+from erlc_bot.views import (
+    ServerStatusView,
+    SessionView,
+    UpdateDmOptOutButton,
+    VoteButton,
+)
 from erlc_bot.welcome import handle_member_join_welcome
 
 load_dotenv()
@@ -241,7 +246,12 @@ class ErlcBot(commands.Bot):
         if cleaned:
             logger.info("Cleaned %d stale temporary audio file(s) on startup.", cleaned)
 
-        self.add_dynamic_items(VoteButton, SpamReportButton, *TICKET_DYNAMIC_ITEMS)
+        self.add_dynamic_items(
+            VoteButton,
+            SpamReportButton,
+            UpdateDmOptOutButton,
+            *TICKET_DYNAMIC_ITEMS,
+        )
         self._register_app_commands()
         self.tree.on_error = self._on_app_command_error  # type: ignore[method-assign]
 

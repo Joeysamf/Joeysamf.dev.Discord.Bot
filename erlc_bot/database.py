@@ -250,6 +250,11 @@ class BotDatabase:
             CREATE INDEX IF NOT EXISTS idx_update_drafts_status_created
                 ON update_notice_drafts(status, created_at DESC);
 
+            CREATE TABLE IF NOT EXISTS update_dm_opt_outs (
+                user_id TEXT PRIMARY KEY,
+                opted_out_at REAL NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS staff_infractions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -1683,6 +1688,44 @@ class BotDatabase:
                 "SELECT COUNT(*) AS cnt FROM update_notice_drafts WHERE status = 'pending'"
             ).fetchone()
         return int(row["cnt"]) if row is not None else 0
+
+    def is_update_dm_opted_out(self, user_id: int) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM update_dm_opt_outs WHERE user_id = ?",
+                (str(user_id),),
+            ).fetchone()
+        return row is not None
+
+    def set_update_dm_opt_out(self, user_id: int, opted_out: bool = True) -> None:
+        with self._lock:
+            if opted_out:
+                self._conn.execute(
+                    """
+                    INSERT INTO update_dm_opt_outs (user_id, opted_out_at)
+                    VALUES (?, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET opted_out_at = excluded.opted_out_at
+                    """,
+                    (str(user_id), time.time()),
+                )
+            else:
+                self._conn.execute(
+                    "DELETE FROM update_dm_opt_outs WHERE user_id = ?",
+                    (str(user_id),),
+                )
+            self._conn.commit()
+
+    def list_update_dm_opt_outs(self) -> set[int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT user_id FROM update_dm_opt_outs"
+            ).fetchall()
+        out: set[int] = set()
+        for r in rows:
+            raw = str(r["user_id"])
+            if raw.isdigit():
+                out.add(int(raw))
+        return out
 
     def update_draft_status(
         self,

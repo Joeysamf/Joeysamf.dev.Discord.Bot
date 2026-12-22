@@ -22,6 +22,7 @@ from erlc_bot.cogs.erlc_commands import normalize_erlc_command
 from erlc_bot.config import GuildConfig, VALID_ERLC_LOG_FEEDS
 from erlc_bot.emojis import btn_emoji, em
 from erlc_bot.utils import is_valid_http_url
+from erlc_bot.views import UpdateDmOptOutButton
 from erlc_bot.licensing import (
     ALL_FEATURES,
     FEATURE_LABELS,
@@ -1679,9 +1680,11 @@ class OwnerAdminPanel:
                 value=action_required[:1024],
                 inline=False,
             )
-        embed.set_footer(text=f"{bot_name} • Major Update Notice")
+        embed.set_footer(
+            text=f"{bot_name} • Major Update Notice • Click Opt Out below anytime"
+        )
 
-        view = discord.ui.View()
+        view = discord.ui.View(timeout=None)
         if changelog_url:
             view.add_item(
                 discord.ui.Button(
@@ -1699,12 +1702,22 @@ class OwnerAdminPanel:
                 emoji="💬",
             )
         )
+        view.add_item(UpdateDmOptOutButton(opted_out=False))
         return embed, view
 
     async def handle_updates_page(self, request: web.Request) -> web.StreamResponse:
         session = await self._require_owner(request)
-        licensed_targets = self._collect_broadcast_targets("licensed")
-        all_targets = self._collect_broadcast_targets("all")
+        opted_out_ids = await self.bot.db.run(self.bot.db.list_update_dm_opt_outs)
+        licensed_targets = {
+            uid: val
+            for uid, val in self._collect_broadcast_targets("licensed").items()
+            if uid not in opted_out_ids
+        }
+        all_targets = {
+            uid: val
+            for uid, val in self._collect_broadcast_targets("all").items()
+            if uid not in opted_out_ids
+        }
         pending_drafts = await self.bot.db.run(
             self.bot.db.list_update_drafts, status="pending", limit=25
         )
@@ -1885,8 +1898,16 @@ class OwnerAdminPanel:
             targets: dict[int, tuple[Any, list[str]]] = {
                 session.user_id: (None, ["Owner Preview"])
             }
+            opted_out_skipped = 0
         else:
-            targets = self._collect_broadcast_targets(scope)
+            raw_targets = self._collect_broadcast_targets(scope)
+            opted_out_ids = await self.bot.db.run(self.bot.db.list_update_dm_opt_outs)
+            targets = {
+                uid: val
+                for uid, val in raw_targets.items()
+                if uid not in opted_out_ids
+            }
+            opted_out_skipped = len(raw_targets) - len(targets)
 
         if not targets:
             return 0, 0, 0
@@ -1931,6 +1952,7 @@ class OwnerAdminPanel:
                 "sent": sent,
                 "failed": failed,
                 "total": total,
+                "opted_out_skipped": opted_out_skipped,
             },
         )
         return sent, failed, total
