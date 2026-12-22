@@ -630,6 +630,8 @@
     ['ticket_categories', 'reaction_role_mappings', 'erlc_log_feeds'].forEach((k) => { if (!Array.isArray(S.cfg[k])) S.cfg[k] = []; });
 
     $('#brandName').textContent = `${boot.bot.name} Setup`;
+    const exitBtn = $('#exitBtn');
+    if (exitBtn && boot.dashboard_url) exitBtn.href = boot.dashboard_url;
     document.title = `Set up ${boot.guild.name}`;
     $('#guildChip').replaceChildren(h('span', { class: 'chip' }, boot.guild.icon ? h('img', { src: boot.guild.icon, alt: '' }) : h('span', { class: 'ph' }), h('span', { text: boot.guild.name })));
     $('#userChip').replaceChildren(h('span', { class: 'chip' }, boot.user.avatar ? h('img', { src: boot.user.avatar, alt: '' }) : h('span', { class: 'ph' }), h('span', { text: boot.user.name })));
