@@ -656,6 +656,9 @@ def test_admin_panel_welcome_dm_and_no_server_invite_endpoint(tmp_path: Path) ->
 
         hosted_guild = _make_guild_stub(6001, "Hosted Server Test", member_count=25)
         hosted_guild.me = MagicMock(spec=discord.Member)
+        guild_owner = SimpleNamespace(id=919191, name="serverboss", send=AsyncMock())
+        hosted_guild.owner = guild_owner
+        hosted_guild.owner_id = 919191
         bot._connection._guilds[6001] = hosted_guild  # type: ignore[assignment]
 
         runner = web.AppRunner(bot.dashboard.app)
@@ -696,16 +699,20 @@ def test_admin_panel_welcome_dm_and_no_server_invite_endpoint(tmp_path: Path) ->
             }
 
             async with aiohttp.ClientSession() as http:
-                # 1. Send Setup DM and Force Leave appear, while Join Server invite button is absent
+                # 1. Owner username, Profile link, Send Setup DM, and Force Leave appear, while Join Server invite button is absent
                 async with http.get(f"{base_url}/admin/servers", cookies=owner_cookie) as r:
                     assert r.status == 200
                     servers_html = await r.text()
+                    assert "@serverboss" in servers_html
+                    assert "https://discord.com/users/919191" in servers_html
                     assert "/admin/servers/6001/invite" not in servers_html
                     assert "/admin/servers/6001/welcome-dm" in servers_html
                     assert "/admin/servers/6001/leave" in servers_html
                 async with http.get(f"{base_url}/admin/servers/6001", cookies=owner_cookie) as r:
                     assert r.status == 200
                     detail_html = await r.text()
+                    assert "@serverboss" in detail_html
+                    assert "https://discord.com/users/919191" in detail_html
                     assert "/admin/servers/6001/invite" not in detail_html
                     assert "/admin/servers/6001/welcome-dm" in detail_html
                     assert "/admin/servers/6001/leave" in detail_html
@@ -720,9 +727,6 @@ def test_admin_panel_welcome_dm_and_no_server_invite_endpoint(tmp_path: Path) ->
                     assert r.status == 404
 
                 # 3. Owner can trigger welcome/setup DM to the server's owner; non-owner gets 403
-                guild_owner = SimpleNamespace(id=919191, send=AsyncMock())
-                hosted_guild.owner = guild_owner
-                hosted_guild.owner_id = 919191
                 async with http.post(
                     f"{base_url}/admin/servers/6001/welcome-dm",
                     cookies=other_cookie,

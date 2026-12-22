@@ -311,6 +311,69 @@ class OwnerAdminPanel:
     # Owner Web Panel (/admin)
     # ------------------------------------------------------------------
 
+    async def _resolve_guild_owner_info(
+        self, guild_id: str | int, *, allow_fetch: bool = False
+    ) -> tuple[int | None, str | None]:
+        gid_str = str(guild_id)
+        if not gid_str.isdigit():
+            return None, None
+        live_guild = self.bot.get_guild(int(gid_str))
+        if live_guild is None:
+            return None, None
+        owner = getattr(live_guild, "owner", None)
+        owner_id = getattr(live_guild, "owner_id", None)
+        if owner is not None:
+            uid = getattr(owner, "id", None)
+            if isinstance(uid, int):
+                owner_id = uid
+            uname = getattr(owner, "name", None) or getattr(owner, "global_name", None)
+            if isinstance(uname, str) and uname.strip():
+                return owner_id if isinstance(owner_id, int) else None, uname.strip()
+        if isinstance(owner_id, int):
+            cached = self.bot.get_user(owner_id)
+            if cached is not None:
+                uname = getattr(cached, "name", None) or getattr(cached, "global_name", None)
+                if isinstance(uname, str) and uname.strip():
+                    return owner_id, uname.strip()
+            if allow_fetch:
+                try:
+                    fetched = await self.bot.fetch_user(owner_id)
+                    uname = getattr(fetched, "name", None) or getattr(fetched, "global_name", None)
+                    if isinstance(uname, str) and uname.strip():
+                        return owner_id, uname.strip()
+                except discord.HTTPException:
+                    pass
+            return owner_id, None
+        return None, None
+
+    @staticmethod
+    def _render_owner_cell(owner_id: int | None, username: str | None) -> str:
+        if owner_id is None:
+            return '<span class="muted">—</span>'
+        label = f"@{username}" if username else f"User {owner_id}"
+        return (
+            f'<div style="font-weight:600;">{html.escape(label)}</div>'
+            f'<div class="muted" style="font-size:11px;font-family:monospace;">{owner_id}</div>'
+        )
+
+    @staticmethod
+    def _render_owner_profile_button(
+        owner_id: int | None, *, compact: bool = True
+    ) -> str:
+        if owner_id is None:
+            return ""
+        style = (
+            "padding:5px 10px;font-size:12px;"
+            if compact
+            else "padding:8px 14px;font-size:13px;"
+        )
+        label = "👤 Profile ↗" if compact else "👤 Owner Profile ↗"
+        return (
+            f'<a class="btn btn-ghost" style="{style}" '
+            f'href="https://discord.com/users/{owner_id}" '
+            f'target="_blank" rel="noopener noreferrer">{label}</a>'
+        )
+
     def _render_welcome_dm_button(
         self,
         guild_id: str | int,
@@ -990,6 +1053,7 @@ class OwnerAdminPanel:
         for g in licensed_guilds:
             gid = g["guild_id"]
             seen.add(gid)
+            owner_id, owner_username = await self._resolve_guild_owner_info(gid)
             key_rec = keys.get(g["license_id"])
             key_cell = (
                 f'<a href="/admin/keys/{html.escape(key_rec["id"])}" style="color:var(--accent);text-decoration:none;font-weight:600;">{html.escape(key_rec["label"])}</a>'
@@ -1012,6 +1076,7 @@ class OwnerAdminPanel:
                     <a href="/admin/servers/{html.escape(gid)}" style="font-weight:700;color:var(--accent);text-decoration:none;">{html.escape(g['guild_name'] or gid)}</a>
                     <div class="muted" style="font-size:12px;font-family:monospace;">{html.escape(gid)}</div>
                   </td>
+                  <td>{self._render_owner_cell(owner_id, owner_username)}</td>
                   <td><code>{html.escape(g['mode'])}</code></td>
                   <td>{g['member_count']}</td>
                   <td>{key_cell}</td>
@@ -1021,6 +1086,7 @@ class OwnerAdminPanel:
                   <td class="muted" style="font-size:12px;">{html.escape(_fmt_ago(g['last_seen_at']))}</td>
                   <td style="white-space:nowrap;">
                     <a class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" href="/admin/servers/{html.escape(gid)}">Manage</a>
+                    {self._render_owner_profile_button(owner_id)}
                     {self._render_welcome_dm_button(gid, session.csrf_token)}
                   </td>
                 </tr>
@@ -1031,6 +1097,7 @@ class OwnerAdminPanel:
             gid = str(live_guild.id)
             if gid in seen:
                 continue
+            owner_id, owner_username = await self._resolve_guild_owner_info(gid)
             is_exempt = live_guild.id in self.bot.license.exempt_guild_ids
             key_cell = (
                 '<span style="color:#86efac;font-weight:600;">Owner Exempt</span>'
@@ -1044,6 +1111,7 @@ class OwnerAdminPanel:
                     <a href="/admin/servers/{html.escape(gid)}" style="font-weight:700;color:var(--accent);text-decoration:none;">{html.escape(live_guild.name)}</a>
                     <div class="muted" style="font-size:12px;font-family:monospace;">{html.escape(gid)}</div>
                   </td>
+                  <td>{self._render_owner_cell(owner_id, owner_username)}</td>
                   <td><code>hosted</code></td>
                   <td>{int(getattr(live_guild, 'member_count', 0) or 0)}</td>
                   <td>{key_cell}</td>
@@ -1053,6 +1121,7 @@ class OwnerAdminPanel:
                   <td class="muted" style="font-size:12px;">Live</td>
                   <td style="white-space:nowrap;">
                     <a class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" href="/admin/servers/{html.escape(gid)}">Inspect</a>
+                    {self._render_owner_profile_button(owner_id)}
                     {self._render_welcome_dm_button(gid, session.csrf_token)}
                     <form method="post" action="/admin/servers/{html.escape(gid)}/leave" style="display:inline;" onsubmit="return confirm('Make the bot leave {html.escape(live_guild.name)}?');">
                       <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
@@ -1066,7 +1135,7 @@ class OwnerAdminPanel:
         table_body = (
             "".join(rows)
             if rows
-            else '<tr><td colspan="9" class="muted" style="padding:24px;text-align:center;">No Discord servers tracked yet.</td></tr>'
+            else '<tr><td colspan="10" class="muted" style="padding:24px;text-align:center;">No Discord servers tracked yet.</td></tr>'
         )
         banner = ""
         if request.query.get("msg"):
@@ -1083,6 +1152,7 @@ class OwnerAdminPanel:
             <thead>
               <tr style="text-align:left;border-bottom:1px solid var(--border);color:var(--muted);font-size:12px;text-transform:uppercase;">
                 <th style="padding:10px 8px;">Server</th>
+                <th style="padding:10px 8px;">Owner</th>
                 <th style="padding:10px 8px;">Mode</th>
                 <th style="padding:10px 8px;">Members</th>
                 <th style="padding:10px 8px;">License Key</th>
@@ -1246,6 +1316,15 @@ class OwnerAdminPanel:
                 "</p>"
             )
 
+        owner_id, owner_username = await self._resolve_guild_owner_info(
+            guild_id, allow_fetch=True
+        )
+        owner_meta = (
+            f" · Owner: <strong>{html.escape('@' + owner_username if owner_username else f'User {owner_id}')}</strong> (<code>{owner_id}</code>)"
+            if owner_id is not None
+            else ""
+        )
+
         body = f"""
         {self._admin_subnav("servers")}
         <div style="margin-bottom:14px;"><a class="btn btn-ghost" href="/admin/servers">← All Servers</a></div>
@@ -1256,12 +1335,13 @@ class OwnerAdminPanel:
             <div>
               <h2 style="margin:0 0 6px;">{html.escape(guild_name)}</h2>
               <div class="muted" style="font-size:13px;">
-                Guild ID: <code>{html.escape(guild_id)}</code> · Mode: <code>{html.escape(mode)}</code>
+                Guild ID: <code>{html.escape(guild_id)}</code>{owner_meta} · Mode: <code>{html.escape(mode)}</code>
                 · License: {key_link}
                 · Commands (Today / 7d / All): <strong>{usage['today']} / {usage['last_7d']} / {usage['all_time']}</strong>
               </div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              {self._render_owner_profile_button(owner_id, compact=False)}
               {self._render_welcome_dm_button(guild_id, session.csrf_token, compact=False)}
               <form method="post" action="/admin/servers/{html.escape(guild_id)}/leave" style="display:inline;" onsubmit="return confirm('Make the bot leave {html.escape(guild_name)}?');">
                 <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
