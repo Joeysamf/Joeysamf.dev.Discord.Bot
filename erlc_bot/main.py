@@ -50,7 +50,11 @@ from erlc_bot.stats_channels import (
     update_join_code_channel,
     update_member_count_channel,
 )
-from erlc_bot.tickets import TICKET_DYNAMIC_ITEMS, build_ticket_group
+from erlc_bot.tickets import (
+    TICKET_DYNAMIC_ITEMS,
+    build_escalate_command,
+    build_ticket_group,
+)
 from erlc_bot.transcripts import TranscriptStore
 from erlc_bot.utils import is_bot_owner, resolve_log_channel
 from erlc_bot.views import (
@@ -1096,6 +1100,7 @@ class ErlcBot(commands.Bot):
         register_staff_management_commands(self)
         self.tree.add_command(build_staff_group(self))
         self.tree.add_command(build_ticket_group(self))
+        self.tree.add_command(build_escalate_command(self))
         self.tree.add_command(build_autorole_group(self))
 
 

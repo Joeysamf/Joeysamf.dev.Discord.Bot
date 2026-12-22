@@ -75,6 +75,7 @@ COMMAND_FEATURE_MAP: dict[str, str] = {
     "su": "sessions",
     # Tickets
     "ticket": "tickets",
+    "escalate": "tickets",
     # Music
     "play": "music",
     "playlist": "music",

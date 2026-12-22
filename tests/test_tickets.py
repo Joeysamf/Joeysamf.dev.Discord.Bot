@@ -899,3 +899,111 @@ def test_ticket_lifecycle_commands(tmp_path: Path) -> None:
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_escalate_command_changes_type_category_overwrites_and_pings(
+    tmp_path: Path,
+) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        bot._register_app_commands()
+        escalate_cmd = bot.tree.get_command("escalate")
+        assert escalate_cmd is not None
+
+        default_role = MagicMock(spec=discord.Role)
+        default_role.id = 42
+        gen_role = MagicMock(spec=discord.Role)
+        gen_role.id = 101
+        ia_role = MagicMock(spec=discord.Role)
+        ia_role.id = 102
+        roles_by_id = {42: default_role, 101: gen_role, 102: ia_role}
+
+        gen_cat = SimpleNamespace(id=501, name="General Tickets", type=discord.ChannelType.category)
+        ia_cat = SimpleNamespace(id=502, name="IA Tickets", type=discord.ChannelType.category)
+        cats_by_id = {501: gen_cat, 502: ia_cat}
+
+        bot.config_store.set(
+            42,
+            GuildConfig(
+                ticket_category_id=501,
+                ticket_ia_category_id=502,
+                ticket_general_role_ids=[101],
+                ticket_ia_role_ids=[102],
+            ),
+        )
+
+        owner = _make_member(3001, "Citizen")
+        guest = _make_member(3002, "AddedGuest")
+        staff = _make_member(4001, "GenStaff", role_ids=[101])
+
+        welcome_embed = build_ticket_welcome_embed(
+            user=owner,
+            category=SimpleNamespace(key="general", label="General Support", emoji="🏠"),  # type: ignore[arg-type]
+            server_name="PCRP",
+        )
+        welcome_msg = SimpleNamespace(
+            author=SimpleNamespace(id=999),
+            embeds=[welcome_embed],
+            edit=AsyncMock(),
+        )
+
+        async def _fake_history(limit: int = 15, oldest_first: bool = True):
+            yield welcome_msg
+
+        ticket_channel = SimpleNamespace(
+            id=9001,
+            name="ticket-general-citizen",
+            topic="ticket_owner:3001 | category:general",
+            category=gen_cat,
+            overwrites={guest: discord.PermissionOverwrite(view_channel=True)},
+            edit=AsyncMock(),
+            history=_fake_history,
+        )
+        guild = SimpleNamespace(
+            id=42,
+            default_role=default_role,
+            me=MagicMock(spec=discord.Member),
+            get_role=MagicMock(side_effect=lambda rid: roles_by_id.get(rid)),
+            get_channel=MagicMock(side_effect=lambda cid: cats_by_id.get(cid)),
+            get_member=MagicMock(side_effect=lambda uid: owner if uid == 3001 else None),
+        )
+
+        # 1. Non-staff cannot escalate
+        ix_unauth = _make_interaction(
+            client=bot, guild=guild, channel=ticket_channel, user=owner
+        )
+        await escalate_cmd.callback(ix_unauth, "internal_affairs", None)  # type: ignore[misc,union-attr]
+        assert "Only authorized staff" in ix_unauth.response.send_message.call_args.args[0]
+
+        # 2. Same type rejected
+        ix_same = _make_interaction(
+            client=bot, guild=guild, channel=ticket_channel, user=staff
+        )
+        await escalate_cmd.callback(ix_same, "general", None)  # type: ignore[misc,union-attr]
+        assert "already" in ix_same.response.send_message.call_args.args[0].lower()
+
+        # 3. Escalate general -> internal_affairs moves category, updates topic/name/overwrites, pings IA role
+        ix_ok = _make_interaction(
+            client=bot, guild=guild, channel=ticket_channel, user=staff
+        )
+        await escalate_cmd.callback(ix_ok, "internal_affairs", "Needs IA review")  # type: ignore[misc,union-attr]
+        ticket_channel.edit.assert_awaited_once()
+        edit_kw = ticket_channel.edit.call_args.kwargs
+        assert edit_kw["topic"] == "ticket_owner:3001 | category:internal_affairs"
+        assert edit_kw["name"] == "ticket-ia-citizen"
+        assert edit_kw["category"] is ia_cat
+        assert ia_role in edit_kw["overwrites"]
+        assert guest in edit_kw["overwrites"]  # preserved added member
+
+        welcome_msg.edit.assert_awaited_once()
+        updated_w = welcome_msg.edit.call_args.kwargs["embed"]
+        assert "Internal Affairs" in (updated_w.title or "")
+
+        resp_kw = ix_ok.edit_original_response.call_args.kwargs
+        assert "<@&102>" in (resp_kw["content"] or "")
+        assert "Needs IA review" in (resp_kw["embed"].description or "")
+        assert "Internal Affairs Support" in (resp_kw["embed"].description or "")
+
+        await bot.close()
+
+    asyncio.run(_run())

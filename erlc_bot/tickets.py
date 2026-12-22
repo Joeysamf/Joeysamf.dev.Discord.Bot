@@ -1665,3 +1665,213 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
         )
 
     return group
+
+
+async def escalate_ticket_for_interaction(
+    bot: ErlcBot,
+    interaction: discord.Interaction,
+    ticket_type: str,
+    reason: str | None = None,
+) -> None:
+    """Change the ticket type of the current open ticket channel."""
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "This command can only be used in a server.",
+            ephemeral=True,
+        )
+        return
+
+    channel = interaction.channel
+    parsed = parse_ticket_topic(getattr(channel, "topic", None))
+    if channel is None or parsed is None or not hasattr(channel, "edit"):
+        await interaction.response.send_message(
+            "This command can only be used inside an open support ticket channel.",
+            ephemeral=True,
+        )
+        return
+
+    owner_id, current_key = parsed
+    guild = interaction.guild
+    config = bot.config_store.get(guild.id)
+    if not _is_staff_authorized(interaction.user, config, category_key=current_key):
+        await interaction.response.send_message(
+            "Only authorized staff can escalate tickets.",
+            ephemeral=True,
+        )
+        return
+
+    categories = get_guild_ticket_categories(config)
+    needle = ticket_type.strip().lower()
+    target: TicketCategoryInfo | None = categories.get(needle)
+    if target is None:
+        for cat in categories.values():
+            if cat.label.lower() == needle or cat.short_slug.lower() == needle:
+                target = cat
+                break
+    if target is None:
+        valid = ", ".join(f"**{c.label}**" for c in categories.values())
+        await interaction.response.send_message(
+            f"Unknown ticket type `{ticket_type}`. Available types: {valid}.",
+            ephemeral=True,
+        )
+        return
+
+    if target.key == current_key:
+        await interaction.response.send_message(
+            f"This ticket is already **{target.label}**.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(thinking=True)
+
+    current_cat = categories.get(current_key)
+    old_label = current_cat.label if current_cat else current_key.replace("_", " ").title()
+
+    owner_user: discord.abc.User | None = (
+        guild.get_member(owner_id) if hasattr(guild, "get_member") else None
+    )
+    if owner_user is None:
+        owner_user = bot.get_user(owner_id)
+    if owner_user is None:
+        try:
+            owner_user = await bot.fetch_user(owner_id)
+        except discord.HTTPException:
+            owner_user = None
+    fallback_owner = owner_user or discord.Object(id=owner_id)
+
+    new_topic = format_ticket_topic(owner_id, target.key)
+    new_overwrites = build_ticket_overwrites(
+        guild,
+        fallback_owner,  # type: ignore[arg-type]
+        config,
+        category_key=target.key,
+    )
+    # Preserve any individual members previously added via /ticket add or /ticket transfer
+    existing_overwrites = getattr(channel, "overwrites", None) or {}
+    for target_obj, ow in existing_overwrites.items():
+        if isinstance(target_obj, discord.Member) and target_obj not in new_overwrites:
+            new_overwrites[target_obj] = ow
+
+    target_discord_cat = _resolve_ticket_category(guild, config, channel, target.key)
+    new_name = (
+        build_ticket_channel_name(target.key, owner_user, config=config)
+        if owner_user is not None
+        else f"ticket-{target.short_slug}-{owner_id}"[:100]
+    )
+
+    edit_kwargs: dict[str, Any] = {
+        "topic": new_topic,
+        "overwrites": new_overwrites,
+        "name": new_name,
+        "reason": f"Ticket escalated from {old_label} to {target.label} by {interaction.user}",
+    }
+    if target_discord_cat is not None and target_discord_cat != getattr(channel, "category", None):
+        edit_kwargs["category"] = target_discord_cat
+
+    try:
+        await channel.edit(**edit_kwargs)  # type: ignore[union-attr]
+    except discord.Forbidden:
+        await interaction.edit_original_response(
+            content=(
+                "I don't have permission to update this ticket channel. "
+                "Please grant me **Manage Channels** and **Manage Roles**."
+            )
+        )
+        return
+    except discord.HTTPException:
+        # Retry without renaming in case Discord channel-rename rate limit triggered
+        edit_kwargs.pop("name", None)
+        try:
+            await channel.edit(**edit_kwargs)  # type: ignore[union-attr]
+        except discord.HTTPException:
+            await interaction.edit_original_response(
+                content="Could not update this ticket channel right now. Please try again shortly."
+            )
+            return
+
+    # Update welcome embed category label if present
+    bot_id = bot.user.id if bot.user is not None else None
+    welcome_msg = await _find_welcome_message(channel, bot_id)
+    if welcome_msg is not None and getattr(welcome_msg, "embeds", None):
+        updated_embed = welcome_msg.embeds[0].copy()
+        updated_embed.title = f"{target.emoji} {target.label}"
+        for idx, field in enumerate(updated_embed.fields):
+            if field.name == "Category":
+                updated_embed.set_field_at(
+                    idx, name="Category", value=target.label, inline=True
+                )
+                break
+        try:
+            await welcome_msg.edit(embed=updated_embed)
+        except discord.HTTPException:
+            pass
+
+    new_role_ids = _get_category_ticket_role_ids(config, target.key)
+    ping_str = " ".join(f"<@&{rid}>" for rid in new_role_ids)
+    cleaned_reason = (reason or "").strip()[:500]
+    desc_lines = [
+        f"This ticket has been escalated from **{old_label}** to **{_category_discord_emoji(target)} {target.label}**.",
+        f"**Escalated by:** {interaction.user.mention}",
+    ]
+    if cleaned_reason:
+        desc_lines.append(f"**Reason:** {cleaned_reason}")
+    if target_discord_cat is not None:
+        desc_lines.append(f"**Category:** {target_discord_cat.name}")
+
+    esc_embed = discord.Embed(
+        title="Ticket Escalated",
+        description="\n".join(desc_lines),
+        colour=TICKET_ACCENT_COLOUR,
+        timestamp=datetime.now(timezone.utc),
+    )
+    await interaction.edit_original_response(
+        content=ping_str or None,
+        embed=esc_embed,
+        allowed_mentions=discord.AllowedMentions(
+            roles=True, users=True, everyone=False
+        ),
+    )
+
+
+def build_escalate_command(bot: ErlcBot) -> app_commands.Command[Any, Any, Any]:
+    """Build the top-level ``/escalate`` slash command for changing a ticket's type."""
+
+    @app_commands.command(
+        name="escalate",
+        description="Change the ticket type of the current support ticket (staff only)",
+    )
+    @app_commands.describe(
+        ticket_type="New ticket type to move/escalate this ticket to",
+        reason="Optional reason for escalating this ticket",
+    )
+    @app_commands.guild_only()
+    async def escalate_cmd(
+        interaction: discord.Interaction,
+        ticket_type: str,
+        reason: str | None = None,
+    ) -> None:
+        await escalate_ticket_for_interaction(
+            bot, interaction, ticket_type, reason=reason
+        )
+
+    @escalate_cmd.autocomplete("ticket_type")
+    async def _ticket_type_autocomplete(
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        guild = interaction.guild
+        config = bot.config_store.get(guild.id) if guild is not None else None
+        categories = get_guild_ticket_categories(config)
+        needle = current.strip().lower()
+        choices: list[app_commands.Choice[str]] = []
+        for cat in categories.values():
+            if needle and needle not in cat.label.lower() and needle not in cat.key.lower():
+                continue
+            label = f"{cat.emoji} {cat.label}" if cat.emoji else cat.label
+            choices.append(app_commands.Choice(name=label[:100], value=cat.key))
+            if len(choices) >= 25:
+                break
+        return choices
+
+    return escalate_cmd
