@@ -349,7 +349,6 @@ def test_feedback_three_tier_permissions(tmp_path: Path) -> None:
 
         mod_user = _make_member(1, "Tier1Mod", role_ids=[10])
         admin_user = _make_member(2, "Tier2Admin", role_ids=[20])
-        mm_user = _make_member(3, "Tier3MM", role_ids=[30])
 
         staff_group = build_staff_group(bot)
         assert staff_group.get_command("panel") is None
