@@ -41,8 +41,9 @@ body {
 .brand-logo { width: 30px; height: 30px; border-radius: 9px; }
 .chip { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px 5px 6px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); font-size: 13px; }
 .chip img, .chip .ph { width: 24px; height: 24px; border-radius: 50%; background: var(--card-2); object-fit: cover; }
-.topbar-right { justify-self: end; display: flex; align-items: center; gap: 10px; }
-a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+.topbar-right { justify-self: end; display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; }
+#userChip { display: inline-flex; align-items: center; }
+a.btn { text-decoration: none; display: inline-flex; align-items: center; white-space: nowrap; line-height: 1.2; }
 .shell {
   position: relative; z-index: 1;
   display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 28px;
