@@ -644,7 +644,7 @@ def test_bot_owner_can_run_any_command_in_any_guild_without_guild_perms(
     asyncio.run(_run())
 
 
-def test_admin_panel_join_server_invite_button_and_endpoint(tmp_path: Path) -> None:
+def test_admin_panel_welcome_dm_and_no_server_invite_endpoint(tmp_path: Path) -> None:
     async def _run() -> None:
         bot = ErlcBot(
             config_path=tmp_path / "guilds.json",
@@ -654,24 +654,8 @@ def test_admin_panel_join_server_invite_button_and_endpoint(tmp_path: Path) -> N
         )
         assert bot.dashboard is not None
 
-        # Set up a hosted guild with a text channel that can create a single-use invite
-        text_ch = MagicMock(spec=discord.TextChannel)
-        text_ch.id = 5001
-        text_ch.permissions_for = MagicMock(
-            return_value=SimpleNamespace(create_instant_invite=True)
-        )
-        text_ch.create_invite = AsyncMock(
-            return_value=SimpleNamespace(url="https://discord.gg/abc12345", code="abc12345")
-        )
-
-        hosted_guild = _make_guild_stub(6001, "Hosted Invite Test", member_count=25)
-        hosted_guild.vanity_url_code = None
-        hosted_guild.system_channel = None
-        hosted_guild.rules_channel = None
-        hosted_guild.text_channels = [text_ch]
-        hosted_guild.voice_channels = []
+        hosted_guild = _make_guild_stub(6001, "Hosted Server Test", member_count=25)
         hosted_guild.me = MagicMock(spec=discord.Member)
-        hosted_guild.invites = AsyncMock(return_value=[])
         bot._connection._guilds[6001] = hosted_guild  # type: ignore[assignment]
 
         runner = web.AppRunner(bot.dashboard.app)
@@ -712,21 +696,30 @@ def test_admin_panel_join_server_invite_button_and_endpoint(tmp_path: Path) -> N
             }
 
             async with aiohttp.ClientSession() as http:
-                # 1. Join Server, Send Setup DM, and Force Leave buttons appear on /admin/servers and /admin/servers/6001 even when unactivated
+                # 1. Send Setup DM and Force Leave appear, while Join Server invite button is absent
                 async with http.get(f"{base_url}/admin/servers", cookies=owner_cookie) as r:
                     assert r.status == 200
                     servers_html = await r.text()
-                    assert "/admin/servers/6001/invite" in servers_html
+                    assert "/admin/servers/6001/invite" not in servers_html
                     assert "/admin/servers/6001/welcome-dm" in servers_html
                     assert "/admin/servers/6001/leave" in servers_html
                 async with http.get(f"{base_url}/admin/servers/6001", cookies=owner_cookie) as r:
                     assert r.status == 200
                     detail_html = await r.text()
-                    assert "/admin/servers/6001/invite" in detail_html
+                    assert "/admin/servers/6001/invite" not in detail_html
                     assert "/admin/servers/6001/welcome-dm" in detail_html
                     assert "/admin/servers/6001/leave" in detail_html
 
-                # 1b. Owner can trigger welcome/setup DM to the server's owner; non-owner gets 403
+                # 2. Removed /invite route returns 404
+                async with http.post(
+                    f"{base_url}/admin/servers/6001/invite",
+                    cookies=owner_cookie,
+                    data={"csrf_token": owner_sess.csrf_token},
+                    allow_redirects=False,
+                ) as r:
+                    assert r.status == 404
+
+                # 3. Owner can trigger welcome/setup DM to the server's owner; non-owner gets 403
                 guild_owner = SimpleNamespace(id=919191, send=AsyncMock())
                 hosted_guild.owner = guild_owner
                 hosted_guild.owner_id = 919191
@@ -746,60 +739,6 @@ def test_admin_panel_join_server_invite_button_and_endpoint(tmp_path: Path) -> N
                     assert r.status == 302
                     assert "Sent%20setup" in r.headers["Location"]
                 guild_owner.send.assert_awaited_once()
-
-                # 2. Non-owner and bad CSRF are rejected with 403
-                async with http.post(
-                    f"{base_url}/admin/servers/6001/invite",
-                    cookies=other_cookie,
-                    data={"csrf_token": other_sess.csrf_token},
-                    allow_redirects=False,
-                ) as r:
-                    assert r.status == 403
-                async with http.post(
-                    f"{base_url}/admin/servers/6001/invite",
-                    cookies=owner_cookie,
-                    data={"csrf_token": "wrong"},
-                    allow_redirects=False,
-                ) as r:
-                    assert r.status == 403
-
-                # 3. Owner gets 302 redirect straight to the single-use Discord invite
-                async with http.post(
-                    f"{base_url}/admin/servers/6001/invite",
-                    cookies=owner_cookie,
-                    data={"csrf_token": owner_sess.csrf_token},
-                    allow_redirects=False,
-                ) as r:
-                    assert r.status == 302
-                    assert r.headers["Location"] == "https://discord.gg/abc12345"
-                text_ch.create_invite.assert_awaited_once()
-
-                # 4. Vanity URL takes precedence without creating a new invite
-                text_ch.create_invite.reset_mock()
-                hosted_guild.vanity_url_code = "myvanity"
-                async with http.post(
-                    f"{base_url}/admin/servers/6001/invite",
-                    cookies=owner_cookie,
-                    data={"csrf_token": owner_sess.csrf_token},
-                    allow_redirects=False,
-                ) as r:
-                    assert r.status == 302
-                    assert r.headers["Location"] == "https://discord.gg/myvanity"
-                text_ch.create_invite.assert_not_awaited()
-
-                # 5. Missing invite permissions redirects back with error banner
-                hosted_guild.vanity_url_code = None
-                text_ch.permissions_for = MagicMock(
-                    return_value=SimpleNamespace(create_instant_invite=False)
-                )
-                async with http.post(
-                    f"{base_url}/admin/servers/6001/invite",
-                    cookies=owner_cookie,
-                    data={"csrf_token": owner_sess.csrf_token},
-                    allow_redirects=False,
-                ) as r:
-                    assert r.status == 302
-                    assert "/admin/servers/6001?err=" in r.headers["Location"]
         finally:
             await runner.cleanup()
             await bot.close()
