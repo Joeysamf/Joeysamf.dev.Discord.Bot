@@ -52,6 +52,7 @@ DEFAULT_DASHBOARD_PORT = 8787
 MANAGE_GUILD_BIT = 0x20
 ADMINISTRATOR_BIT = 0x8
 DEFAULT_BOT_INVITE_PERMISSIONS = 281612805074001
+DEFAULT_BOT_INVITE_URL = "https://invite.joeysamf.dev"
 TRANSCRIPTS_PER_PAGE = 20
 BOT_ICON_ASSET_PATH = Path(__file__).resolve().parent / "assets" / "bot_icon.jpg"
 _SAFE_UPLOAD_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -146,6 +147,14 @@ def _layout_page(
     session: DashboardSession | None = None,
     is_owner: bool = False,
 ) -> str:
+    invite_url = (
+        os.getenv("BOT_INVITE_URL", DEFAULT_BOT_INVITE_URL).strip()
+        or DEFAULT_BOT_INVITE_URL
+    )
+    invite_btn = (
+        f'<a class="btn btn-accent" href="{html.escape(invite_url)}" '
+        'target="_blank" rel="noopener noreferrer">Invite Bot ↗</a>'
+    )
     if session is not None:
         avatar = (
             f'<img class="nav-avatar" src="{html.escape(session.avatar_url)}" alt="">'
@@ -161,13 +170,19 @@ def _layout_page(
         <div class="nav-user">
           {avatar}
           <span>{html.escape(session.global_name)}</span>
+          {invite_btn}
           {owner_btn}
           <a class="btn btn-ghost" href="/dashboard">Servers</a>
           <a class="btn btn-ghost" href="/auth/logout">Log out</a>
         </div>
         """
     else:
-        nav_right = '<a class="btn btn-primary" href="/auth/login">Log in with Discord</a>'
+        nav_right = f"""
+        <div class="nav-user">
+          {invite_btn}
+          <a class="btn btn-primary" href="/auth/login">Log in with Discord</a>
+        </div>
+        """
 
     return f"""<!doctype html>
 <html lang="en">
