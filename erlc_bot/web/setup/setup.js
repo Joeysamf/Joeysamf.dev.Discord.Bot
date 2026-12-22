@@ -532,7 +532,7 @@
     $('#progressText').textContent = `Step ${S.index + 1} of ${S.steps.length}`;
   }
 
-  function render() {
+  function render({ scrollTop = false } = {}) {
     if (S.done) return renderDone();
     const st = S.steps[S.index];
     S.visited.add(st.id);
@@ -540,17 +540,21 @@
     $('#stepIcon').textContent = st.icon; $('#stepTitle').textContent = st.title;
     $('#stepSubtitle').textContent = SUBTITLES[st.id] || ({ features: 'Choose what this bot should do for your server.', permissions: 'Control who can run commands and manage the bot.', review: 'Double-check, then save.' })[st.id] || '';
     const body = $('#stepBody'); body.replaceChildren(STEP_RENDER[st.id]());
-    const card = $('#card'); card.hidden = false; card.style.animation = 'none'; void card.offsetWidth; card.style.animation = '';
+    const card = $('#card'); card.hidden = false;
+    if (scrollTop) {
+      card.style.animation = 'none'; void card.offsetWidth; card.style.animation = '';
+    }
     const last = S.index === S.steps.length - 1;
     $('#backBtn').style.visibility = S.index === 0 ? 'hidden' : 'visible';
     const next = $('#nextBtn'); next.textContent = last ? (S.saving ? 'Saving…' : 'Save & Apply ✨') : 'Next →'; next.disabled = S.saving;
-    $('#navBar').hidden = false; window.scrollTo({ top: 0, behavior: 'smooth' });
+    $('#navBar').hidden = false;
+    if (scrollTop) window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   function go(i) {
     if (i < 0 || i >= S.steps.length) return;
     if (S.index === 0 && i > 0 && !S.cfg.enabled_features.length) { toast('Pick at least one feature to continue.', 'bad'); return; }
-    S.index = i; render();
+    S.index = i; render({ scrollTop: true });
   }
 
   /* ----------------------------------------------------------------- persistence */
@@ -622,11 +626,17 @@
     Object.assign(S.users, boot.users || {});
     Object.defineProperty(S.cfg, '__postPanel', { enumerable: false, configurable: true,
       get: () => S.postPanel, set: (v) => { S.postPanel = !!v; } });
+    let hadDraft = false;
     try {
       const raw = localStorage.getItem(draftKey());
-      if (raw) { const d = JSON.parse(raw); Object.keys(d).forEach((k) => { if (k in S.cfg || k in d) S.cfg[k] = d[k]; }); }
+      if (raw) {
+        const d = JSON.parse(raw);
+        Object.keys(d).forEach((k) => { if (k in S.cfg || k in d) S.cfg[k] = d[k]; });
+        hadDraft = true;
+      }
     } catch (_) { /* ignore corrupt draft */ }
-    S.cfg.enabled_features = FEATURE_ORDER.filter((k) => (S.cfg.enabled_features || []).includes(k));
+    const savedFeats = FEATURE_ORDER.filter((k) => (S.cfg.enabled_features || []).includes(k));
+    S.cfg.enabled_features = !hadDraft && !savedFeats.length ? [...FEATURE_ORDER] : savedFeats;
     ['ticket_categories', 'reaction_role_mappings', 'erlc_log_feeds'].forEach((k) => { if (!Array.isArray(S.cfg[k])) S.cfg[k] = []; });
 
     $('#brandName').textContent = `${boot.bot.name} Setup`;
