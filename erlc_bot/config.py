@@ -147,17 +147,19 @@ def _as_ticket_categories(value: object) -> list[dict[str, Any]]:
         raw_sel_desc = item.get("select_description")
         select_description = raw_sel_desc.strip() if isinstance(raw_sel_desc, str) else ""
         role_ids = _as_int_list(item.get("role_ids"))
-        result.append(
-            {
-                "key": key,
-                "short_slug": short_slug,
-                "label": label,
-                "emoji": emoji,
-                "description": description,
-                "select_description": select_description,
-                "role_ids": role_ids,
-            }
-        )
+        category_id = _as_optional_int(item.get("category_id"))
+        entry: dict[str, Any] = {
+            "key": key,
+            "short_slug": short_slug,
+            "label": label,
+            "emoji": emoji,
+            "description": description,
+            "select_description": select_description,
+            "role_ids": role_ids,
+        }
+        if category_id is not None:
+            entry["category_id"] = category_id
+        result.append(entry)
     return result
 
 
@@ -239,6 +241,9 @@ class GuildConfig:
     game_icon_url: str | None = None
     feedback_channel_id: int | None = None
     ticket_category_id: int | None = None
+    ticket_general_category_id: int | None = None
+    ticket_ia_category_id: int | None = None
+    ticket_executive_category_id: int | None = None
     ticket_banner_url: str | None = None
     ticket_logo_url: str | None = None
     ticket_general_role_ids: list[int] = field(default_factory=list)
@@ -323,6 +328,13 @@ class GuildConfig:
             game_icon_url=_as_optional_str(data.get("game_icon_url")),
             feedback_channel_id=_as_optional_int(data.get("feedback_channel_id")),
             ticket_category_id=_as_optional_int(data.get("ticket_category_id")),
+            ticket_general_category_id=_as_optional_int(
+                data.get("ticket_general_category_id")
+            ),
+            ticket_ia_category_id=_as_optional_int(data.get("ticket_ia_category_id")),
+            ticket_executive_category_id=_as_optional_int(
+                data.get("ticket_executive_category_id")
+            ),
             ticket_banner_url=_as_optional_str(data.get("ticket_banner_url")),
             ticket_logo_url=_as_optional_str(data.get("ticket_logo_url")),
             ticket_general_role_ids=_as_int_list(data.get("ticket_general_role_ids")),
@@ -399,6 +411,9 @@ class GuildConfig:
             "game_icon_url": self.game_icon_url,
             "feedback_channel_id": self.feedback_channel_id,
             "ticket_category_id": self.ticket_category_id,
+            "ticket_general_category_id": self.ticket_general_category_id,
+            "ticket_ia_category_id": self.ticket_ia_category_id,
+            "ticket_executive_category_id": self.ticket_executive_category_id,
             "ticket_banner_url": self.ticket_banner_url,
             "ticket_logo_url": self.ticket_logo_url,
             "mod_scene_lobby_vc_id": self.mod_scene_lobby_vc_id,
@@ -524,6 +539,20 @@ class GuildConfig:
         if category_key == "executive":
             return list(self.ticket_executive_role_ids)
         return []
+
+    def ticket_category_id_for(self, category_key: str) -> int | None:
+        for cat in self.ticket_categories:
+            if cat.get("key") == category_key:
+                cid = _as_optional_int(cat.get("category_id"))
+                if cid is not None:
+                    return cid
+        if category_key == "general" and self.ticket_general_category_id is not None:
+            return self.ticket_general_category_id
+        if category_key == "internal_affairs" and self.ticket_ia_category_id is not None:
+            return self.ticket_ia_category_id
+        if category_key == "executive" and self.ticket_executive_category_id is not None:
+            return self.ticket_executive_category_id
+        return self.ticket_category_id
 
     def resolve_server_name(self, data: dict[str, Any] | None = None) -> str:
         return str(

@@ -58,13 +58,13 @@
   const DEFAULT_TICKETS = [
     { key: 'general', short_slug: 'general', label: 'General Support', emoji: '🏠',
       description: 'For in-game issues, general questions, or Discord help, and to **report players or members**.',
-      select_description: 'In-game issues, general questions, Discord help, or reports', roleField: 'ticket_general_role_ids' },
+      select_description: 'In-game issues, general questions, Discord help, or reports', roleField: 'ticket_general_role_ids', catField: 'ticket_general_category_id' },
     { key: 'internal_affairs', short_slug: 'ia', label: 'Internal Affairs Support', emoji: '🔨',
       description: 'For staff reports, inquiries in-game when a higher rank is needed.',
-      select_description: 'Staff reports or inquiries requiring a higher rank', roleField: 'ticket_ia_role_ids' },
+      select_description: 'Staff reports or inquiries requiring a higher rank', roleField: 'ticket_ia_role_ids', catField: 'ticket_ia_category_id' },
     { key: 'executive', short_slug: 'exec', label: 'Executive Support', emoji: '🛒',
       description: 'For store issues, senior high rank + report, purchases, perks, or affiliations.',
-      select_description: 'Store issues, SHR+ reports, purchases, perks, or affiliations', roleField: 'ticket_executive_role_ids' },
+      select_description: 'Store issues, SHR+ reports, purchases, perks, or affiliations', roleField: 'ticket_executive_role_ids', catField: 'ticket_executive_category_id' },
   ];
 
   const S = {
@@ -363,19 +363,22 @@
 
   function seedTickets() {
     S.cfg.ticket_categories = DEFAULT_TICKETS.map((t) => ({ key: t.key, short_slug: t.short_slug, label: t.label, emoji: t.emoji,
-      description: t.description, select_description: t.select_description, role_ids: [...(S.cfg[t.roleField] || [])] }));
+      description: t.description, select_description: t.select_description, role_ids: [...(S.cfg[t.roleField] || [])], category_id: S.cfg[t.catField] || null }));
   }
   STEP_RENDER.tickets = () => {
     const c = S.cfg; const cats = c.ticket_categories; const wrap = h('div');
     wrap.append(section('Setup', h('div', { class: 'grid cols-2' },
-      channelField('ticket_category_id', 'Ticket category', ['category'], 'New ticket channels are created inside this category.', 'Choose a category…'),
+      channelField('ticket_category_id', 'Default ticket category', ['category'], 'Fallback Discord category when a ticket type does not pick its own.', 'Choose a default category…'),
       h('div', { class: 'grid' },
         toggle('ticket_per_category_limit', 'One ticket per type', 'Members can have one open ticket in each type instead of one total.'),
         toggle('ticket_require_modal', 'Ask a few questions first', 'Show a short form before the ticket opens.')))));
     if (!cats.length) {
       wrap.append(section('Ticket types',
-        h('div', { class: 'alert info', text: 'Using the 3 default ticket types. Pick who can see each one, or customize the types below.' }),
-        h('div', { class: 'grid cols-3', style: { marginTop: '14px' } }, DEFAULT_TICKETS.map((t) => h('div', { class: 'tier' }, h('h2', { text: `${t.emoji} ${t.label}` }), roleField(t.roleField, 'Staff roles (view + ping)')))),
+        h('div', { class: 'alert info', text: 'Using the 3 default ticket types. Pick staff roles and an optional separate Discord category for each one, or customize the types below.' }),
+        h('div', { class: 'grid cols-3', style: { marginTop: '14px' } }, DEFAULT_TICKETS.map((t) => h('div', { class: 'tier' },
+          h('h2', { text: `${t.emoji} ${t.label}` }),
+          roleField(t.roleField, 'Staff roles (view + ping)'),
+          channelField(t.catField, 'Discord category (optional)', ['category'], null, 'Use default category…')))),
         h('div', { style: { marginTop: '14px' } }, h('button', { class: 'btn', type: 'button', text: 'Customize ticket types', onclick: () => { seedTickets(); touch(); render(); } }))));
     } else {
       const list = h('div');
@@ -385,14 +388,16 @@
           h('div', { class: 'grid', style: { gridTemplateColumns: '90px 1fr' } }, field('Emoji', bind('emoji', { max: 64, ph: '🎫' })), field('Name', bind('label', { max: 80, ph: 'e.g. Staff Applications' }))),
           field('Panel description', h('textarea', { rows: 2, maxlength: 500, value: cat.description || '', oninput: (e) => { cat.description = e.target.value; touch(); } })),
           field('Dropdown hint', bind('select_description', { max: 100, ph: 'Short text under the name in the menu' })),
-          field('Staff roles (view + ping)', combo({ options: () => roleOptions(false), placeholder: 'Add roles…', values: () => cat.role_ids || [], onChange: (ids) => { cat.role_ids = ids; touch(); } })),
+          h('div', { class: 'grid cols-2' },
+            field('Staff roles (view + ping)', combo({ options: () => roleOptions(false), placeholder: 'Add roles…', values: () => cat.role_ids || [], onChange: (ids) => { cat.role_ids = ids; touch(); } })),
+            field('Discord category (optional)', combo({ options: () => channelOptions(['category']), multi: false, placeholder: 'Use default category…', values: () => (cat.category_id ? [cat.category_id] : []), onChange: (ids) => { cat.category_id = ids[0] || null; touch(); } }))),
           h('div', { class: 'row-end' },
             h('button', { class: 'btn btn-sm btn-ghost', type: 'button', text: '↑', disabled: i === 0, onclick: () => { [cats[i - 1], cats[i]] = [cats[i], cats[i - 1]]; touch(); render(); } }),
             h('button', { class: 'btn btn-sm btn-ghost', type: 'button', text: '↓', disabled: i === cats.length - 1, onclick: () => { [cats[i + 1], cats[i]] = [cats[i], cats[i + 1]]; touch(); render(); } }),
             h('button', { class: 'btn btn-sm btn-danger', type: 'button', text: 'Delete', onclick: () => { cats.splice(i, 1); touch(); render(); } }))));
       });
       wrap.append(section('Ticket types', list, h('div', { class: 'row-end', style: { marginTop: '14px' } },
-        h('button', { class: 'btn btn-sm', type: 'button', text: '+ Add ticket type', disabled: cats.length >= 25, onclick: () => { cats.push({ key: '', short_slug: '', label: 'New ticket type', emoji: '🎫', description: '', select_description: '', role_ids: [] }); touch(); render(); } }),
+        h('button', { class: 'btn btn-sm', type: 'button', text: '+ Add ticket type', disabled: cats.length >= 25, onclick: () => { cats.push({ key: '', short_slug: '', label: 'New ticket type', emoji: '🎫', description: '', select_description: '', role_ids: [], category_id: null }); touch(); render(); } }),
         h('button', { class: 'btn btn-sm btn-ghost btn-danger', type: 'button', text: 'Reset to defaults', onclick: () => { if (confirm('Remove your custom ticket types and use the 3 defaults?')) { c.ticket_categories = []; touch(); render(); } } }))));
     }
     wrap.append(section('Panel images', h('div', { class: 'grid' }, uploader('ticket_banner', 'Ticket panel banner', 'Shown at the top of /ticket panel.'), uploader('ticket_logo', 'Ticket panel bottom logo', null))),

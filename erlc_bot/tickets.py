@@ -288,8 +288,15 @@ def _resolve_ticket_category(
     guild: discord.Guild,
     config: GuildConfig | None,
     fallback_channel: Any,
+    category_key: str = "general",
 ) -> discord.CategoryChannel | None:
-    category_id = getattr(config, "ticket_category_id", None) if config is not None else None
+    category_id: int | None = None
+    if config is not None:
+        resolver = getattr(config, "ticket_category_id_for", None)
+        if callable(resolver):
+            category_id = resolver(category_key)
+        else:
+            category_id = getattr(config, "ticket_category_id", None)
     if isinstance(category_id, int) and hasattr(guild, "get_channel"):
         configured = guild.get_channel(category_id)
         if configured is not None and (
@@ -470,7 +477,9 @@ async def create_ticket_for_interaction(
             )
             return
 
-        target_category = _resolve_ticket_category(guild, config, interaction.channel)
+        target_category = _resolve_ticket_category(
+            guild, config, interaction.channel, category.key
+        )
         channel_name = build_ticket_channel_name(category.key, user, config=config)
         topic = format_ticket_topic(user.id, category.key)
         overwrites = build_ticket_overwrites(guild, user, config, category_key=category.key)

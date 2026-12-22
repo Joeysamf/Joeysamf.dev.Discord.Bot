@@ -433,3 +433,107 @@ def test_slash_setup_links_to_web_when_enabled_and_falls_back_when_disabled(
         await bot2.close()
 
     asyncio.run(_run())
+
+
+def test_per_ticket_type_discord_categories(tmp_path: Path, monkeypatch) -> None:
+    from erlc_bot.tickets import _resolve_ticket_category
+
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
+
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        guild, refs = _make_guild(7001)
+        ia_cat = _make_channel(505, "IA Tickets", discord.ChannelType.category)
+        custom_cat = _make_channel(506, "Appeals", discord.ChannelType.category)
+        orig_get_ch = guild.get_channel.side_effect
+        guild.get_channel = MagicMock(
+            side_effect=lambda cid: ia_cat if cid == 505 else (custom_cat if cid == 506 else orig_get_ch(cid))
+        )
+        bot.get_guild = MagicMock(side_effect=lambda gid: guild if gid == 7001 else None)  # type: ignore[method-assign]
+        server = TicketDashboardServer(bot, uploads_dir=tmp_path / "uploads")
+        adm_cookie, adm_csrf = _make_session(server, 1001, "ServerAdmin")
+
+        async with TestClient(TestServer(server.app)) as client:
+            # 1. Default ticket types with separate Discord category for IA
+            r1 = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                json={
+                    "config": {
+                        "enabled_features": ["tickets"],
+                        "ticket_category_id": "504",
+                        "ticket_ia_category_id": "505",
+                    }
+                },
+            )
+            assert r1.status == 200
+            cfg = bot.config_store.get(7001)
+            assert cfg is not None
+            assert cfg.ticket_category_id_for("general") == 504
+            assert cfg.ticket_category_id_for("internal_affairs") == 505
+            assert _resolve_ticket_category(guild, cfg, None, "general") is refs["cat_ch"]
+            assert _resolve_ticket_category(guild, cfg, None, "internal_affairs") is ia_cat
+
+            # 2. Custom ticket types with their own Discord category
+            r2 = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                json={
+                    "config": {
+                        "enabled_features": ["tickets"],
+                        "ticket_category_id": "504",
+                        "ticket_categories": [
+                            {
+                                "key": "appeals",
+                                "label": "Ban Appeals",
+                                "emoji": "⚖️",
+                                "description": "Appeal a ban",
+                                "select_description": "Appeal a ban",
+                                "role_ids": ["102"],
+                                "category_id": "506",
+                            },
+                            {
+                                "key": "general",
+                                "label": "General",
+                                "emoji": "🎫",
+                                "description": "General help",
+                                "select_description": "General help",
+                                "role_ids": ["101"],
+                                "category_id": None,
+                            },
+                        ],
+                    }
+                },
+            )
+            assert r2.status == 200
+            cfg2 = bot.config_store.get(7001)
+            assert cfg2 is not None
+            assert cfg2.ticket_category_id_for("appeals") == 506
+            assert cfg2.ticket_category_id_for("general") == 504
+            assert _resolve_ticket_category(guild, cfg2, None, "appeals") is custom_cat
+            assert _resolve_ticket_category(guild, cfg2, None, "general") is refs["cat_ch"]
+
+            # 3. Unknown category_id on a custom ticket type is rejected with 422
+            r3 = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                json={
+                    "config": {
+                        "ticket_categories": [
+                            {
+                                "key": "bad",
+                                "label": "Bad Cat",
+                                "category_id": "99999999",
+                            }
+                        ]
+                    }
+                },
+            )
+            assert r3.status == 422
+
+        await bot.close()
+
+    asyncio.run(_run())

@@ -51,6 +51,9 @@ CHANNEL_FIELDS = (
     "erlc_log_channel_id",
     "feedback_channel_id",
     "ticket_category_id",
+    "ticket_general_category_id",
+    "ticket_ia_category_id",
+    "ticket_executive_category_id",
     "mod_scene_lobby_vc_id",
     "staff_promotions_channel_id",
     "staff_infractions_channel_id",
@@ -132,7 +135,12 @@ def config_to_web(config: GuildConfig | None) -> dict[str, Any]:
         "vote_threshold": cfg.vote_threshold,
         "erlc_log_feeds": list(cfg.erlc_log_feeds),
         "ticket_categories": [
-            {**c, "role_ids": sl(c.get("role_ids", []))} for c in cfg.ticket_categories
+            {
+                **c,
+                "role_ids": sl(c.get("role_ids", [])),
+                "category_id": s(to_id(c.get("category_id"))),
+            }
+            for c in cfg.ticket_categories
         ],
         "reaction_role_mappings": [
             {
@@ -329,18 +337,26 @@ async def apply_setup_payload(
                 if not all(role_ok(r) for r in role_ids):
                     errors.append(f"Ticket type '{label}' has an unknown role.")
                     continue
-                prepared.append(
-                    {
-                        "key": str(item.get("key") or "").strip() or _slugify(label),
-                        "short_slug": str(item.get("short_slug") or "").strip()
-                        or _slugify(label)[:16],
-                        "label": label,
-                        "emoji": str(item.get("emoji") or "").strip()[:64] or "🎫",
-                        "description": str(item.get("description") or "").strip()[:500],
-                        "select_description": str(item.get("select_description") or "").strip()[:100],
-                        "role_ids": role_ids,
-                    }
-                )
+                raw_cat_id = item.get("category_id")
+                cat_cid: int | None = None
+                if raw_cat_id not in (None, ""):
+                    cat_cid = to_id(raw_cat_id)
+                    if cat_cid is None or not chan_ok(cat_cid):
+                        errors.append(f"Ticket type '{label}' has an unknown Discord category.")
+                        continue
+                entry: dict[str, Any] = {
+                    "key": str(item.get("key") or "").strip() or _slugify(label),
+                    "short_slug": str(item.get("short_slug") or "").strip()
+                    or _slugify(label)[:16],
+                    "label": label,
+                    "emoji": str(item.get("emoji") or "").strip()[:64] or "🎫",
+                    "description": str(item.get("description") or "").strip()[:500],
+                    "select_description": str(item.get("select_description") or "").strip()[:100],
+                    "role_ids": role_ids,
+                }
+                if cat_cid is not None:
+                    entry["category_id"] = cat_cid
+                prepared.append(entry)
             config.ticket_categories = _as_ticket_categories(prepared)
 
     # ---- reaction roles -----------------------------------------------------
