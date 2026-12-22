@@ -3531,8 +3531,8 @@ class V4SetupFlowView(ui.View):
         if step == "staff_management":
             return (
                 f"{self._step_header('Staff Promotions, Demotions & Infractions')}\n"
-                f"• **Promotions & Demotions Log Channel:** {_format_channel_mention(self.staff_promotions_channel_id)}\n"
-                f"• **Infractions Log Channel:** {_format_channel_mention(self.staff_infractions_channel_id)}"
+                f"• **Promotions Log Channel:** {_format_channel_mention(self.staff_promotions_channel_id)}\n"
+                f"• **Infractions & Demotions Log Channel:** {_format_channel_mention(self.staff_infractions_channel_id)}"
             )
 
         if step == "feedback":
@@ -4235,7 +4235,7 @@ class V4SetupFlowView(ui.View):
     def _build_staff_management_items(self) -> None:
         promo_ch: ui.ChannelSelect[V4SetupFlowView] = ui.ChannelSelect(
             channel_types=[discord.ChannelType.text, discord.ChannelType.news],
-            placeholder="Select Staff Promotions & Demotions log channel",
+            placeholder="Select Staff Promotions log channel",
             min_values=0,
             max_values=1,
             default_values=_channel_defaults(self.staff_promotions_channel_id),
@@ -4255,7 +4255,7 @@ class V4SetupFlowView(ui.View):
 
         inf_ch: ui.ChannelSelect[V4SetupFlowView] = ui.ChannelSelect(
             channel_types=[discord.ChannelType.text, discord.ChannelType.news],
-            placeholder="Select Staff Infractions log channel",
+            placeholder="Select Staff Infractions & Demotions log channel",
             min_values=0,
             max_values=1,
             default_values=_channel_defaults(self.staff_infractions_channel_id),

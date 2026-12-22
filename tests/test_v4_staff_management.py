@@ -637,16 +637,19 @@ def test_promote_blocks_bots_and_non_mod_managers() -> None:
 # ----------------------------------------------------------------------
 
 
-def test_demote_updates_roles_persists_and_uses_channel_fallback() -> None:
+def test_demote_updates_roles_persists_and_uses_infractions_channel() -> None:
     async def _run() -> None:
+        promo_channel = _make_channel(501)
         infraction_channel = _make_channel(503)
         current_channel = _make_channel(502)
-        guild = _make_guild(channels={503: infraction_channel, 502: current_channel})
-        # staff_promotions_channel_id unset -> falls back to staff_infractions_channel_id
+        guild = _make_guild(
+            channels={501: promo_channel, 503: infraction_channel, 502: current_channel}
+        )
+        # Even when both channels are set, /demote logs to staff_infractions_channel_id
         cfg = SimpleNamespace(
             mod_manager_role_ids=[900],
             mod_manager_user_ids=[],
-            staff_promotions_channel_id=None,
+            staff_promotions_channel_id=501,
             staff_infractions_channel_id=503,
         )
         _, db, tree = _make_bot(guild_id=42, config=cfg)
@@ -677,6 +680,7 @@ def test_demote_updates_roles_persists_and_uses_channel_fallback() -> None:
         assert rec["new_role_id"] == 301
 
         infraction_channel.send.assert_awaited_once()
+        promo_channel.send.assert_not_awaited()
         current_channel.send.assert_not_awaited()
         sent_embed = infraction_channel.send.call_args.kwargs["embed"]
         assert sent_embed.colour == DEMOTION_COLOUR

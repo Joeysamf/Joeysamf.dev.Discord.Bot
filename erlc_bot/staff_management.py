@@ -1297,8 +1297,8 @@ def register_staff_management_commands(bot: ErlcBot) -> None:
             bot,
             interaction.guild,
             interaction.channel,
-            promo_channel_id,
             infraction_channel_id,
+            promo_channel_id,
         )
 
         sent_msg: Any = None

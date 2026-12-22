@@ -1421,7 +1421,7 @@ class OwnerAdminPanel:
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Staff Promotions Channel ID</span>
                 <input type="text" name="staff_promotions_channel_id" value="{cfg_obj.staff_promotions_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
               </label>
-              <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Staff Infractions Channel ID</span>
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Staff Infractions &amp; Demotions Channel ID</span>
                 <input type="text" name="staff_infractions_channel_id" value="{cfg_obj.staff_infractions_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Feedback Channel ID</span>

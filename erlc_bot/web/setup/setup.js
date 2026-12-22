@@ -404,8 +404,8 @@
   STEP_RENDER.staff_management = () => h('div', {},
     h('p', { class: 'muted', style: { margin: '0 0 16px' }, text: 'Powers /promote, /demote and /infraction (issue, history, void).' }),
     h('div', { class: 'grid cols-2' },
-      channelField('staff_promotions_channel_id', 'Promotions & demotions log', ['text', 'news']),
-      channelField('staff_infractions_channel_id', 'Infractions log', ['text', 'news'])));
+      channelField('staff_promotions_channel_id', 'Promotions channel', ['text', 'news']),
+      channelField('staff_infractions_channel_id', 'Infractions & demotions channel', ['text', 'news'])));
   STEP_RENDER.feedback = () => h('div', {}, channelField('feedback_channel_id', 'Staff feedback channel', ['text', 'news'], 'Reviews from /staff feedback are posted here.'));
   STEP_RENDER.mod_scenes = () => h('div', {}, channelField('mod_scene_lobby_vc_id', 'Mod scene lobby voice channel', ['voice', 'stage'], 'Joining this channel creates a temporary private scene channel.', 'Choose a voice channel…'));
 
