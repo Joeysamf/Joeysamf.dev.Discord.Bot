@@ -983,66 +983,9 @@ def test_admin_panel_major_update_broadcast_dedup_and_scopes(tmp_path: Path) -> 
                 assert dismissed is not None and dismissed["status"] == "dismissed"
                 assert bot.db.count_pending_update_drafts() == 0
 
-                # 7. Promo DM by numeric user ID and by username in shared guild
-                promo_member = SimpleNamespace(
-                    id=444555,
-                    name="targetowner",
-                    global_name="Target Owner",
-                    display_name="Target Owner",
-                    bot=False,
-                    send=AsyncMock(),
-                )
-                g1.members = [promo_member]
-                bot.fetch_user = AsyncMock(return_value=promo_member)  # type: ignore[method-assign]
-
-                async with http.get(f"{base_url}/admin/promo", cookies=other_cookie) as r:
-                    assert r.status == 403
+                # 7. Removed /admin/promo route returns 404
                 async with http.get(f"{base_url}/admin/promo", cookies=owner_cookie) as r:
-                    assert r.status == 200
-                    assert "Send Bot Pitch" in await r.text()
-
-                # Send by username
-                async with http.post(
-                    f"{base_url}/admin/promo/send",
-                    cookies=owner_cookie,
-                    data={
-                        "csrf_token": owner_sess.csrf_token,
-                        "target": "targetowner",
-                        "note": "Check this out!",
-                        "mode": "send",
-                    },
-                    allow_redirects=False,
-                ) as r:
-                    assert r.status == 302
-                    assert "Sent%20promo%20DM" in r.headers["Location"]
-                promo_member.send.assert_awaited_once()
-                promo_embed: discord.Embed = promo_member.send.call_args.kwargs["embed"]
-                promo_view: discord.ui.View = promo_member.send.call_args.kwargs["view"]
-                assert "Check this out!" in (promo_embed.description or "")
-                assert "Why Use" in (promo_embed.title or "")
-                promo_buttons = [
-                    c for c in promo_view.children if isinstance(c, discord.ui.Button)
-                ]
-                assert any(b.url == "https://invite.joeysamf.dev" for b in promo_buttons)
-                assert any(
-                    b.url == "https://discord.com/users/777001" for b in promo_buttons
-                )
-
-                # Send by numeric User ID
-                promo_member.send.reset_mock()
-                async with http.post(
-                    f"{base_url}/admin/promo/send",
-                    cookies=owner_cookie,
-                    data={
-                        "csrf_token": owner_sess.csrf_token,
-                        "target": "444555",
-                        "mode": "send",
-                    },
-                    allow_redirects=False,
-                ) as r:
-                    assert r.status == 302
-                    assert "Sent%20promo%20DM" in r.headers["Location"]
-                promo_member.send.assert_awaited_once()
+                    assert r.status == 404
         finally:
             await runner.cleanup()
             await bot.close()
