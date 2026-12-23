@@ -1422,7 +1422,7 @@ def render_bot_home_page(
     logged_in_avatar: str | None = None,
     is_owner: bool = False,
 ) -> str:
-    """Render the bot.joeysamf.dev scene-by-scene scroll landing page."""
+    """Render the vector.joeysamf.dev scene-by-scene scroll landing page."""
     portfolio_url = (
         os.getenv("PORTFOLIO_BASE_URL", DEFAULT_PORTFOLIO_URL).strip().rstrip("/")
         or DEFAULT_PORTFOLIO_URL
@@ -1455,7 +1455,7 @@ def render_bot_home_page(
         <div class="nav-user">
           <span class="user-chip">{avatar_html}<span>{html.escape(logged_in_user)}</span></span>
           {owner_btn}
-          <a class="btn btn-sm btn-ghost" href="{html.escape(invite_url)}" target="_blank" rel="noopener noreferrer">Invite Bot ↗</a>
+          <a class="btn btn-sm btn-ghost" href="{html.escape(invite_url)}" target="_blank" rel="noopener noreferrer">Invite Vector ↗</a>
           <a class="btn btn-sm btn-primary" href="/dashboard">Open Dashboard →</a>
         </div>
         """
@@ -1466,7 +1466,7 @@ def render_bot_home_page(
     else:
         nav_right = f"""
         <div class="nav-user">
-          <a class="btn btn-sm btn-ghost" href="{html.escape(invite_url)}" target="_blank" rel="noopener noreferrer">Invite Bot ↗</a>
+          <a class="btn btn-sm btn-ghost" href="{html.escape(invite_url)}" target="_blank" rel="noopener noreferrer">Invite Vector ↗</a>
           <a class="btn btn-sm btn-primary" href="/auth/login">{_ICON_DISCORD} Log in</a>
         </div>
         """
@@ -1485,13 +1485,13 @@ def render_bot_home_page(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#050507">
-  <meta name="description" content="Joeysamf.dev ER:LC Discord Bot & web dashboard — live server telemetry, support tickets, archived transcripts, and browser-based setup.">
+  <meta name="description" content="Vector ER:LC Discord Bot & web dashboard — live server telemetry, support tickets, archived transcripts, and browser-based setup.">
   <link rel="icon" type="image/jpeg" href="/assets/bot-icon.jpg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/shared/theme.css?v=3">
-  <title>Joeysamf.dev Bot — bot.joeysamf.dev</title>
+  <title>Vector — vector.joeysamf.dev</title>
   <style>{_LANDING_CSS}</style>
 </head>
 <body data-active-scene="1">
@@ -1512,8 +1512,8 @@ def render_bot_home_page(
     <nav class="site-nav" aria-label="Primary">
       <div class="nav-left">
         <a class="brand" href="/">
-          <img class="brand-logo" src="/assets/bot-icon.jpg" alt="Joeysamf.dev Bot">
-          <span>Joeysamf.dev Bot</span>
+          <img class="brand-logo" src="/assets/bot-icon.jpg" alt="Vector">
+          <span>Vector</span>
         </a>
         <span class="nav-sep" aria-hidden="true"></span>
         <a class="meta-pill" href="{html.escape(portfolio_url)}">← joeysamf.dev</a>
@@ -1570,11 +1570,11 @@ def render_bot_home_page(
           <div class="hero-avatar-wrap reveal" style="--d: 1">
             <span class="hero-avatar-ring" aria-hidden="true"></span>
             <span class="hero-avatar-ring" aria-hidden="true"></span>
-            <img class="hero-avatar" src="/assets/bot-icon.jpg" alt="Joeysamf.dev Bot">
+            <img class="hero-avatar" src="/assets/bot-icon.jpg" alt="Vector">
             <span class="hero-avatar-dot" title="Online"></span>
           </div>
 
-          <h1 class="landing-title reveal" style="--d: 2">Joeysamf.dev Bot</h1>
+          <h1 class="landing-title reveal" style="--d: 2">Vector</h1>
           <p class="landing-sub reveal" style="--d: 3">
             All-in-one ER:LC server management, multi-category support tickets, archived web transcripts,
             staff tools, and a browser-based setup dashboard.
@@ -1583,7 +1583,7 @@ def render_bot_home_page(
           <div class="hero-actions reveal" style="--d: 4">
             {primary_cta}
             <a class="btn btn-lg btn-accent" href="{html.escape(invite_url)}" target="_blank" rel="noopener noreferrer">
-              {_ICON_PLUS} Invite Bot
+              {_ICON_PLUS} Invite Vector
             </a>
             <a class="btn btn-lg btn-ghost" href="{html.escape(portfolio_url)}">
               Portfolio {_ICON_ARROW_UP_RIGHT}
@@ -1742,7 +1742,7 @@ def render_bot_home_page(
                 <div class="chat-av staff">IA</div>
                 <div class="chat-body">
                   <div class="chat-head"><span>Capt. Reyes</span><span class="chat-badge">STAFF</span><span class="feed-time">14:04</span></div>
-                  <div class="chat-text">Reviewed &amp; resolved. Full log archived to bot.joeysamf.dev.</div>
+                  <div class="chat-text">Reviewed &amp; resolved. Full log archived to vector.joeysamf.dev.</div>
                 </div>
               </div>
             </div>
@@ -1840,7 +1840,7 @@ def render_bot_home_page(
             <div class="stage-card reveal reveal-left" style="--d: 2" data-spotlight="1">
               <div class="browser-chrome">
                 <div class="browser-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-                <span class="browser-url">bot.joeysamf.dev/setup</span>
+                <span class="browser-url">vector.joeysamf.dev/setup</span>
                 <span class="pill pill-open">Encrypted</span>
               </div>
 
@@ -1945,7 +1945,7 @@ def render_bot_home_page(
             <span class="step-num">01 / INVITE</span>
             <h3 class="step-title">Add to your Discord server</h3>
             <p class="step-desc">
-              Authorize Joeysamf.dev Bot with a single click—no manual bot hosting or config files required.
+              Authorize Vector with a single click—no manual bot hosting or config files required.
             </p>
           </div>
 
@@ -1953,7 +1953,7 @@ def render_bot_home_page(
             <span class="step-num">02 / WEB SETUP</span>
             <h3 class="step-title">Configure in your browser</h3>
             <p class="step-desc">
-              Log in at bot.joeysamf.dev, pick your server, and link ER:LC keys, channels, roles, and banners.
+              Log in at vector.joeysamf.dev, pick your server, and link ER:LC keys, channels, roles, and banners.
             </p>
           </div>
 
@@ -1969,12 +1969,12 @@ def render_bot_home_page(
         <div class="finale-cta reveal reveal-zoom" style="--d: 4" data-spotlight="1">
           <h3>Ready to level up your ER:LC server?</h3>
           <p>
-            Invite Joeysamf.dev Bot in seconds and launch your live telemetry, ticket system, and dashboard today.
+            Invite Vector in seconds and launch your live telemetry, ticket system, and dashboard today.
           </p>
           <div class="hero-actions">
             {primary_cta}
             <a class="btn btn-lg btn-accent" href="{html.escape(invite_url)}" target="_blank" rel="noopener noreferrer">
-              {_ICON_PLUS} Invite Bot
+              {_ICON_PLUS} Invite Vector
             </a>
           </div>
         </div>

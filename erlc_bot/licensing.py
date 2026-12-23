@@ -103,7 +103,7 @@ COMMAND_FEATURE_MAP: dict[str, str] = {
 EXEMPT_COMMANDS: frozenset[str] = frozenset({"activate", "license"})
 
 KEY_PREFIX = "erlc_live_"
-DEFAULT_LICENSE_SERVER_URL = "https://bot.joeysamf.dev"
+DEFAULT_LICENSE_SERVER_URL = "https://vector.joeysamf.dev"
 DEFAULT_LICENSE_GRACE_SECONDS = 900.0  # 15 minutes for transient network outages
 INSTANCE_ACTIVE_WINDOW_SECONDS = 600.0  # 10 minutes for concurrent instance cap
 INSTANCE_ONLINE_THRESHOLD_SECONDS = 180.0  # 3 minutes for online badge in /admin

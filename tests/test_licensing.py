@@ -832,7 +832,7 @@ def test_admin_panel_major_update_broadcast_dedup_and_scopes(tmp_path: Path) -> 
                         "scope": "owner_test",
                         "preview": "New live ER:LC feeds and faster music!",
                         "action_required": "Run /setup -> Music & Logs to pick your feed channel.",
-                        "changelog_url": "https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases",
+                        "changelog_url": "https://github.com/Joeysamf/Vector/releases",
                     },
                     allow_redirects=False,
                 ) as r:
@@ -852,7 +852,7 @@ def test_admin_panel_major_update_broadcast_dedup_and_scopes(tmp_path: Path) -> 
                         "scope": "licensed",
                         "preview": "New live ER:LC feeds!",
                         "action_required": "Run /setup to configure your log channel.",
-                        "changelog_url": "https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases",
+                        "changelog_url": "https://github.com/Joeysamf/Vector/releases",
                     },
                     allow_redirects=False,
                 ) as r:

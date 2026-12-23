@@ -1,6 +1,6 @@
-# ER:LC Discord Integration Bot (`v0.3.0`)
+# Vector — ER:LC Discord Bot
 
-A modern, production-hardened Discord bot for **Emergency Response: Liberty County (ER:LC)** private servers built on `discord.py >= 2.6.0` using **Discord Components V2** (`ui.LayoutView`, `ui.Container`, `ui.MediaGallery`, `ui.Section`, persistent `ui.DynamicItem` controls), **SQLite persistence**, and an embedded **Discord OAuth2 Web Dashboard**.
+**Vector** ([vector.joeysamf.dev](https://vector.joeysamf.dev)) is an all-in-one, production-hardened Discord bot and web platform for **Emergency Response: Liberty County (ER:LC)** private servers. Built on `discord.py >= 2.6.0` with **Discord Components V2**, **SQLite persistence**, a **guided browser `/setup` wizard**, **automatic license provisioning**, and an embedded **Discord OAuth2 Web Dashboard**.
 
 ---
 
@@ -8,32 +8,39 @@ A modern, production-hardened Discord bot for **Emergency Response: Liberty Coun
 
 ### ER:LC Server Management & Live Feeds
 - **Components V2 Live Status Panel** — Auto-refreshes every 30 seconds in parallel across servers with header banner, SSU start schedule, server name/owner/join code, player/staff/queue counters, direct **Join In-Game** button, and custom footer notice.
-- **Session Lifecycle Commands (`/ssv`, `/ss`, `/ssd`)** — Supports optional **`co_host`** mentions on `/ssv` and `/ss`, persistent vote buttons surviving restarts, automatic transition to **Server Startup** when the vote threshold is met, and immediate live status panel refresh on `/ss` and `/ssd`.
+- **Session Lifecycle Commands (`/ssv`, `/ss`, `/su reminder`, `/ssd`)** — Supports optional **`co_host`** mentions, persistent vote buttons surviving restarts, automatic transition to **Server Startup** when the vote threshold is met, custom banners per session state, and instant live status panel refresh.
 - **In-Game Command Relay & Helpers (`;`, `/command`, `/players`, `/serverinfo`, `/erlc`)** — Run in-game commands via `;` prefix or `/command` (restricted to configurable command channels), inspect paginated live player lists (`/players [team]`) and expanded server stats (`/serverinfo`), or use quick moderation commands (`/erlc kick`, `/erlc ban`, `/erlc hint`, `/erlc modcalls`) with automatic audit logging.
 - **Live ER:LC Log Feeds** — Optional background polling of ER:LC v2 **Join/Leave Logs**, **Kill Logs**, **In-Game Command Logs**, and **Mod Calls** with SQLite cursor deduplication so events are posted once without historical spam.
+- **Live Stats Voice Channels** — Auto-updating Member Count and live ER:LC Join Code channels.
 
-### Support Tickets & Web Dashboard
-- **Components V2 Ticket System (`/ticket panel`, `/ticket close`, `/ticket add`, `/ticket remove`, `/ticket rename`, `/ticket unclaim`, `/ticket transfer`)** — Per-category role visibility & pings (**General**, **Internal Affairs**, **Executive**), optional **pre-open intake modal** (Roblox username, subject, details), configurable **1-per-category vs. 1-total** open ticket limit, and a **close confirmation & reason modal** to prevent accidental closures.
-- **Ticket Transcripts & Attachment Archiving** — Automatically captures closed ticket history, downloads attachments locally before Discord CDN links expire, logs closure details + transcript link to your log channel, and DMs the creator.
-- **Discord OAuth2 Web Dashboard** — Built-in `aiohttp` web server (`:8787`) featuring:
-  - Authenticated `/transcript/{id}` & archived attachment endpoints (redirects logged-out users through Discord OAuth2 and verifies live guild/category permissions; supports explicit HMAC `?share=` links).
-  - SQLite-persisted sessions, CSRF protection, and security headers (`CSP`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`).
-  - Full-text transcript search, category filtering, and pagination backed by SQLite indexing.
-  - Live ER:LC server status overview and an in-browser **Server Configuration & Banner Editor** for admins.
+### Support Tickets, Transcripts & Web Dashboard
+- **Components V2 Ticket System (`/ticket panel`, `/ticket close`, `/ticket add`, `/ticket remove`, `/ticket rename`, `/ticket unclaim`, `/ticket transfer`, `/escalate`)** — Custom multi-category ticket types (**General**, **Internal Affairs**, **Executive**, or your own custom categories), per-category role visibility & pings, optional **pre-open intake modal**, configurable **1-per-category vs. 1-total** open ticket limit, and a **close confirmation & reason modal**.
+- **Ticket Transcripts & Attachment Archiving** — Automatically captures closed ticket history, downloads attachments locally before Discord CDN links expire, logs closure details + transcript link to your log channel, and DMs the creator. Mobile-responsive web transcript viewer at `/transcript/{id}`.
+- **Scene-by-Scene Landing Page & Discord OAuth2 Web Dashboard (`vector.joeysamf.dev`)** — Built-in `aiohttp` web server (`:8787`) featuring:
+  - **6-Scene Scroll-Driven Landing Page** with parallax depth, morphing ambient backdrops, interactive Setup Wizard preview, floating scene rail, and **hourly-cached live server & member counts** (`/api/stats`).
+  - **Mobile-First Responsive Design** across all pages with a frosted-glass **dropdown top menu** on phones.
+  - **Server Overview & Live ER:LC Telemetry** with clickable Join Code, player capacity bar, open ticket counts, and archived transcript browser.
+  - **Guided Browser Setup Wizard (`/setup/{guild_id}`)** — Visual step-by-step setup with live Discord embed previews, encrypted ER:LC API key testing, direct banner & bot avatar uploads (`/upload`), and role hierarchy checks.
+  - **SQLite-persisted sessions**, CSRF protection, full-text transcript search/filtering/pagination, and strict security headers (`CSP`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`).
 
 ### Staff Operations & Community Utilities
-- **Staff Shift & Activity Tracking (`/shift start`, `/shift end`, `/shift status`, `/shift active`, `/shift leaderboard`)** — Persistent SQLite shift tracking with 7-day, 30-day, and all-time leaderboards plus shift log embeds.
-- **Staff Feedback (`/staff feedback`, `/staff panel`)** — 1–5 star staff reviews with persistent **Report as Spam** moderation button.
+- **Staff Management (`/promote`, `/demote`, `/infraction`)** — Automated role sync, structured promotion/demotion/infraction cards, and audit logging.
+- **Sticky Staff Feedback (`/staff feedback`)** — 1–5 star staff reviews with a persistent **Report as Spam** moderation button, plus a **sticky Staff Feedback embed** that automatically stays as the most recent message in its channel.
+- **Auto-Roles, Reaction Roles & Welcome Messages (`/autorole`)** — Automatic join roles, interactive reaction-role panels, and customizable welcome messages.
 - **Join-to-Create Mod Scenes** — Automatically creates temporary `Mod Scene N` voice channels when staff join the configured lobby VC and deletes them when empty (including startup cleanup).
-- **Voice Channel Music Player (`/play`, `/playlist`, `/skip`, `/shuffle`, `/pause`, `/resume`, `/volume`, `/queue`, `/remove`, `/clear`, `/nowplaying`, `/loop`, `/stop`)** — Supports **Apple Music**, **Spotify**, **YouTube**, and text search with background track prefetching, **Loop modes** (`off` / `track` / `queue`), **paginated `/queue`**, optional **DJ roles**, and live voice channel controls.
-- **In-Server Setup & Customization (`/setup`, `/customize`, `/purge`, `/activate`, `/license`)** — Ephemeral multi-page setup wizard (staff roles, channels, command channel restrictions, ticket roles, DJ roles, ER:LC live log feeds, shift logs), per-server bot nickname/avatar customization with SSRF protection, and license key activation.
-- **License Key & Owner Control Plane (`/admin`)** — Keeps the codebase 100% open source while gating hosted Discord servers (`/activate <key>`) and self-hosted instances (`BOT_LICENSE_KEY` + HTTPS heartbeat). Includes an owner-only `/admin` web panel for issuing/suspending/revoking/deleting keys, tracking command usage & online instances, inspecting/editing full encrypted `GuildConfig` snapshots, and toggling per-key/per-server feature access.
+- **Voice Channel Music Player (`/play`, `/playlist`, `/skip`, `/shuffle`, `/pause`, `/resume`, `/volume`, `/queue`, `/remove`, `/clear`, `/nowplaying`, `/loop`, `/stop`)** — Supports **Apple Music**, **Spotify**, **YouTube**, and text search with background track prefetching, **Loop modes** (`off` / `track` / `queue`), **paginated `/queue`**, optional **DJ roles**, and live voice controls.
+- **Admin Utilities (`/setup`, `/upload`, `/purge`, `/activate`, `/license`)** — 3-tier permission model (Mods, Admins, Mod Managers), direct device image uploads with SSRF protection, and bulk message purging.
+
+### Automatic Licensing & Owner Control Plane (`/admin`)
+- **Automatic License Key Generation on `/setup`** — New servers can run `/setup` (or click the direct setup link sent in the server-join welcome DM). Finishing web setup automatically generates a dedicated hosted license key and activates the bot immediately—no manual key requests required.
+- **Clean Auto-Key Cleanup on Bot Removal** — If a server removes Vector, its active auto-generated key is automatically cleaned up without blacklisting the server, so re-inviting later works seamlessly.
+- **Owner Control Plane (`/admin`)** — Owner-only web panel for issuing/suspending/revoking/deleting keys, tracking command usage & online instances, inspecting/editing encrypted `GuildConfig` snapshots, toggling per-key/per-server feature access, and queuing/sending server-owner update notices (`/admin/updates`).
 
 ### Production Hardening
-- **SQLite (`data/bot.db`)** persistence for guild configs (auto-migrating legacy `guilds.json`), dashboard sessions, transcript search index, staff shifts, and ER:LC log cursors.
+- **SQLite (`data/bot.db`)** persistence for guild configs (auto-migrating legacy `guilds.json`), dashboard sessions, transcript search index, licensing, and ER:LC log cursors.
 - **Soft-Delete Recovery** — Accidentally kicking the bot preserves server configuration for 7 days and automatically restores it if re-invited.
 - **Smart Command Sync** — Hashes the command tree and only calls Discord's global sync when commands actually change (or when `SYNC_COMMANDS_ON_STARTUP=1`).
-- **Global Error Handler, Rate-Limit Backoff & Fernet Encryption** — Clean ephemeral error responses, shared `aiohttp` sessions with `429 Retry-After` handling, and optional Fernet encryption at rest (`CONFIG_ENCRYPTION_KEY`).
+- **Global Error Handler, Rate-Limit Backoff & Fernet Encryption** — Clean ephemeral error responses, shared `aiohttp` sessions with `429 Retry-After` handling, and Fernet encryption at rest (`CONFIG_ENCRYPTION_KEY`).
 
 ---
 
@@ -51,7 +58,7 @@ A modern, production-hardened Discord bot for **Emergency Response: Liberty Coun
    ```bash
    cp .env.example .env
    ```
-   Fill in `DISCORD_TOKEN`, `CONFIG_ENCRYPTION_KEY`, and (for the web dashboard) `DISCORD_CLIENT_SECRET`, `DASHBOARD_BASE_URL`, and `DASHBOARD_SESSION_SECRET`.
+   Fill in `DISCORD_TOKEN`, `CONFIG_ENCRYPTION_KEY`, and (for the web dashboard) `DISCORD_CLIENT_SECRET`, `DASHBOARD_BASE_URL` (e.g. `https://vector.joeysamf.dev`), and `DASHBOARD_SESSION_SECRET`.
 
 3. **Enable Discord Bot Intents:**
    In the [Discord Developer Portal](https://discord.com/developers/applications), enable **Message Content Intent** and **Server Members Intent** under **Bot → Privileged Gateway Intents**. For the web dashboard, add `<DASHBOARD_BASE_URL>/auth/callback` under **OAuth2 → Redirects**.
@@ -92,7 +99,9 @@ poetry run pytest -v
 
 ---
 
-## API Reference & License
+## Links & License
 
-- [Official ER:LC Private Server API Docs](https://apidocs.policeroleplay.community/)
+- **Website & Dashboard:** [vector.joeysamf.dev](https://vector.joeysamf.dev)
+- **GitHub Repository:** [github.com/Joeysamf/Vector](https://github.com/Joeysamf/Vector)
+- **ER:LC API Docs:** [apidocs.policeroleplay.community](https://apidocs.policeroleplay.community/)
 - Licensed under the **MIT License** (`LICENSE.md`).

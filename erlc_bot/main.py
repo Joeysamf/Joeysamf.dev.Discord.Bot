@@ -375,7 +375,7 @@ class ErlcBot(commands.Bot):
 
         setup_url = build_setup_url(guild.id)
         guild_name = getattr(guild, "name", "your server")
-        bot_name = getattr(getattr(self, "user", None), "display_name", None) or "Joeysamf.dev"
+        bot_name = getattr(getattr(self, "user", None), "display_name", None) or "Vector"
 
         embed = discord.Embed(
             title=f"👋 Hello! Thanks for adding {bot_name} to {guild_name}!",

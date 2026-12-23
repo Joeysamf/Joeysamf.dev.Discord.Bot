@@ -312,7 +312,7 @@ class WebSetup:
                 "member_count": guild.member_count,
             },
             "bot": {
-                "name": getattr(bot_user, "display_name", None) or "Bot",
+                "name": getattr(bot_user, "display_name", None) or "Vector",
                 "avatar": bot_user.display_avatar.url if bot_user else None,
             },
             "privileged": access.privileged,

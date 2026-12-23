@@ -165,7 +165,7 @@ def _layout_page(
     )
     invite_btn = (
         f'<a class="btn btn-sm btn-ghost" href="{html.escape(invite_url)}" '
-        'target="_blank" rel="noopener noreferrer">Invite Bot ↗</a>'
+        'target="_blank" rel="noopener noreferrer">Invite Vector ↗</a>'
     )
     if session is not None:
         avatar = (
@@ -216,8 +216,8 @@ def _layout_page(
     <nav class="site-nav" aria-label="Primary">
       <div class="nav-left">
         <a class="brand" href="/">
-          <img class="brand-logo" src="/assets/bot-icon.jpg" alt="Joeysamf.dev Bot">
-          <span>Joeysamf.dev Bot</span>
+          <img class="brand-logo" src="/assets/bot-icon.jpg" alt="Vector">
+          <span>Vector</span>
         </a>
         <span class="nav-sep" aria-hidden="true"></span>
         <a class="meta-pill" href="{html.escape(portfolio_url)}">← joeysamf.dev</a>
@@ -1022,7 +1022,7 @@ class TicketDashboardServer:
         """
         return web.Response(
             text=_layout_page(
-                title="Select a Server — Bot Dashboard",
+                title="Select a Server — Vector Dashboard",
                 body_html=body,
                 session=session,
                 is_owner=self._is_owner_session(session),

@@ -462,7 +462,7 @@ def test_upload_command_banners_and_bot_avatar(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("BOT_OWNER_IDS", raising=False)
-    monkeypatch.setenv("DASHBOARD_PUBLIC_URL", "https://bot.joeysamf.dev")
+    monkeypatch.setenv("DASHBOARD_PUBLIC_URL", "https://vector.joeysamf.dev")
 
     from erlc_bot import uploads as uploads_mod
 
@@ -520,7 +520,7 @@ def test_upload_command_banners_and_bot_avatar(
         assert cfg is not None
         assert cfg.reminder_banner_url is not None
         assert cfg.reminder_banner_url.startswith(
-            "https://bot.joeysamf.dev/uploads/42/reminder_banner.png?v="
+            "https://vector.joeysamf.dev/uploads/42/reminder_banner.png?v="
         )
         bot.refresh_guild_embeds.assert_awaited_once_with(42, cfg)
 

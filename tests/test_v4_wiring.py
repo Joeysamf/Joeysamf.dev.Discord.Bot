@@ -497,7 +497,7 @@ def test_dashboard_uploads_route_and_reminder_banner_setting(tmp_path: Path) -> 
             42,
             "reminder_banner",
             uploads_dir=uploads_dir,
-            public_base_url="https://bot.joeysamf.dev",
+            public_base_url="https://vector.joeysamf.dev",
         )
         # Write a decoy file outside the guild folder to test traversal rejection
         secret_file = tmp_path / "secret.png"
@@ -525,7 +525,7 @@ def test_dashboard_uploads_route_and_reminder_banner_setting(tmp_path: Path) -> 
             bot,
             host="127.0.0.1",
             port=0,
-            base_url="https://bot.joeysamf.dev",
+            base_url="https://vector.joeysamf.dev",
             uploads_dir=uploads_dir,
         )
         async with TestClient(TestServer(server_obj.app)) as client:
@@ -574,7 +574,7 @@ def test_dashboard_uploads_route_and_reminder_banner_setting(tmp_path: Path) -> 
                 data={
                     "csrf_token": sess.csrf_token,
                     "vote_threshold": "15",
-                    "reminder_banner_url": "https://bot.joeysamf.dev/uploads/42/reminder_banner.png",
+                    "reminder_banner_url": "https://vector.joeysamf.dev/uploads/42/reminder_banner.png",
                 },
                 allow_redirects=False,
             )
@@ -584,7 +584,7 @@ def test_dashboard_uploads_route_and_reminder_banner_setting(tmp_path: Path) -> 
             assert updated is not None
             assert (
                 updated.reminder_banner_url
-                == "https://bot.joeysamf.dev/uploads/42/reminder_banner.png"
+                == "https://vector.joeysamf.dev/uploads/42/reminder_banner.png"
             )
 
         await bot.close()

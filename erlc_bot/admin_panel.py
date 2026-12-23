@@ -1744,7 +1744,7 @@ class OwnerAdminPanel:
     ) -> tuple[discord.Embed, discord.ui.View]:
         owner_id, owner_name = self.bot._resolve_owner_contact()
         dm_url = f"https://discord.com/users/{owner_id}"
-        bot_name = getattr(getattr(self.bot, "user", None), "display_name", None) or "Joeysamf.dev"
+        bot_name = getattr(getattr(self.bot, "user", None), "display_name", None) or "Vector"
 
         embed = discord.Embed(
             title=f"🚀 Bot Update — {title[:200]}",
@@ -1854,7 +1854,7 @@ class OwnerAdminPanel:
                     </label>
                     <label style="display:flex;flex-direction:column;gap:5px;font-size:13px;">
                       <span>Changelog / Release URL (optional)</span>
-                      <input type="url" name="changelog_url" value="{html.escape(d['changelog_url'])}" placeholder="https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
+                      <input type="url" name="changelog_url" value="{html.escape(d['changelog_url'])}" placeholder="https://github.com/Joeysamf/Vector/releases" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
                     </label>
                     <div style="display:flex;gap:10px;flex-wrap:wrap;">
                       <button class="btn btn-accent" type="submit" name="mode" value="publish" onclick="return confirm('Approve and send this update notice to all selected server owners?');">✅ Approve &amp; Publish</button>
@@ -1933,7 +1933,7 @@ class OwnerAdminPanel:
               </label>
               <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                 <span>Changelog / Release URL (optional)</span>
-                <input type="url" name="changelog_url" placeholder="https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
+                <input type="url" name="changelog_url" placeholder="https://github.com/Joeysamf/Vector/releases" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <div>
                 <button class="btn btn-accent" type="submit" onclick="var sel=this.form.scope.value;if(sel!=='owner_test'){{return confirm('Send this update DM to all selected server owners?');}}return true;">📢 Send Update Notice</button>

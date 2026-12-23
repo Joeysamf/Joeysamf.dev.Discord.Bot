@@ -46,7 +46,7 @@ def _make_member(
 def test_close_ticket_saves_transcript_archives_attachments_logs_link_and_dms_owner(
     tmp_path: Path, monkeypatch
 ) -> None:
-    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://vector.joeysamf.dev")
 
     async def _run() -> None:
         bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
@@ -146,7 +146,7 @@ def test_close_ticket_saves_transcript_archives_attachments_logs_link_and_dms_ow
         assert tr.owner_id == 3001
         assert tr.category_key == "executive"
         assert tr.close_reason == "Order fulfilled"
-        expected_url = f"https://bot.joeysamf.dev/transcript/{tr.transcript_id}"
+        expected_url = f"https://vector.joeysamf.dev/transcript/{tr.transcript_id}"
 
         att_meta = tr.messages[0]["attachments"][0]
         assert "asset_name" in att_meta
@@ -186,7 +186,7 @@ def test_member_panel_is_simplified_and_has_server_stats_tab(tmp_path: Path) -> 
             bot,
             host="127.0.0.1",
             port=0,
-            base_url="https://bot.joeysamf.dev",
+            base_url="https://vector.joeysamf.dev",
         )
         member = _make_member(9001, "RegularMember")
         guild = MagicMock(spec=discord.Guild)
@@ -353,7 +353,7 @@ def test_dashboard_routes_auth_security_search_settings_and_transcript(
             bot,
             host="127.0.0.1",
             port=0,
-            base_url="https://bot.joeysamf.dev",
+            base_url="https://vector.joeysamf.dev",
         )
         orig_guilds = type(bot).guilds
         try:
@@ -537,7 +537,7 @@ def test_bot_home_page_matches_style_and_links(tmp_path: Path) -> None:
             bot,
             host="127.0.0.1",
             port=0,
-            base_url="https://bot.joeysamf.dev",
+            base_url="https://vector.joeysamf.dev",
         )
         guild_stub = SimpleNamespace(id=42, name="Test RP")
         orig_guilds = type(bot).guilds
@@ -547,7 +547,7 @@ def test_bot_home_page_matches_style_and_links(tmp_path: Path) -> None:
                 b_resp = await client.get("/")
                 assert b_resp.status == 200
                 b_html = await b_resp.text()
-                assert "Joeysamf.dev Bot" in b_html
+                assert "Vector" in b_html
                 assert "/auth/login" in b_html
                 assert "https://joeysamf.dev" in b_html
                 assert "https://joeysamf.dev/terms-of-service" in b_html
@@ -581,7 +581,7 @@ def test_logged_in_home_shows_open_dashboard_without_redirect(tmp_path: Path) ->
             bot,
             host="127.0.0.1",
             port=0,
-            base_url="https://bot.joeysamf.dev",
+            base_url="https://vector.joeysamf.dev",
         )
         session = DashboardSession(
             session_id="sess-home-1",

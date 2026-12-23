@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_TRANSCRIPTS_DIR = Path(__file__).resolve().parent.parent / "data" / "transcripts"
-DEFAULT_DASHBOARD_BASE_URL = "https://bot.joeysamf.dev"
+DEFAULT_DASHBOARD_BASE_URL = "https://vector.joeysamf.dev"
 MAX_TRANSCRIPT_MESSAGES = 500
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB per archived attachment
 MAX_TOTAL_ATTACHMENT_BYTES = 40 * 1024 * 1024  # 40 MB per transcript

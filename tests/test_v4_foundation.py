@@ -535,12 +535,12 @@ def test_validate_and_save_upload_supported_formats(
         guild_id=123456,
         slot="status_banner",
         uploads_dir=tmp_path,
-        public_base_url="https://bot.joeysamf.dev/",
+        public_base_url="https://vector.joeysamf.dev/",
     )
 
     assert saved == payload
     assert url.startswith(
-        f"https://bot.joeysamf.dev/uploads/123456/status_banner.{expected_ext}?v="
+        f"https://vector.joeysamf.dev/uploads/123456/status_banner.{expected_ext}?v="
     )
     disk_file = tmp_path / "123456" / f"status_banner.{expected_ext}"
     assert disk_file.exists()
@@ -625,10 +625,10 @@ def test_save_uploaded_attachment(tmp_path: Path) -> None:
             guild_id=777,
             slot="ticket_logo",
             uploads_dir=tmp_path,
-            public_base_url="https://bot.joeysamf.dev",
+            public_base_url="https://vector.joeysamf.dev",
         )
         assert data == _WEBP_BYTES
-        assert url.startswith("https://bot.joeysamf.dev/uploads/777/ticket_logo.webp?v=")
+        assert url.startswith("https://vector.joeysamf.dev/uploads/777/ticket_logo.webp?v=")
         assert (tmp_path / "777" / "ticket_logo.webp").read_bytes() == _WEBP_BYTES
 
         # Without public_base_url falls back to attachment.url

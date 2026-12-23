@@ -173,7 +173,7 @@ def _make_session(
 
 
 def test_web_setup_auth_permissions_and_csrf(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://vector.joeysamf.dev")
     monkeypatch.setenv("ERLC_GLOBAL_AUTHORIZATION", "global-auth-secret")
 
     async def _run() -> None:
@@ -295,7 +295,7 @@ def test_web_setup_auth_permissions_and_csrf(tmp_path: Path, monkeypatch) -> Non
 
 
 def test_web_setup_apply_uploads_and_erlc_test(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://vector.joeysamf.dev")
     monkeypatch.setenv("ERLC_GLOBAL_AUTHORIZATION", "global-auth-xyz")
 
     async def _run() -> None:
@@ -398,7 +398,7 @@ def test_web_setup_apply_uploads_and_erlc_test(tmp_path: Path, monkeypatch) -> N
 def test_slash_setup_links_to_web_when_enabled_and_falls_back_when_disabled(
     tmp_path: Path, monkeypatch
 ) -> None:
-    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://vector.joeysamf.dev")
 
     async def _run() -> None:
         # 1. With dashboard enabled + DISCORD_CLIENT_SECRET set -> sends link button
@@ -421,7 +421,7 @@ def test_slash_setup_links_to_web_when_enabled_and_falls_back_when_disabled(
         assert "embed" in kwargs
         buttons = [item for item in kwargs["view"].children if isinstance(item, discord.ui.Button)]
         assert len(buttons) == 1
-        assert buttons[0].url == "https://bot.joeysamf.dev/setup/7001"
+        assert buttons[0].url == "https://vector.joeysamf.dev/setup/7001"
         await bot.close()
 
         # 2. Without DISCORD_CLIENT_SECRET -> falls back to in-Discord V4SetupFlowView
@@ -446,7 +446,7 @@ def test_slash_setup_links_to_web_when_enabled_and_falls_back_when_disabled(
 def test_per_ticket_type_discord_categories(tmp_path: Path, monkeypatch) -> None:
     from erlc_bot.tickets import _resolve_ticket_category
 
-    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://vector.joeysamf.dev")
 
     async def _run() -> None:
         bot = ErlcBot(
@@ -554,7 +554,7 @@ def test_per_ticket_type_discord_categories(tmp_path: Path, monkeypatch) -> None
 def test_web_setup_auto_posts_and_auto_updates_ticket_and_feedback_embeds(
     tmp_path: Path, monkeypatch
 ) -> None:
-    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://vector.joeysamf.dev")
 
     async def _run() -> None:
         bot = ErlcBot(
