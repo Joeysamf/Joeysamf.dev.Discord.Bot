@@ -1155,11 +1155,12 @@ class TicketDashboardServer:
                 """
 
         schedule_html = ""
-        if config is not None and (config.schedule_text or "").strip():
+        schedule_text = (config.schedule_text or "").strip() if config is not None else ""
+        if schedule_text:
             schedule_html = f"""
             <div class="card" style="margin-top:14px;">
               <div class="stat-label">Session Schedule</div>
-              <div style="font-size:13.5px;line-height:1.6;white-space:pre-wrap;color:var(--text-secondary);">{html.escape(config.schedule_text.strip())}</div>
+              <div style="font-size:13.5px;line-height:1.6;white-space:pre-wrap;color:var(--text-secondary);">{html.escape(schedule_text)}</div>
             </div>
             """
 
