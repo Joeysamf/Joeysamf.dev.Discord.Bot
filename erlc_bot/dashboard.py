@@ -10,6 +10,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlencode
@@ -20,6 +21,7 @@ import discord
 
 from erlc_bot.config import GuildConfig, VALID_ERLC_LOG_FEEDS
 from erlc_bot.erlc_api import build_join_url
+from erlc_bot.site_pages import DEFAULT_PORTFOLIO_URL, render_bot_home_page
 from erlc_bot.tickets import (
     TICKET_CATEGORIES,
     _get_category_ticket_role_ids,
@@ -55,6 +57,11 @@ DEFAULT_BOT_INVITE_PERMISSIONS = 281612805074000
 DEFAULT_BOT_INVITE_URL = "https://invite.joeysamf.dev"
 TRANSCRIPTS_PER_PAGE = 20
 BOT_ICON_ASSET_PATH = Path(__file__).resolve().parent / "assets" / "bot_icon.jpg"
+SHARED_WEB_DIR = Path(__file__).resolve().parent / "web" / "shared"
+_SHARED_STATIC_MIME: dict[str, str] = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+}
 _SAFE_UPLOAD_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _UPLOAD_CONTENT_TYPES: dict[str, str] = {
     ".png": "image/png",
@@ -71,7 +78,8 @@ SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; "
         "img-src 'self' https: data:; "
-        "style-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com; "
         "script-src 'self' 'unsafe-inline'; "
         "frame-ancestors 'none'; "
         "base-uri 'self'; "
@@ -147,12 +155,16 @@ def _layout_page(
     session: DashboardSession | None = None,
     is_owner: bool = False,
 ) -> str:
+    portfolio_url = (
+        os.getenv("PORTFOLIO_BASE_URL", DEFAULT_PORTFOLIO_URL).strip().rstrip("/")
+        or DEFAULT_PORTFOLIO_URL
+    )
     invite_url = (
         os.getenv("BOT_INVITE_URL", DEFAULT_BOT_INVITE_URL).strip()
         or DEFAULT_BOT_INVITE_URL
     )
     invite_btn = (
-        f'<a class="btn btn-accent" href="{html.escape(invite_url)}" '
+        f'<a class="btn btn-sm btn-ghost" href="{html.escape(invite_url)}" '
         'target="_blank" rel="noopener noreferrer">Invite Bot ↗</a>'
     )
     if session is not None:
@@ -162,25 +174,24 @@ def _layout_page(
             else f'<div class="nav-avatar nav-avatar-fallback">{html.escape(session.global_name[:1].upper())}</div>'
         )
         owner_btn = (
-            '<a class="btn btn-accent" href="/admin">Owner Panel</a>'
+            '<a class="btn btn-sm btn-accent" href="/admin">Owner Panel</a>'
             if is_owner
             else ""
         )
         nav_right = f"""
         <div class="nav-user">
-          {avatar}
-          <span>{html.escape(session.global_name)}</span>
+          <span class="user-chip">{avatar}<span>{html.escape(session.global_name)}</span></span>
           {invite_btn}
           {owner_btn}
-          <a class="btn btn-ghost" href="/dashboard">Servers</a>
-          <a class="btn btn-ghost" href="/auth/logout">Log out</a>
+          <a class="btn btn-sm btn-ghost" href="/dashboard">Servers</a>
+          <a class="btn btn-sm btn-ghost" href="/auth/logout">Log out</a>
         </div>
         """
     else:
         nav_right = f"""
         <div class="nav-user">
           {invite_btn}
-          <a class="btn btn-primary" href="/auth/login">Log in with Discord</a>
+          <a class="btn btn-sm btn-primary" href="/auth/login">Log in with Discord</a>
         </div>
         """
 
@@ -189,178 +200,49 @@ def _layout_page(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#050507">
   <link rel="icon" type="image/jpeg" href="/assets/bot-icon.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/shared/theme.css?v=3">
   <title>{html.escape(title)}</title>
-  <style>
-    :root {{
-      --bg: #111318;
-      --surface: #1c1f26;
-      --surface-hover: #242832;
-      --border: #2e3340;
-      --text: #f3f4f6;
-      --muted: #9ca3af;
-      --accent: #eb5816;
-      --accent-hover: #ff6a26;
-      --discord: #5865f2;
-      --discord-hover: #4752c4;
-      --green: #22c55e;
-    }}
-    * {{ box-sizing: border-box; }}
-    body {{
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      background: radial-gradient(circle at top right, rgba(235, 88, 22, 0.12), transparent 40%), var(--bg);
-      color: var(--text);
-      min-height: 100vh;
-    }}
-    a {{ color: inherit; }}
-    .nav {{
-      display: flex; align-items: center; justify-content: space-between; gap: 16px;
-      max-width: 1120px; margin: 0 auto; padding: 18px 20px;
-      border-bottom: 1px solid var(--border);
-      flex-wrap: wrap;
-    }}
-    .brand {{
-      display: flex; align-items: center; gap: 10px;
-      text-decoration: none; font-weight: 800; font-size: 18px; letter-spacing: -.01em;
-    }}
-    .brand-dot {{
-      width: 12px; height: 12px; border-radius: 50%; background: var(--accent);
-      box-shadow: 0 0 12px rgba(235, 88, 22, 0.7);
-    }}
-    .brand-logo {{
-      width: 30px; height: 30px; border-radius: 50%; object-fit: cover;
-      border: 1px solid var(--border); flex-shrink: 0;
-    }}
-    .nav-user {{ display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 600; flex-wrap: wrap; }}
-    .nav-avatar {{ width: 32px; height: 32px; border-radius: 50%; object-fit: cover; }}
-    .nav-avatar-fallback {{
-      display: flex; align-items: center; justify-content: center;
-      background: var(--accent); color: #fff; font-weight: 700;
-    }}
-    .container {{ max-width: 1120px; margin: 0 auto; padding: 32px 20px 64px; }}
-    .hero {{
-      text-align: center; max-width: 680px; margin: 48px auto;
-      background: var(--surface); border: 1px solid var(--border);
-      border-top: 4px solid var(--accent); border-radius: 16px; padding: 40px 28px;
-    }}
-    .hero h1 {{ margin: 0 0 12px; font-size: 32px; }}
-    .hero p {{ color: var(--muted); font-size: 16px; line-height: 1.6; margin: 0 0 28px; }}
-    .btn {{
-      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-      padding: 10px 18px; border-radius: 10px; font-weight: 600; font-size: 14px;
-      text-decoration: none; border: 1px solid transparent; cursor: pointer;
-      transition: background .15s, border-color .15s, transform .1s;
-    }}
-    .btn-primary {{ background: var(--discord); color: #fff; }}
-    .btn-primary:hover {{ background: var(--discord-hover); }}
-    .btn-accent {{ background: var(--accent); color: #fff; }}
-    .btn-accent:hover {{ background: var(--accent-hover); }}
-    .btn-ghost {{ background: transparent; border-color: var(--border); color: var(--text); }}
-    .btn-ghost:hover {{ border-color: var(--accent); background: var(--surface-hover); }}
-    .section-head {{
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      margin: 28px 0 14px; flex-wrap: wrap;
-    }}
-    .section-head h2 {{ margin: 0; font-size: 20px; }}
-    .muted {{ color: var(--muted); }}
-    .grid {{
-      display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px;
-    }}
-    .stats-grid {{
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px;
-      margin-bottom: 24px;
-    }}
-    .stat-card {{
-      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
-    }}
-    .stat-label {{ font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }}
-    .stat-value {{ font-size: 20px; font-weight: 700; margin-top: 4px; }}
-    .card {{
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 14px;
-      transition: border-color .15s, transform .1s;
-    }}
-    .card-clickable:hover {{ border-color: var(--accent); transform: translateY(-2px); }}
-    .card-top {{ display: flex; align-items: center; gap: 12px; }}
-    .guild-img {{
-      width: 48px; height: 48px; border-radius: 12px; object-fit: cover; flex-shrink: 0;
-    }}
-    .guild-fallback {{
-      width: 48px; height: 48px; border-radius: 12px; background: #2b3040;
-      display: flex; align-items: center; justify-content: center;
-      font-weight: 800; font-size: 18px; color: #fff; flex-shrink: 0;
-    }}
-    .card-title {{ font-weight: 700; font-size: 16px; margin: 0; word-break: break-word; }}
-    .pills {{ display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }}
-    .pill {{
-      font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
-      background: #262a35; color: var(--muted);
-    }}
-    .pill-open {{ background: rgba(34, 197, 94, 0.16); color: #86efac; }}
-    .pill-accent {{ background: rgba(235, 88, 22, 0.18); color: #ff9c70; }}
-    .table-wrap {{
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: 14px; overflow-x: auto;
-    }}
-    table {{ width: 100%; border-collapse: collapse; font-size: 14px; }}
-    th, td {{ padding: 12px 16px; text-align: left; border-bottom: 1px solid var(--border); }}
-    th {{ color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }}
-    tr:last-child td {{ border-bottom: none; }}
-    tr:hover td {{ background: rgba(255, 255, 255, 0.02); }}
-    .empty {{
-      background: var(--surface); border: 1px dashed var(--border); border-radius: 14px;
-      padding: 28px; text-align: center; color: var(--muted);
-    }}
-    .filter-row {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }}
-    .filter-btn {{
-      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
-      padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer;
-      text-decoration: none; display: inline-flex; align-items: center;
-    }}
-    .filter-btn.active, .filter-btn:hover {{
-      border-color: var(--accent); color: var(--text); background: rgba(235, 88, 22, 0.16);
-    }}
-    .alert {{
-      background: rgba(235, 88, 22, 0.12); border: 1px solid rgba(235, 88, 22, 0.4);
-      border-radius: 12px; padding: 16px 18px; margin-bottom: 20px; font-size: 14px;
-    }}
-    .alert-ok {{
-      background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.4); color: #bbf7d0;
-    }}
-    .search-bar {{
-      display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
-    }}
-    .input, textarea.input {{
-      background: var(--bg); color: var(--text); border: 1px solid var(--border);
-      border-radius: 8px; padding: 8px 12px; font-size: 14px; font-family: inherit;
-    }}
-    .input:focus {{ outline: none; border-color: var(--accent); }}
-    .form-grid {{
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px;
-    }}
-    .field label {{
-      display: block; font-size: 12px; font-weight: 600; color: var(--muted);
-      margin-bottom: 6px; text-transform: uppercase; letter-spacing: .04em;
-    }}
-    .field .input {{ width: 100%; }}
-    .checks {{ display: flex; gap: 14px; flex-wrap: wrap; padding-top: 4px; }}
-    .checks label {{ display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); text-transform: none; letter-spacing: 0; margin: 0; }}
-    .pagination {{ display: flex; justify-content: space-between; align-items: center; margin-top: 14px; gap: 12px; flex-wrap: wrap; }}
-    details.config-panel > summary {{
-      cursor: pointer; font-weight: 700; font-size: 16px; list-style: none;
-      display: flex; align-items: center; justify-content: space-between;
-    }}
-  </style>
 </head>
 <body>
-  <nav class="nav">
-    <a class="brand" href="/"><img class="brand-logo" src="/assets/bot-icon.jpg" alt=""> Joeysamf.dev Bot Dashboard</a>
-    {nav_right}
-  </nav>
+  <div class="bg-stage" aria-hidden="true"></div>
+  <div class="bg-dots" aria-hidden="true"></div>
+  <div class="bg-grain" aria-hidden="true"></div>
+  <header class="site-nav-wrap">
+    <nav class="site-nav" aria-label="Primary">
+      <div class="nav-left">
+        <a class="brand" href="/">
+          <img class="brand-logo" src="/assets/bot-icon.jpg" alt="Joeysamf.dev Bot">
+          <span>Joeysamf.dev Bot</span>
+        </a>
+        <span class="nav-sep" aria-hidden="true"></span>
+        <a class="meta-pill" href="{html.escape(portfolio_url)}">← joeysamf.dev</a>
+      </div>
+      <button type="button" class="nav-menu-btn" data-nav-toggle="1" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-nav-menu">
+        <span class="nav-menu-bars" aria-hidden="true"><span></span><span></span><span></span></span>
+      </button>
+      <div class="nav-drawer" id="mobile-nav-menu">
+        {nav_right}
+        <a class="btn btn-sm btn-ghost nav-mobile-only" href="{html.escape(portfolio_url)}">← joeysamf.dev</a>
+      </div>
+    </nav>
+  </header>
   <main class="container">
     {body_html}
   </main>
+  <footer class="site-footer">
+    <span>joeysamf.dev</span>
+    <nav class="footer-links" aria-label="Legal">
+      <a href="{html.escape(portfolio_url)}">Portfolio</a>
+      <a href="{html.escape(portfolio_url)}/terms-of-service">Terms of Service</a>
+      <a href="{html.escape(portfolio_url)}/privacy-policy">Privacy Policy</a>
+    </nav>
+  </footer>
+  <script src="/static/shared/fx.js?v=2" defer></script>
 </body>
 </html>"""
 
@@ -386,6 +268,8 @@ class TicketDashboardServer:
         self._sessions: dict[str, DashboardSession] = {}
         self._oauth_states: dict[str, float] = {}
         self._fallback_secret = secrets.token_hex(32)
+        self._public_stats_cache: dict[str, Any] | None = None
+        self._public_stats_cached_at: float = 0.0
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
         self.admin_panel: OwnerAdminPanel | None = None
@@ -512,9 +396,11 @@ class TicketDashboardServer:
     def _build_app(self) -> web.Application:
         app = web.Application(middlewares=[_security_headers_middleware])
         app.router.add_get("/", self.handle_home)
+        app.router.add_get("/api/stats", self.handle_public_stats)
         app.router.add_get("/health", self.handle_health)
         app.router.add_get("/favicon.ico", self.handle_bot_icon)
         app.router.add_get("/assets/bot-icon.jpg", self.handle_bot_icon)
+        app.router.add_get("/static/shared/{name}", self.handle_shared_static)
         app.router.add_get("/uploads/{guild_id}/{filename}", self.handle_upload)
         app.router.add_get("/auth/login", self.handle_login)
         app.router.add_get("/auth/callback", self.handle_callback)
@@ -610,25 +496,95 @@ class TicketDashboardServer:
             headers={"Cache-Control": "public, max-age=86400"},
         )
 
+    async def handle_shared_static(self, request: web.Request) -> web.StreamResponse:
+        name = request.match_info.get("name", "")
+        if not name or "/" in name or "\\" in name or ".." in name:
+            raise web.HTTPNotFound(text="Not found.")
+        path = (SHARED_WEB_DIR / name).resolve()
+        try:
+            path.relative_to(SHARED_WEB_DIR.resolve())
+        except ValueError:
+            raise web.HTTPNotFound(text="Not found.")
+        if not path.is_file():
+            raise web.HTTPNotFound(text="Not found.")
+        ctype = _SHARED_STATIC_MIME.get(path.suffix.lower())
+        if not ctype:
+            raise web.HTTPNotFound(text="Not found.")
+        return web.Response(
+            body=path.read_bytes(),
+            headers={
+                "Content-Type": ctype,
+                "Cache-Control": "public, max-age=3600",
+            },
+        )
+
+    def _get_public_bot_stats(self, *, ttl_seconds: float = 3600.0) -> dict[str, Any]:
+        """Return public server/member/latency stats cached for ``ttl_seconds`` (1 hour)."""
+        now = time.monotonic()
+        cached = self._public_stats_cache
+        if (
+            cached is not None
+            and (now - self._public_stats_cached_at) < ttl_seconds
+            and not (cached["guild_count"] == 0 and len(self.bot.guilds) > 0)
+        ):
+            return dict(cached)
+
+        guilds = list(self.bot.guilds)
+        guild_count = len(guilds)
+        member_count = sum(int(getattr(g, "member_count", 0) or 0) for g in guilds)
+        raw_latency = getattr(self.bot, "latency", None)
+        latency_ms = (
+            int(round(raw_latency * 1000))
+            if isinstance(raw_latency, (int, float))
+            and raw_latency == raw_latency
+            and raw_latency > 0
+            else None
+        )
+        snapshot = {
+            "guild_count": guild_count,
+            "member_count": member_count,
+            "latency_ms": latency_ms,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "refresh_interval_seconds": int(ttl_seconds),
+        }
+        self._public_stats_cache = snapshot
+        self._public_stats_cached_at = now
+        return dict(snapshot)
+
+    async def handle_public_stats(self, request: web.Request) -> web.StreamResponse:
+        from erlc_bot.site_pages import _format_count
+
+        stats = self._get_public_bot_stats(ttl_seconds=3600.0)
+        gc = int(stats["guild_count"])
+        mc = int(stats["member_count"])
+        lat = stats["latency_ms"]
+        payload = {
+            **stats,
+            "servers_display": _format_count(gc) if gc > 0 else "Live",
+            "members_display": _format_count(mc) if mc > 0 else "ER:LC",
+            "ping_display": f"{lat}ms" if (isinstance(lat, int) and lat > 0) else "Online",
+            "status_label": (
+                f"online · {gc} server{'s' if gc != 1 else ''}" if gc > 0 else "online"
+            ),
+        }
+        return web.json_response(
+            payload,
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
     async def handle_home(self, request: web.Request) -> web.StreamResponse:
         session = await self._get_session_async(request)
-        if session is not None:
-            raise web.HTTPFound("/dashboard")
+        stats = self._get_public_bot_stats(ttl_seconds=3600.0)
 
-        body = """
-        <section class="hero">
-          <h1>ER:LC Bot &amp; Ticket Dashboard</h1>
-          <p>
-            Sign in with your Discord account to manage your ER:LC server configuration, monitor live status
-            and open support tickets, and search archived ticket transcripts.
-          </p>
-          <a class="btn btn-primary" href="/auth/login" style="font-size:16px;padding:13px 24px;">
-            Log in with Discord
-          </a>
-        </section>
-        """
         return web.Response(
-            text=_layout_page(title="Bot Dashboard — joeysamf.dev", body_html=body),
+            text=render_bot_home_page(
+                guild_count=int(stats["guild_count"]),
+                member_count=int(stats["member_count"]),
+                latency_ms=stats["latency_ms"],
+                logged_in_user=session.global_name if session is not None else None,
+                logged_in_avatar=session.avatar_url if session is not None else None,
+                is_owner=self._is_owner_session(session),
+            ),
             content_type="text/html",
         )
 
@@ -962,11 +918,29 @@ class TicketDashboardServer:
             else:
                 role_pill = '<span class="pill">Member</span>'
 
-            setup_btn = (
-                f'<a class="btn btn-ghost" href="/setup/{bg.id}">⚙️ Setup</a>'
-                if is_admin
-                else ""
+            license_gate = getattr(self.bot, "license", None)
+            needs_setup_activation = (
+                is_admin
+                and license_gate is not None
+                and getattr(license_gate, "is_server", False)
+                and not license_gate.check_guild_access(bg.id, feature="dashboard").allowed
+                and license_gate.can_run_setup(bg.id)
             )
+            if needs_setup_activation:
+                card_actions = (
+                    f'<a class="btn btn-primary" href="/setup/{bg.id}" style="flex:1;text-align:center;">'
+                    'Complete Setup &amp; Activate →</a>'
+                )
+            else:
+                setup_btn = (
+                    f'<a class="btn btn-ghost" href="/setup/{bg.id}">⚙️ Setup</a>'
+                    if is_admin
+                    else ""
+                )
+                card_actions = (
+                    f'<a class="btn btn-accent" href="/dashboard/{bg.id}" style="flex:1;text-align:center;">Open Dashboard →</a>'
+                    f'{setup_btn}'
+                )
 
             with_bot_cards.append(
                 f"""
@@ -983,8 +957,7 @@ class TicketDashboardServer:
                     </div>
                   </div>
                   <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                    <a class="btn btn-accent" href="/dashboard/{bg.id}" style="flex:1;text-align:center;">Open Dashboard →</a>
-                    {setup_btn}
+                    {card_actions}
                   </div>
                 </div>
                 """
@@ -1064,40 +1037,171 @@ class TicketDashboardServer:
             config.resolve_authorization(), config.server_key, use_cache=True
         )
         if not isinstance(data, dict):
-            return '<div class="alert">ER:LC server status is currently unavailable (server offline or API unreachable).</div>'
+            return '<div class="alert" style="margin-bottom:0;">ER:LC server status is currently unavailable (server offline or API unreachable).</div>'
 
-        server_name = html.escape(config.resolve_server_name(data))
         cur_players = int(data.get("CurrentPlayers") or 0)
         max_players = max(60, int(data.get("MaxPlayers") or 60))
+        cap_pct = min(100, max(0, round((cur_players / max_players) * 100))) if max_players else 0
         queue = data.get("Queue")
         queue_count = len(queue) if isinstance(queue, list) else 0
         staff_count = count_staff_players(data)
         join_key = config.resolve_join_key(data)
-        join_html = (
-            f'<a class="btn btn-accent" style="padding:6px 12px;font-size:13px;" '
-            f'href="{html.escape(build_join_url(join_key))}" target="_blank" rel="noopener noreferrer">'
-            f'Join ({html.escape(join_key)}) ↗</a>'
-            if join_key
-            else '<span class="muted">Unavailable</span>'
-        )
+
+        if join_key:
+            join_tile = (
+                f'<a class="ov-tile ov-tile-link" href="{html.escape(build_join_url(join_key))}" '
+                f'target="_blank" rel="noopener noreferrer" title="Launch ER:LC server">'
+                f'<div class="stat-label">Join Code</div>'
+                f'<div class="ov-tile-val mono">{html.escape(join_key)} <span class="ov-tile-arrow">↗</span></div>'
+                f'</a>'
+            )
+        else:
+            join_tile = (
+                '<div class="ov-tile">'
+                '<div class="stat-label">Join Code</div>'
+                '<div class="ov-tile-val mono">N/A</div>'
+                '</div>'
+            )
+
+        live_dot = '<span class="status-dot"></span>' if cur_players > 0 else ""
+
         return f"""
-        <div class="section-head">
-          <h2>Live ER:LC Status — {server_name}</h2>
-          {join_html}
+        <div class="card ov-erlc-card">
+          <div class="ov-telemetry-grid">
+            <div class="ov-tile">
+              <div class="stat-label">Players Online</div>
+              <div class="ov-tile-val">{live_dot}{cur_players} / {max_players}</div>
+            </div>
+            <div class="ov-tile">
+              <div class="stat-label">Staff In-Game</div>
+              <div class="ov-tile-val">{staff_count}</div>
+            </div>
+            <div class="ov-tile">
+              <div class="stat-label">Join Queue</div>
+              <div class="ov-tile-val">{queue_count}</div>
+            </div>
+            {join_tile}
+          </div>
+          <div class="ov-cap-row">
+            <div class="ov-cap-track"><div class="ov-cap-fill" style="width:{cap_pct}%;"></div></div>
+            <span class="ov-cap-pct">{cap_pct}% capacity</span>
+          </div>
+        </div>
+        """
+
+    async def _render_server_stats_panel(
+        self, guild: discord.Guild, config: GuildConfig | None
+    ) -> str:
+        raw_members = getattr(guild, "member_count", None)
+        if isinstance(raw_members, int) and not isinstance(raw_members, bool):
+            member_count = max(0, raw_members)
+        else:
+            members = getattr(guild, "members", None)
+            member_count = len(members) if isinstance(members, (list, tuple, set)) else 0
+
+        boosts = getattr(guild, "premium_subscription_count", None)
+        boosts_count = int(boosts) if isinstance(boosts, int) and not isinstance(boosts, bool) else 0
+        boost_tier = getattr(guild, "premium_tier", None)
+        tier_label = f"Level {boost_tier}" if isinstance(boost_tier, int) and not isinstance(boost_tier, bool) else "Level 0"
+
+        channels = getattr(guild, "channels", None)
+        channel_count = len(channels) if isinstance(channels, (list, tuple, set)) else 0
+        roles = getattr(guild, "roles", None)
+        role_count = max(0, len(roles) - 1) if isinstance(roles, (list, tuple, set)) else 0
+
+        erlc_html = ""
+        if config is not None and config.has_credentials():
+            data = await self.bot.erlc.fetch_server_status(
+                config.resolve_authorization(), config.server_key, use_cache=True
+            )
+            if isinstance(data, dict):
+                server_name = html.escape(config.resolve_server_name(data))
+                cur_players = int(data.get("CurrentPlayers") or 0)
+                max_players = max(60, int(data.get("MaxPlayers") or 60))
+                queue = data.get("Queue")
+                queue_count = len(queue) if isinstance(queue, list) else 0
+                staff_count = count_staff_players(data)
+                join_key = config.resolve_join_key(data)
+                state_raw = (config.session_state or "idle").strip().lower()
+                state_pill_cls = "pill-open" if state_raw in {"online", "ssu", "active", "open"} else "pill-accent"
+                join_btn = (
+                    f'<a class="btn btn-primary btn-sm" href="{html.escape(build_join_url(join_key))}" '
+                    f'target="_blank" rel="noopener noreferrer">Join ({html.escape(join_key)}) ↗</a>'
+                    if join_key
+                    else ""
+                )
+                erlc_html = f"""
+                <div class="section-head" style="margin-top:0;">
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <h2>ER:LC Live Server — {server_name}</h2>
+                    <span class="pill {state_pill_cls}">{html.escape(state_raw.upper())}</span>
+                  </div>
+                  {join_btn}
+                </div>
+                <div class="stats-grid">
+                  <div class="stat-card"><div class="stat-label">Players Online</div><div class="stat-value">{cur_players} / {max_players}</div></div>
+                  <div class="stat-card"><div class="stat-label">Staff In-Game</div><div class="stat-value">{staff_count}</div></div>
+                  <div class="stat-card"><div class="stat-label">Join Queue</div><div class="stat-value">{queue_count}</div></div>
+                  <div class="stat-card"><div class="stat-label">Join Code</div><div class="stat-value mono">{html.escape(join_key) if join_key else 'N/A'}</div></div>
+                </div>
+                """
+            else:
+                erlc_html = """
+                <div class="section-head" style="margin-top:0;">
+                  <h2>ER:LC Live Server</h2>
+                  <span class="pill">OFFLINE</span>
+                </div>
+                <div class="alert alert-info">ER:LC server status is currently unavailable or the server is offline.</div>
+                """
+
+        schedule_html = ""
+        if config is not None and (config.schedule_text or "").strip():
+            schedule_html = f"""
+            <div class="card" style="margin-top:14px;">
+              <div class="stat-label">Session Schedule</div>
+              <div style="font-size:13.5px;line-height:1.6;white-space:pre-wrap;color:var(--text-secondary);">{html.escape(config.schedule_text.strip())}</div>
+            </div>
+            """
+
+        discord_margin = "26px" if erlc_html else "0"
+        return f"""
+        {erlc_html}
+        <div class="section-head" style="margin-top:{discord_margin};">
+          <h2>Discord Server Stats</h2>
         </div>
         <div class="stats-grid">
-          <div class="stat-card"><div class="stat-label">Players Online</div><div class="stat-value">{cur_players} / {max_players}</div></div>
-          <div class="stat-card"><div class="stat-label">Staff In-Game</div><div class="stat-value">{staff_count}</div></div>
-          <div class="stat-card"><div class="stat-label">Join Queue</div><div class="stat-value">{queue_count}</div></div>
-          <div class="stat-card"><div class="stat-label">Session State</div><div class="stat-value">{html.escape((config.session_state or 'idle').upper())}</div></div>
+          <div class="stat-card">
+            <div class="stat-label">Members</div>
+            <div class="stat-value">{member_count:,}</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Server Boosts</div>
+            <div class="stat-value">{boosts_count} <span class="muted" style="font-size:13px;font-weight:500;">({html.escape(tier_label)})</span></div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Channels</div>
+            <div class="stat-value">{channel_count:,}</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Roles</div>
+            <div class="stat-value">{role_count:,}</div>
+          </div>
         </div>
+        {schedule_html}
         """
 
     def _render_config_editor(
         self, guild_id: int, config: GuildConfig | None, csrf_token: str
     ) -> str:
         if config is None:
-            return '<div class="alert">Run <code>/setup</code> in Discord first to link ER:LC credentials and unlock full dashboard settings.</div>'
+            return (
+                '<div class="card">'
+                '<div class="alert alert-info" style="margin-bottom:0;">'
+                'Run <code>/setup</code> in Discord or open the Web Setup Wizard to link ER:LC credentials and unlock full dashboard settings.'
+                '</div>'
+                f'<div><a class="btn btn-primary" href="/setup/{guild_id}">Open Web Setup Wizard →</a></div>'
+                '</div>'
+            )
 
         feed_checks = []
         feed_labels = {
@@ -1116,71 +1220,75 @@ class TicketDashboardServer:
         modal_checked = "checked" if config.ticket_require_modal else ""
 
         return f"""
-        <div class="card" style="margin-bottom:24px;">
-          <details class="config-panel">
-            <summary>⚙️ Server Configuration &amp; Banners <span class="muted" style="font-size:13px;font-weight:500;">Click to expand</span></summary>
-            <form method="post" action="/dashboard/{guild_id}/settings" style="margin-top:16px;display:flex;flex-direction:column;gap:14px;">
-              <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}">
-              <div class="form-grid">
-                <div class="field">
-                  <label>SSV Vote Threshold (1-100)</label>
-                  <input class="input" type="number" min="1" max="100" name="vote_threshold" value="{config.vote_threshold}">
-                </div>
-                <div class="field">
-                  <label>Status Banner URL</label>
-                  <input class="input" type="url" name="status_banner_url" value="{html.escape(config.status_banner_url or '')}" placeholder="https://...">
-                </div>
-                <div class="field">
-                  <label>Session Vote Banner URL (/ssv)</label>
-                  <input class="input" type="url" name="vote_banner_url" value="{html.escape(config.vote_banner_url or '')}" placeholder="https://...">
-                </div>
-                <div class="field">
-                  <label>Session Startup Banner URL (/ss)</label>
-                  <input class="input" type="url" name="session_banner_url" value="{html.escape(config.session_banner_url or '')}" placeholder="https://...">
-                </div>
-                <div class="field">
-                  <label>Session Shutdown Banner URL</label>
-                  <input class="input" type="url" name="shutdown_banner_url" value="{html.escape(config.shutdown_banner_url or '')}" placeholder="https://...">
-                </div>
-                <div class="field">
-                  <label>Session Reminder Banner URL (/su reminder)</label>
-                  <input class="input" type="url" name="reminder_banner_url" value="{html.escape(config.reminder_banner_url or '')}" placeholder="https://...">
-                </div>
-                <div class="field">
-                  <label>Ticket Support Banner URL</label>
-                  <input class="input" type="url" name="ticket_banner_url" value="{html.escape(config.ticket_banner_url or '')}" placeholder="https://...">
-                </div>
-                <div class="field">
-                  <label>Ticket Bottom Logo URL</label>
-                  <input class="input" type="url" name="ticket_logo_url" value="{html.escape(config.ticket_logo_url or '')}" placeholder="https://...">
-                </div>
-              </div>
-              <div class="form-grid">
-                <div class="field">
-                  <label>SSU Start Schedule</label>
-                  <textarea class="input" rows="3" name="schedule_text" placeholder="Monday - Friday: 3:00 PM ~ 4:00 PM">{html.escape(config.schedule_text or '')}</textarea>
-                </div>
-                <div class="field">
-                  <label>Status Card Footer Notice</label>
-                  <textarea class="input" rows="3" name="status_footer_text">{html.escape(config.status_footer_text or '')}</textarea>
-                </div>
+        <div class="card">
+          <div class="section-head" style="margin:0;">
+            <div>
+              <h2>Server Configuration &amp; Banners</h2>
+              <div class="muted" style="font-size:13px;margin-top:3px;">Update session thresholds, banner artwork, ticket behavior, and live log feeds.</div>
+            </div>
+            <a class="btn btn-sm btn-accent" href="/setup/{guild_id}">Full Web Setup Wizard ↗</a>
+          </div>
+          <form method="post" action="/dashboard/{guild_id}/settings" style="display:flex;flex-direction:column;gap:16px;">
+            <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}">
+            <div class="form-grid">
+              <div class="field">
+                <label>SSV Vote Threshold (1-100)</label>
+                <input class="input" type="number" min="1" max="100" name="vote_threshold" value="{config.vote_threshold}">
               </div>
               <div class="field">
-                <label>Ticket Options</label>
-                <div class="checks">
-                  <label><input type="checkbox" name="ticket_per_category_limit" value="1" {per_cat_checked}> Allow 1 open ticket per category</label>
-                  <label><input type="checkbox" name="ticket_require_modal" value="1" {modal_checked}> Require pre-open intake modal</label>
-                </div>
+                <label>Status Banner URL</label>
+                <input class="input" type="url" name="status_banner_url" value="{html.escape(config.status_banner_url or '')}" placeholder="https://...">
               </div>
               <div class="field">
-                <label>ER:LC Live Server Log Feeds</label>
-                <div class="checks">{"".join(feed_checks)}</div>
+                <label>Session Vote Banner URL (/ssv)</label>
+                <input class="input" type="url" name="vote_banner_url" value="{html.escape(config.vote_banner_url or '')}" placeholder="https://...">
               </div>
-              <div>
-                <button class="btn btn-accent" type="submit">💾 Save Server Settings</button>
+              <div class="field">
+                <label>Session Startup Banner URL (/ss)</label>
+                <input class="input" type="url" name="session_banner_url" value="{html.escape(config.session_banner_url or '')}" placeholder="https://...">
               </div>
-            </form>
-          </details>
+              <div class="field">
+                <label>Session Shutdown Banner URL</label>
+                <input class="input" type="url" name="shutdown_banner_url" value="{html.escape(config.shutdown_banner_url or '')}" placeholder="https://...">
+              </div>
+              <div class="field">
+                <label>Session Reminder Banner URL (/su reminder)</label>
+                <input class="input" type="url" name="reminder_banner_url" value="{html.escape(config.reminder_banner_url or '')}" placeholder="https://...">
+              </div>
+              <div class="field">
+                <label>Ticket Support Banner URL</label>
+                <input class="input" type="url" name="ticket_banner_url" value="{html.escape(config.ticket_banner_url or '')}" placeholder="https://...">
+              </div>
+              <div class="field">
+                <label>Ticket Bottom Logo URL</label>
+                <input class="input" type="url" name="ticket_logo_url" value="{html.escape(config.ticket_logo_url or '')}" placeholder="https://...">
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label>SSU Start Schedule</label>
+                <textarea class="input" rows="3" name="schedule_text" placeholder="Monday - Friday: 3:00 PM ~ 4:00 PM">{html.escape(config.schedule_text or '')}</textarea>
+              </div>
+              <div class="field">
+                <label>Status Card Footer Notice</label>
+                <textarea class="input" rows="3" name="status_footer_text">{html.escape(config.status_footer_text or '')}</textarea>
+              </div>
+            </div>
+            <div class="field">
+              <label>Ticket Options</label>
+              <div class="checks">
+                <label><input type="checkbox" name="ticket_per_category_limit" value="1" {per_cat_checked}> Allow 1 open ticket per category</label>
+                <label><input type="checkbox" name="ticket_require_modal" value="1" {modal_checked}> Require pre-open intake modal</label>
+              </div>
+            </div>
+            <div class="field">
+              <label>ER:LC Live Server Log Feeds</label>
+              <div class="checks">{"".join(feed_checks)}</div>
+            </div>
+            <div>
+              <button class="btn btn-primary" type="submit">Save Server Settings</button>
+            </div>
+          </form>
         </div>
         """
 
@@ -1310,8 +1418,17 @@ class TicketDashboardServer:
                 """
             )
 
-        def _page_url(target_page: int, target_cat: str | None = None) -> str:
+        default_tab = "overview" if is_staff else "tickets"
+
+        def _page_url(
+            target_page: int,
+            target_cat: str | None = None,
+            target_tab: str | None = None,
+        ) -> str:
             params: dict[str, str] = {}
+            t = target_tab if target_tab is not None else active_tab
+            if t and t != default_tab:
+                params["tab"] = t
             c = target_cat if target_cat is not None else cat_filter
             if c != "all":
                 params["cat"] = c
@@ -1322,15 +1439,32 @@ class TicketDashboardServer:
             qs = urlencode(params)
             return f"/dashboard/{guild.id}" + (f"?{qs}" if qs else "")
 
+        valid_tabs = {"tickets", "stats", "transcripts"}
+        if is_staff:
+            valid_tabs.add("overview")
+        if is_admin:
+            valid_tabs.add("settings")
+        raw_tab = request.query.get("tab", "").strip().lower()
+        if raw_tab in valid_tabs:
+            active_tab = raw_tab
+        elif is_admin and (request.query.get("saved") == "1" or request.query.get("error")):
+            active_tab = "settings"
+        elif search_q or page > 1:
+            active_tab = "transcripts"
+        elif "cat" in request.query:
+            active_tab = "tickets"
+        else:
+            active_tab = default_tab
+
         pagination_html = ""
         if total_pages > 1:
             prev_link = (
-                f'<a class="btn btn-ghost" href="{html.escape(_page_url(page - 1))}">← Previous</a>'
+                f'<a class="btn btn-ghost btn-sm" href="{html.escape(_page_url(page - 1, target_tab="transcripts"))}">← Previous</a>'
                 if page > 1
                 else '<span class="muted">← Previous</span>'
             )
             next_link = (
-                f'<a class="btn btn-ghost" href="{html.escape(_page_url(page + 1))}">Next →</a>'
+                f'<a class="btn btn-ghost btn-sm" href="{html.escape(_page_url(page + 1, target_tab="transcripts"))}">Next →</a>'
                 if page < total_pages
                 else '<span class="muted">Next →</span>'
             )
@@ -1373,19 +1507,20 @@ class TicketDashboardServer:
             else f'<div class="guild-fallback">{html.escape(guild.name[:2].upper())}</div>'
         )
         scope_note = (
-            "Viewing tickets & settings with administrator access"
+            "Administrator access"
             if is_admin
-            else ("Viewing tickets for your staff access" if is_staff else "Viewing tickets opened by your account")
+            else ("Staff access" if is_staff else "Member access")
         )
 
         flash_banner = ""
         if request.query.get("saved") == "1":
-            flash_banner = '<div class="alert alert-ok">✅ Server configuration saved and live status panel refreshed.</div>'
+            flash_banner = '<div class="alert alert-ok">Server configuration saved and live status panel refreshed.</div>'
         elif request.query.get("error"):
-            flash_banner = f'<div class="alert">❌ {html.escape(request.query["error"])}</div>'
+            flash_banner = f'<div class="alert">{html.escape(request.query["error"])}</div>'
 
         config = self.bot.config_store.get(guild.id)
         status_section = await self._render_live_status_section(config) if is_staff else ""
+        server_stats_html = await self._render_server_stats_panel(guild, config)
         config_section = (
             self._render_config_editor(guild.id, config, session.csrf_token)
             if is_admin
@@ -1398,55 +1533,177 @@ class TicketDashboardServer:
             ("internal_affairs", "🔨 Internal Affairs"),
             ("executive", "🛒 Executive"),
         ]
-        filter_buttons_html = "".join(
-            f'<a class="filter-btn{" active" if cat_filter == k else ""}" href="{html.escape(_page_url(1, k))}">{lbl}</a>'
+        ticket_filter_html = "".join(
+            f'<a class="filter-btn{" active" if cat_filter == k else ""}" href="{html.escape(_page_url(1, k, "tickets"))}">{lbl}</a>'
+            for k, lbl in filter_links
+        )
+        transcript_filter_html = "".join(
+            f'<a class="filter-btn{" active" if cat_filter == k else ""}" href="{html.escape(_page_url(1, k, "transcripts"))}">{lbl}</a>'
             for k, lbl in filter_links
         )
 
         setup_wizard_btn = (
-            f'<a class="btn btn-accent" href="/setup/{guild.id}">⚙️ Open Setup Wizard</a>'
+            f'<a class="btn btn-primary btn-sm" href="/setup/{guild.id}" style="width:100%;">Open Setup Wizard ↗</a>'
             if is_admin
+            else ""
+        )
+        overview_tab_btn = (
+            f'<a class="dash-tab{" active" if active_tab == "overview" else ""}" href="{html.escape(_page_url(1, target_tab="overview"))}" data-tab-target="overview" role="tab" aria-selected="{"true" if active_tab == "overview" else "false"}">'
+            '<span class="dash-tab-left"><span>Overview</span></span></a>'
+            if is_staff
+            else ""
+        )
+        settings_tab_btn = (
+            f'<a class="dash-tab{" active" if active_tab == "settings" else ""}" href="{html.escape(_page_url(1, target_tab="settings"))}" data-tab-target="settings" role="tab" aria-selected="{"true" if active_tab == "settings" else "false"}">'
+            '<span class="dash-tab-left"><span>Settings</span></span></a>'
+            if is_admin
+            else ""
+        )
+        settings_panel_html = (
+            f'<section class="tab-panel" data-tab-panel="settings"{" hidden" if active_tab != "settings" else ""}>{config_section}</section>'
+            if is_admin
+            else ""
+        )
+        overview_settings_cta = (
+            '<a class="btn btn-ghost btn-sm" href="?tab=settings" data-open-tab="settings">Edit Settings →</a>'
+            if is_admin
+            else ""
+        )
+        overview_setup_cta = (
+            f'<a class="btn btn-primary btn-sm" href="/setup/{guild.id}">Launch Web Setup ↗</a>'
+            if is_admin
+            else ""
+        )
+        overview_panel_html = (
+            f"""
+            <section class="tab-panel" data-tab-panel="overview"{" hidden" if active_tab != "overview" else ""}>
+              <div class="ov-stack">
+                <div class="card ov-hero">
+                  <div class="ov-hero-row">
+                    <div class="ov-hero-id">
+                      {icon_html}
+                      <div style="min-width:0;">
+                        <h1 class="ov-hero-title">{html.escape(guild.name)}</h1>
+                        <div class="ov-hero-meta">
+                          <span class="pill pill-accent">{html.escape(scope_note)}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="ov-hero-actions">
+                      {overview_setup_cta}
+                      {overview_settings_cta}
+                    </div>
+                  </div>
+                </div>
+
+                {status_section}
+
+                <div class="ov-actions-grid">
+                  <div class="card card-clickable ov-action-card">
+                    <div style="display:flex;flex-direction:column;gap:8px;">
+                      <div class="ov-action-top">
+                        <div class="card-title">Open Tickets</div>
+                        <span class="pill {"pill-open" if len(open_tickets) > 0 else ""}">{len(open_tickets)} open</span>
+                      </div>
+                      <div class="muted" style="font-size:13px;line-height:1.5;">Inspect active support channels and jump straight into Discord.</div>
+                    </div>
+                    <div><a class="btn btn-accent btn-sm" href="{html.escape(_page_url(1, target_tab="tickets"))}" data-open-tab="tickets">View Open Tickets →</a></div>
+                  </div>
+                  <div class="card card-clickable ov-action-card">
+                    <div style="display:flex;flex-direction:column;gap:8px;">
+                      <div class="ov-action-top">
+                        <div class="card-title">Ticket Transcripts</div>
+                        <span class="pill pill-accent">{total_transcripts} archived</span>
+                      </div>
+                      <div class="muted" style="font-size:13px;line-height:1.5;">Search, filter, and review archived ticket logs with attachments.</div>
+                    </div>
+                    <div><a class="btn btn-accent btn-sm" href="{html.escape(_page_url(1, target_tab="transcripts"))}" data-open-tab="transcripts">Browse Transcripts →</a></div>
+                  </div>
+                </div>
+              </div>
+            </section>
+            """
+            if is_staff
+            else ""
+        )
+
+        tickets_label = "Open Tickets" if is_staff else "My Tickets"
+        tickets_filter_bar = (
+            f'<div class="filter-row">{ticket_filter_html}</div>'
+            if is_staff
+            else ""
+        )
+        transcripts_filter_bar = (
+            f'<div class="filter-row" style="margin-bottom:14px;">{transcript_filter_html}</div>'
+            if is_staff
             else ""
         )
 
         body = f"""
-        <div style="margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-          <a class="btn btn-ghost" href="/dashboard">← All Servers</a>
-          {setup_wizard_btn}
-        </div>
-        {flash_banner}
-        <div class="card" style="margin-bottom:24px;">
-          <div class="card-top" style="justify-content:space-between;flex-wrap:wrap;">
-            <div class="card-top">
-              {icon_html}
-              <div>
-                <h1 style="margin:0;font-size:22px;">{html.escape(guild.name)}</h1>
-                <div class="muted" style="font-size:13px;margin-top:4px;">{scope_note}</div>
+        <div class="dash-shell">
+          <aside class="dash-sidebar" aria-label="Server navigation">
+            <div class="dash-guild-card">
+              <a class="meta-pill" href="/dashboard" style="align-self:flex-start;">← All Servers</a>
+              <div class="card-top">
+                {icon_html}
+                <div style="min-width:0;">
+                  <div class="dash-guild-name">{html.escape(guild.name)}</div>
+                  <div class="dash-guild-role">{html.escape(scope_note)}</div>
+                </div>
               </div>
+              {setup_wizard_btn}
             </div>
-            <div class="filter-row">
-              {filter_buttons_html}
-            </div>
+
+            <nav class="dash-tabs" data-dash-tabs="1" role="tablist" aria-label="Dashboard sections">
+              {overview_tab_btn}
+              <a class="dash-tab{" active" if active_tab == "tickets" else ""}" href="{html.escape(_page_url(1, target_tab="tickets"))}" data-tab-target="tickets" role="tab" aria-selected="{"true" if active_tab == "tickets" else "false"}">
+                <span class="dash-tab-left"><span>{tickets_label}</span></span>
+                <span class="dash-tab-badge">{len(open_tickets)}</span>
+              </a>
+              <a class="dash-tab{" active" if active_tab == "stats" else ""}" href="{html.escape(_page_url(1, target_tab="stats"))}" data-tab-target="stats" role="tab" aria-selected="{"true" if active_tab == "stats" else "false"}">
+                <span class="dash-tab-left"><span>Server Stats</span></span>
+              </a>
+              <a class="dash-tab{" active" if active_tab == "transcripts" else ""}" href="{html.escape(_page_url(1, target_tab="transcripts"))}" data-tab-target="transcripts" role="tab" aria-selected="{"true" if active_tab == "transcripts" else "false"}">
+                <span class="dash-tab-left"><span>Transcripts</span></span>
+                <span class="dash-tab-badge">{total_transcripts}</span>
+              </a>
+              {settings_tab_btn}
+            </nav>
+          </aside>
+
+          <div class="dash-main">
+            {flash_banner}
+            {overview_panel_html}
+
+            <section class="tab-panel" data-tab-panel="tickets"{" hidden" if active_tab != "tickets" else ""}>
+              <div class="section-head" style="margin-top:0;">
+                <h2>{tickets_label} ({len(open_tickets)})</h2>
+                {tickets_filter_bar}
+              </div>
+              {open_html}
+            </section>
+
+            <section class="tab-panel" data-tab-panel="stats"{" hidden" if active_tab != "stats" else ""}>
+              {server_stats_html}
+            </section>
+
+            <section class="tab-panel" data-tab-panel="transcripts"{" hidden" if active_tab != "transcripts" else ""}>
+              <div class="section-head" style="margin-top:0;">
+                <h2>Closed Ticket Transcripts ({total_transcripts})</h2>
+                <form class="search-bar" method="get" action="/dashboard/{guild.id}">
+                  <input type="hidden" name="tab" value="transcripts">
+                  {'<input type="hidden" name="cat" value="' + html.escape(cat_filter) + '">' if cat_filter != 'all' else ''}
+                  <input class="input" type="search" name="q" value="{html.escape(search_q)}" placeholder="Search transcripts, users, messages...">
+                  <button class="btn btn-ghost btn-sm" type="submit">Search</button>
+                </form>
+              </div>
+              {transcripts_filter_bar}
+              {transcripts_html}
+            </section>
+
+            {settings_panel_html}
           </div>
         </div>
-
-        {status_section}
-        {config_section}
-
-        <div class="section-head">
-          <h2>Open Tickets ({len(open_tickets)})</h2>
-        </div>
-        {open_html}
-
-        <div class="section-head" style="margin-top:36px;">
-          <h2>Closed Ticket Transcripts ({total_transcripts})</h2>
-          <form class="search-bar" method="get" action="/dashboard/{guild.id}">
-            {'<input type="hidden" name="cat" value="' + html.escape(cat_filter) + '">' if cat_filter != 'all' else ''}
-            <input class="input" type="search" name="q" value="{html.escape(search_q)}" placeholder="Search transcripts, users, messages...">
-            <button class="btn btn-ghost" type="submit">🔍 Search</button>
-          </form>
-        </div>
-        {transcripts_html}
         """
         return web.Response(
             text=_layout_page(
@@ -1545,7 +1802,7 @@ class TicketDashboardServer:
         except Exception:
             logger.debug("Could not refresh embeds after dashboard update", exc_info=True)
 
-        raise web.HTTPFound(f"/dashboard/{guild.id}?saved=1")
+        raise web.HTTPFound(f"/dashboard/{guild.id}?tab=settings&saved=1")
 
     async def _authorize_transcript_access(
         self,

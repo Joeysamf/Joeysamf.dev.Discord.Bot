@@ -431,6 +431,97 @@ class LicenseAuthority:
         )
         return True, f"Activated with license `{key_rec['key_prefix']}` ({key_rec['label']}).", bound
 
+    def auto_provision_hosted_guild(
+        self,
+        *,
+        guild_id: int | str,
+        guild_name: str = "",
+        member_count: int = 0,
+        icon_url: str | None = None,
+        actor_user_id: int = 0,
+    ) -> tuple[bool, dict[str, Any] | None, str | None]:
+        """Auto-generate a hosted license key and bind ``guild_id`` if not yet provisioned.
+
+        Returns ``(newly_created, key_record, raw_key)``. If the guild already has a
+        license binding (whether active, suspended, or revoked), returns
+        ``(False, existing_key, None)`` without issuing a duplicate key or bypassing
+        owner suspension/revocation.
+        """
+        gid = str(guild_id)
+        existing = self.db.get_license_guild(gid)
+        if existing is not None:
+            existing_key = self.db.get_license_key_by_id(existing["license_id"])
+            return False, existing_key, None
+
+        label = f"Auto: {(guild_name or gid).strip()}"[:120]
+        key_rec, raw_key = self.create_key(
+            label=label,
+            created_by=actor_user_id,
+            notes=f"Auto-generated on /setup completion for guild {gid}.",
+            key_type="hosted",
+            max_guilds=1,
+            max_instances=1,
+        )
+        self.db.upsert_license_guild(
+            guild_id=gid,
+            license_id=key_rec["id"],
+            mode="hosted",
+            guild_name=guild_name,
+            member_count=member_count,
+            icon_url=icon_url,
+        )
+        self.db.touch_license_key_last_used(key_rec["id"])
+        self.db.add_license_audit(
+            actor=f"setup:{actor_user_id}",
+            action="guild_auto_activated",
+            license_id=key_rec["id"],
+            guild_id=gid,
+            details={"guild_name": guild_name, "mode": "hosted"},
+        )
+        return True, key_rec, raw_key
+
+    @staticmethod
+    def is_auto_generated_key(key_rec: dict[str, Any] | None) -> bool:
+        if not isinstance(key_rec, dict):
+            return False
+        label = str(key_rec.get("label") or "")
+        notes = str(key_rec.get("notes") or "")
+        return label.startswith("Auto: ") and "Auto-generated on /setup completion" in notes
+
+    def cleanup_auto_license_on_guild_remove(self, guild_id: int | str) -> bool:
+        """Remove an active auto-generated key & binding when a server removes the bot.
+
+        Does NOT blacklist the server — if it re-invites the bot later, it can run
+        ``/setup`` again cleanly. Leaves manual keys and owner-suspended/revoked
+        keys intact.
+        """
+        gid = str(guild_id)
+        guild_rec = self.db.get_license_guild(gid)
+        if guild_rec is None:
+            return False
+        if not guild_rec["enabled"] or guild_rec.get("force_leave"):
+            return False
+
+        key_rec = self.db.get_license_key_by_id(guild_rec["license_id"])
+        if key_rec is None or key_rec.get("status") != "active":
+            return False
+        if not self.is_auto_generated_key(key_rec):
+            return False
+
+        # Only delete the key if no other guild is bound to it
+        bound_count = self.db.count_license_guilds(key_rec["id"])
+        self.db.delete_license_guild(gid)
+        if bound_count <= 1:
+            self.db.delete_license_key(key_rec["id"])
+        self.db.add_license_audit(
+            actor="system:guild_remove",
+            action="auto_key_removed_on_leave",
+            license_id=key_rec["id"],
+            guild_id=gid,
+            details={"label": key_rec["label"], "key_prefix": key_rec["key_prefix"]},
+        )
+        return True
+
     def bind_guild_by_license_id(
         self,
         license_id: str,
@@ -1539,6 +1630,67 @@ class LicenseGate:
                 icon_url=icon_url,
             )
         return ok, msg
+
+    def can_run_setup(self, guild_id: int | None) -> bool:
+        """Allow unactivated hosted servers to run ``/setup`` so setup can auto-activate them.
+
+        Owner-revoked, suspended, or disabled guilds remain blocked.
+        """
+        if self.is_disabled or guild_id is None:
+            return True
+        if guild_id in self.exempt_guild_ids:
+            return True
+        if self.is_server:
+            existing = self.bot.db.get_license_guild(str(guild_id))
+            if existing is None:
+                return True
+        return self.check_guild_access(guild_id).allowed
+
+    async def auto_activate_guild_on_setup(
+        self, guild: discord.Guild, *, actor_user_id: int = 0
+    ) -> dict[str, Any] | None:
+        """Auto-generate a hosted license key and activate ``guild`` when web ``/setup`` completes."""
+        if not self.is_server or guild.id in self.exempt_guild_ids:
+            return None
+        assert self.authority is not None
+        icon = getattr(guild, "icon", None)
+        icon_url = str(icon.url) if icon is not None and hasattr(icon, "url") else None
+        guild_name = str(getattr(guild, "name", ""))
+        member_count = int(getattr(guild, "member_count", 0) or 0)
+        newly_created, key_rec, raw_key = await self.bot.db.run(
+            self.authority.auto_provision_hosted_guild,
+            guild_id=guild.id,
+            guild_name=guild_name,
+            member_count=member_count,
+            icon_url=icon_url,
+            actor_user_id=actor_user_id,
+        )
+        if not newly_created or key_rec is None or raw_key is None:
+            return None
+        cfg = self.bot.config_store.get(guild.id)
+        await self.bot.db.run(
+            self.authority.sync_hosted_guild_snapshot,
+            guild.id,
+            cfg,
+            guild_name=guild_name,
+            member_count=member_count,
+            icon_url=icon_url,
+        )
+        return {
+            "auto_activated": True,
+            "key": raw_key,
+            "key_prefix": key_rec["key_prefix"],
+            "label": key_rec["label"],
+        }
+
+    async def handle_guild_remove(self, guild_id: int) -> bool:
+        """Clean up an auto-generated license key when a server removes the bot."""
+        if not self.is_server or self.authority is None:
+            return False
+        return await self.bot.db.run(
+            self.authority.cleanup_auto_license_on_guild_remove,
+            guild_id,
+        )
 
     def get_guild_status_summary(self, guild_id: int) -> dict[str, Any]:
         if self.is_disabled:

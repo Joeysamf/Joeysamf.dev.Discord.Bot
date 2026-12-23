@@ -558,11 +558,12 @@ def test_bot_owner_can_run_any_command_in_any_guild_without_guild_perms(
         bot._register_app_commands()
         bot.erlc.run_command = AsyncMock(return_value=(True, ""))  # type: ignore[method-assign]
 
-        # None of /setup, /customize, /activate, /license should have Discord-level default_permissions hiding them
-        for name in ("setup", "customize", "activate", "license"):
+        # None of /setup, /activate, /license should have Discord-level default_permissions hiding them
+        for name in ("setup", "activate", "license"):
             cmd = bot.tree.get_command(name)
             assert cmd is not None
             assert cmd.default_permissions is None
+        assert bot.tree.get_command("customize") is None
 
         # Foreign guild (unlicensed, with strict allowed_role_ids & command_channel_ids)
         guild = _make_guild_stub(424242, "Another Person's Server")
@@ -587,12 +588,11 @@ def test_bot_owner_can_run_any_command_in_any_guild_without_guild_perms(
 
         # 1. Owner bypasses license gate on unlicensed guild
         setup_cmd = bot.tree.get_command("setup")
-        customize_cmd = bot.tree.get_command("customize")
         activate_cmd = bot.tree.get_command("activate")
         command_cmd = bot.tree.get_command("command")
-        assert setup_cmd and customize_cmd and activate_cmd and command_cmd
+        assert setup_cmd and activate_cmd and command_cmd
 
-        for cmd in (setup_cmd, customize_cmd, activate_cmd, command_cmd):
+        for cmd in (setup_cmd, activate_cmd, command_cmd):
             ix = MagicMock(spec=discord.Interaction)
             ix.command = cmd
             ix.guild = guild
@@ -600,20 +600,13 @@ def test_bot_owner_can_run_any_command_in_any_guild_without_guild_perms(
             ix.response = SimpleNamespace(is_done=lambda: False, send_message=AsyncMock())
             assert await bot.tree.interaction_check(ix) is True
 
-        # 2. Owner can execute /setup, /customize, /activate, and /command (even outside command_channel_ids)
+        # 2. Owner can execute /setup, /activate, and /command (even outside command_channel_ids)
         ix_setup = MagicMock(spec=discord.Interaction)
         ix_setup.guild = guild
         ix_setup.user = owner_member
         ix_setup.response = SimpleNamespace(send_message=AsyncMock())
         await setup_cmd.callback(ix_setup)
         assert "feature checklist" in ix_setup.response.send_message.call_args.args[0].lower()
-
-        ix_cust = MagicMock(spec=discord.Interaction)
-        ix_cust.guild = guild
-        ix_cust.user = owner_member
-        ix_cust.response = SimpleNamespace(send_message=AsyncMock())
-        await customize_cmd.callback(ix_cust)
-        assert "customize" in ix_cust.response.send_message.call_args.args[0].lower()
 
         ix_cmd = MagicMock(spec=discord.Interaction)
         ix_cmd.guild = guild
@@ -624,20 +617,13 @@ def test_bot_owner_can_run_any_command_in_any_guild_without_guild_perms(
         await command_cmd.callback(ix_cmd, "h Owner test")
         bot.erlc.run_command.assert_awaited_once_with("auth", "srv", ":h Owner test")
 
-        # 3. Regular member without Manage Server is still blocked from /setup and /customize
+        # 3. Regular member without Manage Server is still blocked from /setup
         ix_reg_setup = MagicMock(spec=discord.Interaction)
         ix_reg_setup.guild = guild
         ix_reg_setup.user = regular_member
         ix_reg_setup.response = SimpleNamespace(send_message=AsyncMock())
         await setup_cmd.callback(ix_reg_setup)
         assert "Manage Server" in ix_reg_setup.response.send_message.call_args.args[0]
-
-        ix_reg_cust = MagicMock(spec=discord.Interaction)
-        ix_reg_cust.guild = guild
-        ix_reg_cust.user = regular_member
-        ix_reg_cust.response = SimpleNamespace(send_message=AsyncMock())
-        await customize_cmd.callback(ix_reg_cust)
-        assert "mod manager" in ix_reg_cust.response.send_message.call_args.args[0].lower()
 
         await bot.close()
 

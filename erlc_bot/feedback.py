@@ -41,6 +41,7 @@ __all__ = [
     "build_staff_group",
     "build_staff_review_embed",
     "post_or_update_feedback_panel",
+    "sticky_repost_feedback_panel",
 ]
 
 
@@ -181,6 +182,55 @@ async def post_or_update_feedback_panel(
             )
             return None
 
+    sent = await target.send(embed=embed, allowed_mentions=allowed)
+    if isinstance(target_channel_id, int) and not isinstance(target_channel_id, bool):
+        config.feedback_panel_channel_id = target_channel_id
+    sent_id = getattr(sent, "id", None)
+    if isinstance(sent_id, int) and not isinstance(sent_id, bool):
+        config.feedback_panel_message_id = sent_id
+    return sent
+
+
+async def sticky_repost_feedback_panel(
+    guild: discord.Guild,
+    config: GuildConfig,
+    channel: discord.abc.Messageable | None = None,
+) -> discord.Message | None:
+    """Delete the previous Staff Feedback embed and repost it as the newest message."""
+    target: Any = channel
+    if target is None:
+        target = _resolve_feedback_channel(
+            guild, getattr(config, "feedback_panel_channel_id", None)
+        )
+    if (
+        target is None
+        or not hasattr(target, "send")
+        or isinstance(target, (discord.CategoryChannel, discord.ForumChannel))
+    ):
+        return None
+
+    target_channel_id = getattr(target, "id", None)
+    existing_message_id = getattr(config, "feedback_panel_message_id", None)
+
+    if isinstance(existing_message_id, int) and not isinstance(existing_message_id, bool):
+        try:
+            if hasattr(target, "get_partial_message"):
+                await target.get_partial_message(existing_message_id).delete()
+            elif hasattr(target, "fetch_message"):
+                old_msg = await target.fetch_message(existing_message_id)
+                await old_msg.delete()
+        except discord.NotFound:
+            pass
+        except discord.HTTPException as exc:
+            logger.debug(
+                "Could not delete previous sticky Staff Feedback panel %s in guild %s: %s",
+                existing_message_id,
+                guild.id,
+                exc,
+            )
+
+    embed = build_staff_feedback_panel_embed(guild, config)
+    allowed = discord.AllowedMentions.none()
     sent = await target.send(embed=embed, allowed_mentions=allowed)
     if isinstance(target_channel_id, int) and not isinstance(target_channel_id, bool):
         config.feedback_panel_channel_id = target_channel_id
@@ -496,6 +546,22 @@ def build_staff_group(bot: ErlcBot) -> app_commands.Group:
                 ephemeral=True,
             )
             return
+
+        if (
+            config is not None
+            and config.feedback_panel_channel_id == feedback_channel_id
+            and hasattr(bot, "repost_sticky_feedback_panel")
+        ):
+            try:
+                await bot.repost_sticky_feedback_panel(
+                    interaction.guild.id, config, channel=target_channel
+                )
+            except Exception:
+                logger.debug(
+                    "Sticky feedback panel repost failed after review in guild %s",
+                    interaction.guild.id,
+                    exc_info=True,
+                )
 
         jump_url = getattr(msg, "jump_url", None)
         channel_mention = getattr(

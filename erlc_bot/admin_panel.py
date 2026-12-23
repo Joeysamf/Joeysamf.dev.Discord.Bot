@@ -464,7 +464,7 @@ class OwnerAdminPanel:
             <div class="alert alert-ok" style="display:flex;flex-direction:column;gap:10px;">
               <div><strong>✅ Created license key for {html.escape(label)}</strong> — copy it now; it will not be shown in full again.</div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                <code id="new-license-key" style="padding:8px 12px;background:#111318;border:1px solid var(--border);border-radius:8px;font-size:13px;word-break:break-all;">{esc_key}</code>
+                <code id="new-license-key" style="padding:8px 12px;background:rgba(5,5,7,0.85);border:1px solid var(--border);border-radius:8px;font-size:13px;word-break:break-all;">{esc_key}</code>
                 <button class="btn btn-accent" type="button" onclick="navigator.clipboard.writeText(document.getElementById('new-license-key').textContent);this.textContent='Copied!';">Copy Key</button>
               </div>
             </div>
@@ -557,11 +557,11 @@ class OwnerAdminPanel:
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;">
                 <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                   <span>Recipient / Label</span>
-                  <input class="input" type="text" name="label" required placeholder="e.g. Liberty County RP" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                  <input class="input" type="text" name="label" required placeholder="e.g. Liberty County RP" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
                 </label>
                 <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                   <span>Deployment Type</span>
-                  <select name="key_type" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                  <select name="key_type" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
                     <option value="both" selected>Both (Hosted + Self-Hosted)</option>
                     <option value="hosted">Hosted Bot Only (/activate)</option>
                     <option value="self_hosted">Self-Hosted Only (.env)</option>
@@ -569,20 +569,20 @@ class OwnerAdminPanel:
                 </label>
                 <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                   <span>Max Discord Servers</span>
-                  <input class="input" type="number" name="max_guilds" min="1" max="500" value="1" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                  <input class="input" type="number" name="max_guilds" min="1" max="500" value="1" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
                 </label>
                 <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                   <span>Max Self-Hosted Instances</span>
-                  <input class="input" type="number" name="max_instances" min="1" max="100" value="1" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                  <input class="input" type="number" name="max_instances" min="1" max="100" value="1" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
                 </label>
                 <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                   <span>Expires in Days (blank = never)</span>
-                  <input class="input" type="number" name="expires_days" min="1" max="3650" placeholder="Never" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                  <input class="input" type="number" name="expires_days" min="1" max="3650" placeholder="Never" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
                 </label>
               </div>
               <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                 <span>Notes (optional)</span>
-                <input class="input" type="text" name="notes" placeholder="Discord user, payment ref, etc." style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input class="input" type="text" name="notes" placeholder="Discord user, payment ref, etc." style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <div>
                 <div style="font-size:13px;font-weight:600;margin-bottom:8px;">Default Feature Access</div>
@@ -819,28 +819,28 @@ class OwnerAdminPanel:
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;">
               <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                 <span>Label</span>
-                <input type="text" name="label" required value="{html.escape(key_rec['label'])}" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="label" required value="{html.escape(key_rec['label'])}" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                 <span>Deployment Type</span>
-                <select name="key_type" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">{type_opts}</select>
+                <select name="key_type" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">{type_opts}</select>
               </label>
               <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                 <span>Max Servers</span>
-                <input type="number" name="max_guilds" min="1" max="500" value="{key_rec['max_guilds']}" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="number" name="max_guilds" min="1" max="500" value="{key_rec['max_guilds']}" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                 <span>Max Instances</span>
-                <input type="number" name="max_instances" min="1" max="100" value="{key_rec['max_instances']}" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="number" name="max_instances" min="1" max="100" value="{key_rec['max_instances']}" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                 <span>Set Expiration (days from now; blank = never)</span>
-                <input type="number" name="expires_days" min="1" max="3650" value="{remaining_days}" placeholder="Never" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="number" name="expires_days" min="1" max="3650" value="{remaining_days}" placeholder="Never" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
             </div>
             <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
               <span>Notes</span>
-              <input type="text" name="notes" value="{html.escape(key_rec['notes'])}" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+              <input type="text" name="notes" value="{html.escape(key_rec['notes'])}" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
             </label>
             <div>
               <div style="font-size:13px;font-weight:600;margin-bottom:8px;">Default Feature Toggles (inherited by all servers on this key)</div>
@@ -855,8 +855,8 @@ class OwnerAdminPanel:
             <h3 style="margin:0;">Bound Discord Servers</h3>
             <form method="post" action="/admin/keys/{kid}/bind-guild" style="display:flex;gap:8px;flex-wrap:wrap;">
               <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
-              <input type="text" name="guild_id" required placeholder="Discord Server ID" style="padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-size:13px;">
-              <input type="text" name="guild_name" placeholder="Server Name (optional)" style="padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-size:13px;">
+              <input type="text" name="guild_id" required placeholder="Discord Server ID" style="padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);font-size:13px;">
+              <input type="text" name="guild_name" placeholder="Server Name (optional)" style="padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);font-size:13px;">
               <button class="btn btn-ghost" type="submit" style="padding:7px 12px;font-size:13px;">+ Pre-Bind Server</button>
             </form>
           </div>
@@ -1234,7 +1234,7 @@ class OwnerAdminPanel:
                         <div style="font-weight:600;font-size:14px;">{html.escape(FEATURE_LABELS[feat])}</div>
                         <div class="muted" style="font-size:12px;">Key default: {inherited_txt}</div>
                       </div>
-                      <select name="feat_{feat}" style="padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-size:13px;">
+                      <select name="feat_{feat}" style="padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);font-size:13px;">
                         <option value="inherit" {"selected" if cur is None else ""}>Inherit ({inherited_txt})</option>
                         <option value="on" {"selected" if cur is True else ""}>Force Enable</option>
                         <option value="off" {"selected" if cur is False else ""}>Force Disable</option>
@@ -1304,7 +1304,7 @@ class OwnerAdminPanel:
             </p>
             <form method="post" action="/admin/servers/{html.escape(guild_id)}/erlc-command" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
               <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
-              <input type="text" name="command" required placeholder=":h Your in-game command..." style="flex:1;min-width:260px;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:monospace;font-size:14px;">
+              <input type="text" name="command" required placeholder=":h Your in-game command..." style="flex:1;min-width:260px;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);font-family:monospace;font-size:14px;">
               <button class="btn btn-accent" type="submit">⚡ Send In-Game Command</button>
             </form>
             """
@@ -1361,7 +1361,7 @@ class OwnerAdminPanel:
         <div class="card" style="margin-bottom:20px;">
           <h3 style="margin:0 0 10px;">🔐 ER:LC API Credentials (Encrypted at Rest)</h3>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;">
-            <div style="background:#111318;border:1px solid var(--border);border-radius:10px;padding:12px;">
+            <div style="background:rgba(5,5,7,0.85);border:1px solid var(--border);border-radius:10px;padding:12px;">
               <div class="muted" style="font-size:12px;margin-bottom:6px;">Server-Key</div>
               <code id="cred-srv" data-masked="{masked_srv}" data-raw="{raw_srv_attr}" data-shown="0" style="word-break:break-all;">{masked_srv}</code>
               <div style="margin-top:8px;display:flex;gap:8px;">
@@ -1369,7 +1369,7 @@ class OwnerAdminPanel:
                 <button class="btn btn-ghost" style="padding:4px 10px;font-size:12px;" type="button" onclick="navigator.clipboard.writeText(document.getElementById('cred-srv').dataset.raw||'');this.textContent='Copied!';">Copy</button>
               </div>
             </div>
-            <div style="background:#111318;border:1px solid var(--border);border-radius:10px;padding:12px;">
+            <div style="background:rgba(5,5,7,0.85);border:1px solid var(--border);border-radius:10px;padding:12px;">
               <div class="muted" style="font-size:12px;margin-bottom:6px;">Authorization Token</div>
               <code id="cred-auth" data-masked="{masked_auth}" data-raw="{raw_auth_attr}" data-shown="0" style="word-break:break-all;">{masked_auth}</code>
               <div style="margin-top:8px;display:flex;gap:8px;">
@@ -1386,55 +1386,55 @@ class OwnerAdminPanel:
             <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Server Name</span>
-                <input type="text" name="server_name" value="{html.escape(cfg_obj.server_name or '')}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="server_name" value="{html.escape(cfg_obj.server_name or '')}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>ER:LC Server-Key (leave blank to keep existing)</span>
-                <input type="password" name="server_key" placeholder="Keep current" autocomplete="new-password" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="password" name="server_key" placeholder="Keep current" autocomplete="new-password" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>ER:LC Authorization (leave blank to keep existing)</span>
-                <input type="password" name="authorization" placeholder="Keep current" autocomplete="new-password" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="password" name="authorization" placeholder="Keep current" autocomplete="new-password" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Vote Threshold</span>
-                <input type="number" name="vote_threshold" min="1" max="100" value="{cfg_obj.vote_threshold}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="number" name="vote_threshold" min="1" max="100" value="{cfg_obj.vote_threshold}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Allowed Staff Role IDs (CSV)</span>
-                <input type="text" name="allowed_role_ids" value="{','.join(str(x) for x in cfg_obj.allowed_role_ids)}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="allowed_role_ids" value="{','.join(str(x) for x in cfg_obj.allowed_role_ids)}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Ping Role IDs (CSV)</span>
-                <input type="text" name="ping_role_ids" value="{','.join(str(x) for x in cfg_obj.ping_role_ids)}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="ping_role_ids" value="{','.join(str(x) for x in cfg_obj.ping_role_ids)}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>DJ Role IDs (CSV)</span>
-                <input type="text" name="dj_role_ids" value="{','.join(str(x) for x in cfg_obj.dj_role_ids)}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="dj_role_ids" value="{','.join(str(x) for x in cfg_obj.dj_role_ids)}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Command Channel IDs (CSV)</span>
-                <input type="text" name="command_channel_ids" value="{','.join(str(x) for x in cfg_obj.command_channel_ids)}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="command_channel_ids" value="{','.join(str(x) for x in cfg_obj.command_channel_ids)}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Status Channel ID</span>
-                <input type="text" name="status_channel_id" value="{cfg_obj.status_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="status_channel_id" value="{cfg_obj.status_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Log Channel ID</span>
-                <input type="text" name="log_channel_id" value="{cfg_obj.log_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="log_channel_id" value="{cfg_obj.log_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>ER:LC Feed Channel ID</span>
-                <input type="text" name="erlc_log_channel_id" value="{cfg_obj.erlc_log_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="erlc_log_channel_id" value="{cfg_obj.erlc_log_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Staff Promotions Channel ID</span>
-                <input type="text" name="staff_promotions_channel_id" value="{cfg_obj.staff_promotions_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="staff_promotions_channel_id" value="{cfg_obj.staff_promotions_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Staff Infractions &amp; Demotions Channel ID</span>
-                <input type="text" name="staff_infractions_channel_id" value="{cfg_obj.staff_infractions_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="staff_infractions_channel_id" value="{cfg_obj.staff_infractions_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Feedback Channel ID</span>
-                <input type="text" name="feedback_channel_id" value="{cfg_obj.feedback_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="feedback_channel_id" value="{cfg_obj.feedback_channel_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Ticket Category ID</span>
-                <input type="text" name="ticket_category_id" value="{cfg_obj.ticket_category_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="ticket_category_id" value="{cfg_obj.ticket_category_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Mod Scene Lobby VC ID</span>
-                <input type="text" name="mod_scene_lobby_vc_id" value="{cfg_obj.mod_scene_lobby_vc_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="mod_scene_lobby_vc_id" value="{cfg_obj.mod_scene_lobby_vc_id or ''}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;"><span>Bot Nickname</span>
-                <input type="text" name="bot_nickname" value="{html.escape(cfg_obj.bot_nickname or '')}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="text" name="bot_nickname" value="{html.escape(cfg_obj.bot_nickname or '')}" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
             </div>
             <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
@@ -1448,7 +1448,7 @@ class OwnerAdminPanel:
             <summary style="cursor:pointer;font-weight:700;font-size:14px;">📄 Full Raw guilds.json Editor (All Fields)</summary>
             <form method="post" action="/admin/servers/{html.escape(guild_id)}/config-json" style="margin-top:10px;display:flex;flex-direction:column;gap:10px;">
               <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
-              <textarea name="config_json" rows="18" style="width:100%;font-family:monospace;font-size:12px;padding:12px;border-radius:10px;border:1px solid var(--border);background:#111318;color:var(--text);">{html.escape(full_json)}</textarea>
+              <textarea name="config_json" rows="18" style="width:100%;font-family:monospace;font-size:12px;padding:12px;border-radius:10px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">{html.escape(full_json)}</textarea>
               <div><button class="btn btn-accent" type="submit">Save Raw JSON Config</button></div>
             </form>
           </details>
@@ -1834,11 +1834,11 @@ class OwnerAdminPanel:
                     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;">
                       <label style="display:flex;flex-direction:column;gap:5px;font-size:13px;">
                         <span>Update Title / Version</span>
-                        <input type="text" name="title" required maxlength="180" value="{html.escape(d['title'])}" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                        <input type="text" name="title" required maxlength="180" value="{html.escape(d['title'])}" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
                       </label>
                       <label style="display:flex;flex-direction:column;gap:5px;font-size:13px;">
                         <span>Target Audience (when approving)</span>
-                        <select name="scope" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                        <select name="scope" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
                           <option value="licensed" {sel_lic}>✅ Licensed / Active Server Owners ({len(licensed_targets)})</option>
                           <option value="all" {sel_all}>🌐 All Hosted Server Owners ({len(all_targets)})</option>
                         </select>
@@ -1846,15 +1846,15 @@ class OwnerAdminPanel:
                     </div>
                     <label style="display:flex;flex-direction:column;gap:5px;font-size:13px;">
                       <span>Quick Preview / What's New</span>
-                      <textarea name="preview" required rows="5" maxlength="3000" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:inherit;font-size:13px;">{html.escape(d['preview'])}</textarea>
+                      <textarea name="preview" required rows="5" maxlength="3000" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);font-family:inherit;font-size:13px;">{html.escape(d['preview'])}</textarea>
                     </label>
                     <label style="display:flex;flex-direction:column;gap:5px;font-size:13px;">
                       <span>Action Required in <code>/setup</code> or Elsewhere (optional)</span>
-                      <textarea name="action_required" rows="3" maxlength="1000" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:inherit;font-size:13px;">{html.escape(d['action_required'])}</textarea>
+                      <textarea name="action_required" rows="3" maxlength="1000" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);font-family:inherit;font-size:13px;">{html.escape(d['action_required'])}</textarea>
                     </label>
                     <label style="display:flex;flex-direction:column;gap:5px;font-size:13px;">
                       <span>Changelog / Release URL (optional)</span>
-                      <input type="url" name="changelog_url" value="{html.escape(d['changelog_url'])}" placeholder="https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                      <input type="url" name="changelog_url" value="{html.escape(d['changelog_url'])}" placeholder="https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
                     </label>
                     <div style="display:flex;gap:10px;flex-wrap:wrap;">
                       <button class="btn btn-accent" type="submit" name="mode" value="publish" onclick="return confirm('Approve and send this update notice to all selected server owners?');">✅ Approve &amp; Publish</button>
@@ -1912,11 +1912,11 @@ class OwnerAdminPanel:
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;">
                 <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                   <span>Update Title / Version</span>
-                  <input type="text" name="title" required maxlength="180" placeholder="e.g. v{html.escape(__version__)} — Live ER:LC Feeds &amp; Dashboard Upgrades" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                  <input type="text" name="title" required maxlength="180" placeholder="e.g. v{html.escape(__version__)} — Live ER:LC Feeds &amp; Dashboard Upgrades" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
                 </label>
                 <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                   <span>Recipients</span>
-                  <select name="scope" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                  <select name="scope" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
                     <option value="owner_test" selected>🧪 Test Send to Me Only (Preview DM)</option>
                     <option value="licensed">✅ Licensed / Active Server Owners ({len(licensed_targets)})</option>
                     <option value="all">🌐 All Hosted Server Owners ({len(all_targets)})</option>
@@ -1925,15 +1925,15 @@ class OwnerAdminPanel:
               </div>
               <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                 <span>Quick Preview / What's New</span>
-                <textarea name="preview" required rows="5" maxlength="3000" placeholder="• Added live ER:LC join/kill/modcall log feeds&#10;• Upgraded music player with loop modes &amp; DJ roles&#10;• New web dashboard settings editor" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:inherit;font-size:13px;"></textarea>
+                <textarea name="preview" required rows="5" maxlength="3000" placeholder="• Added live ER:LC join/kill/modcall log feeds&#10;• Upgraded music player with loop modes &amp; DJ roles&#10;• New web dashboard settings editor" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);font-family:inherit;font-size:13px;"></textarea>
               </label>
               <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                 <span>Action Required in <code>/setup</code> or Elsewhere (optional)</span>
-                <textarea name="action_required" rows="4" maxlength="1000" placeholder="• Run /setup → Music &amp; Logs to select your ER:LC log channel and feeds&#10;• Run /customize to update your ticket banner (optional)" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);font-family:inherit;font-size:13px;"></textarea>
+                <textarea name="action_required" rows="4" maxlength="1000" placeholder="• Run /setup → Music &amp; Logs to select your ER:LC log channel and feeds&#10;• Run /customize to update your ticket banner (optional)" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);font-family:inherit;font-size:13px;"></textarea>
               </label>
               <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
                 <span>Changelog / Release URL (optional)</span>
-                <input type="url" name="changelog_url" placeholder="https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#111318;color:var(--text);">
+                <input type="url" name="changelog_url" placeholder="https://github.com/Joeysamf/Joeysamf.dev.Discord.Bot/releases" style="padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(5,5,7,0.85);color:var(--text);">
               </label>
               <div>
                 <button class="btn btn-accent" type="submit" onclick="var sel=this.form.scope.value;if(sel!=='owner_test'){{return confirm('Send this update DM to all selected server owners?');}}return true;">📢 Send Update Notice</button>

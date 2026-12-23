@@ -882,14 +882,12 @@ def test_on_guild_join_sends_welcome_dm_to_server_owner(tmp_path: Path) -> None:
         assert "Liberty RP" in (embed.title or "")
         field_text = "\n".join(f"{f.name} {f.value}" for f in embed.fields)
         assert "/setup" in field_text
-        assert "/customize" in field_text
         assert "/activate" in field_text
-        assert "Joeysamf" in field_text
-        assert "https://discord.com/users/855200534004891698" in field_text
+        assert "/setup/999111" in field_text
 
         buttons = [c for c in view.children if isinstance(c, discord.ui.Button)]
         assert len(buttons) == 1
-        assert buttons[0].url == "https://discord.com/users/855200534004891698"
+        assert buttons[0].url is not None and buttons[0].url.endswith("/setup/999111")
 
         # Fallback to fetch_user when guild.owner is None, and swallow Forbidden cleanly
         fetched_owner = SimpleNamespace(

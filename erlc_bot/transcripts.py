@@ -820,6 +820,18 @@ def render_transcript_html(
     .attachment-link {{ color: var(--link); text-decoration: none; font-size: 14px; }}
     .attachment-link:hover {{ text-decoration: underline; }}
     .empty-state {{ padding: 32px; text-align: center; color: var(--muted); }}
+    @media (max-width: 640px) {{
+      .wrap {{ padding: 14px 10px 36px; }}
+      .topbar {{ flex-wrap: wrap; gap: 8px; }}
+      .topbar a {{ font-size: 13px; padding: 6px 10px; }}
+      .header-card {{ padding: 14px; }}
+      .header-title h1 {{ font-size: 17px; word-break: break-word; }}
+      .meta-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; font-size: 12.5px; }}
+      .msg {{ gap: 10px; padding: 10px 12px; }}
+      .avatar {{ width: 34px; height: 34px; }}
+      .attachment-img {{ max-width: 100%; height: auto; }}
+      .embed-card {{ max-width: 100%; padding: 10px 12px; }}
+    }}
   </style>
 </head>
 <body>

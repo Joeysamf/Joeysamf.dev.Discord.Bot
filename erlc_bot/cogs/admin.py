@@ -1,4 +1,4 @@
-"""Admin & moderation utility commands (/setup, /customize, /upload, /purge, /activate, /license)."""
+"""Admin & moderation utility commands (/setup, /upload, /purge, /activate, /license)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from erlc_bot.permissions import is_erlc_mod, is_mod_manager
 from erlc_bot.uploads import save_uploaded_attachment
 from erlc_bot.utils import is_bot_owner
 from erlc_bot.views import (
-    CustomizeHubView,
     V4SetupFlowView,
     apply_uploaded_image_to_config,
     get_upload_public_base_url,
@@ -80,35 +79,6 @@ def register_admin_commands(bot: ErlcBot) -> None:
         await interaction.response.send_message(
             wizard.build_prompt(),
             view=wizard,
-            ephemeral=True,
-        )
-
-    @bot.tree.command(
-        name="customize",
-        description="Customize bot name/avatar, vote threshold, banners, tickets, schedule, and footer",
-    )
-    @app_commands.guild_only()
-    async def customize_cmd(interaction: discord.Interaction) -> None:
-        assert interaction.guild is not None
-        config = bot.config_store.get(interaction.guild.id)
-        if not config:
-            await interaction.response.send_message(
-                "Run `/setup` first before customizing cards.",
-                ephemeral=True,
-            )
-            return
-        if not is_mod_manager(interaction.user, config, bot):
-            await interaction.response.send_message(
-                "You need **Manage Server** permission or a **Mod Manager** role to customize ER:LC cards.",
-                ephemeral=True,
-            )
-            return
-
-        hub = CustomizeHubView(bot, interaction.guild.id, interaction.user.id, config)
-        await interaction.response.send_message(
-            f"Current `/ssv` vote threshold: **{config.vote_threshold} votes**.\n"
-            "Choose what you'd like to customize:",
-            view=hub,
             ephemeral=True,
         )
 

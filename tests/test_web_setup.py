@@ -177,7 +177,11 @@ def test_web_setup_auth_permissions_and_csrf(tmp_path: Path, monkeypatch) -> Non
     monkeypatch.setenv("ERLC_GLOBAL_AUTHORIZATION", "global-auth-secret")
 
     async def _run() -> None:
-        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        bot = ErlcBot(
+            config_path=tmp_path / "guilds.json",
+            enable_dashboard=False,
+            license_mode="server",
+        )
         guild, refs = _make_guild(7001)
         bot.get_guild = MagicMock(side_effect=lambda gid: guild if gid == 7001 else None)  # type: ignore[method-assign]
         bot.config_store.set(
@@ -295,7 +299,11 @@ def test_web_setup_apply_uploads_and_erlc_test(tmp_path: Path, monkeypatch) -> N
     monkeypatch.setenv("ERLC_GLOBAL_AUTHORIZATION", "global-auth-xyz")
 
     async def _run() -> None:
-        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        bot = ErlcBot(
+            config_path=tmp_path / "guilds.json",
+            enable_dashboard=False,
+            license_mode="server",
+        )
         bot.erlc.validate_credentials = AsyncMock(  # type: ignore[method-assign]
             return_value=(True, {"Name": "Liberty RP", "CurrentPlayers": 12, "MaxPlayers": 40, "JoinKey": "LIB123"})
         )
@@ -441,7 +449,11 @@ def test_per_ticket_type_discord_categories(tmp_path: Path, monkeypatch) -> None
     monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
 
     async def _run() -> None:
-        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        bot = ErlcBot(
+            config_path=tmp_path / "guilds.json",
+            enable_dashboard=False,
+            license_mode="server",
+        )
         guild, refs = _make_guild(7001)
         ia_cat = _make_channel(505, "IA Tickets", discord.ChannelType.category)
         custom_cat = _make_channel(506, "Appeals", discord.ChannelType.category)
@@ -545,7 +557,11 @@ def test_web_setup_auto_posts_and_auto_updates_ticket_and_feedback_embeds(
     monkeypatch.setenv("DASHBOARD_BASE_URL", "https://bot.joeysamf.dev")
 
     async def _run() -> None:
-        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        bot = ErlcBot(
+            config_path=tmp_path / "guilds.json",
+            enable_dashboard=False,
+            license_mode="server",
+        )
         guild, refs = _make_guild(7001)
 
         ticket_ch = refs["text_ch"]
@@ -641,6 +657,127 @@ def test_web_setup_auto_posts_and_auto_updates_ticket_and_feedback_embeds(
             after_guild = SimpleNamespace(id=7001, name="New Name", icon=None)
             await bot.on_guild_update(before_guild, after_guild)  # type: ignore[arg-type]
             assert feedback_partial.edit.await_count == 2
+
+        await bot.close()
+
+    asyncio.run(_run())
+
+
+def test_web_setup_auto_generates_license_and_activates_guild(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("LICENSE_SERVER_MODE", "1")
+    monkeypatch.setenv("LICENSE_ENFORCEMENT", "1")
+    monkeypatch.setenv("LICENSE_ALLOW_UNENCRYPTED_SNAPSHOTS", "1")
+    monkeypatch.delenv("LICENSE_EXEMPT_GUILD_IDS", raising=False)
+
+    async def _run() -> None:
+        bot = ErlcBot(
+            config_path=tmp_path / "guilds.json",
+            enable_dashboard=False,
+            license_mode="server",
+        )
+        guild, _ = _make_guild(7001)
+        bot.get_guild = lambda gid: guild if gid == 7001 else None  # type: ignore[method-assign]
+        bot.refresh_guild_embeds = AsyncMock()  # type: ignore[method-assign]
+
+        # Initially unactivated, but /setup is allowed so the server can onboard itself.
+        assert bot.license.is_server is True
+        assert bot.license.check_guild_access(7001).allowed is False
+        assert bot.license.can_run_setup(7001) is True
+
+        server = TicketDashboardServer(bot, uploads_dir=tmp_path / "uploads")
+        adm_cookie, adm_csrf = _make_session(server, 1001, "ServerAdmin")
+
+        async with TestClient(TestServer(server.app)) as client:
+            # 1. Completing setup auto-generates a license key and activates the guild
+            r1 = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                json={
+                    "config": {
+                        "enabled_features": ["erlc", "tickets"],
+                        "mod_role_ids": ["101"],
+                    }
+                },
+            )
+            assert r1.status == 200
+            d1 = await r1.json()
+            assert d1["ok"] is True
+            assert "license" in d1["applied"]
+            assert d1["license"] is not None
+            assert d1["license"]["auto_activated"] is True
+            assert d1["license"]["key"].startswith("erlc_live_")
+            assert bot.license.check_guild_access(7001).allowed is True
+            assert len(bot.db.list_license_keys()) == 1
+
+            # 2. Saving setup again does not create duplicate keys
+            r2 = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                json={"config": {"enabled_features": ["erlc", "tickets"]}},
+            )
+            assert r2.status == 200
+            d2 = await r2.json()
+            assert d2["license"] is None
+            assert len(bot.db.list_license_keys()) == 1
+
+            # 3. If owner suspends the key, setup cannot bypass suspension or mint a new key
+            key_id = bot.db.list_license_keys()[0]["id"]
+            assert bot.license.authority is not None
+            bot.license.authority.set_key_status(key_id, "suspended", actor="owner:1")
+            assert bot.license.check_guild_access(7001).allowed is False
+            assert bot.license.can_run_setup(7001) is False
+
+            r3 = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                json={"config": {"enabled_features": ["erlc"]}},
+            )
+            assert r3.status == 200
+            d3 = await r3.json()
+            assert d3["license"] is None
+            assert bot.license.check_guild_access(7001).allowed is False
+            assert len(bot.db.list_license_keys()) == 1
+
+            # 4. Removing the bot while suspended does NOT delete the suspended key
+            await bot.on_guild_remove(guild)
+            assert len(bot.db.list_license_keys()) == 1
+            assert bot.license.check_guild_access(7001).allowed is False
+
+            # 5. Removing the bot with an active auto-generated key deletes the key without blacklisting
+            bot.license.authority.set_key_status(key_id, "active", actor="owner:1")
+            assert bot.license.check_guild_access(7001).allowed is True
+            await bot.on_guild_remove(guild)
+            assert len(bot.db.list_license_keys()) == 0
+            assert bot.db.get_license_guild("7001") is None
+            # Re-inviting later allows /setup again and mints a fresh key (not blacklisted)
+            assert bot.license.can_run_setup(7001) is True
+            r4 = await client.post(
+                "/api/setup/7001/apply",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+                headers={"X-CSRF-Token": adm_csrf},
+                json={"config": {"enabled_features": ["erlc"]}},
+            )
+            assert r4.status == 200
+            d4 = await r4.json()
+            assert d4["license"] is not None
+            assert d4["license"]["auto_activated"] is True
+            assert bot.license.check_guild_access(7001).allowed is True
+
+            # 6. Removing the bot with a manual owner-created key leaves the manual key intact
+            manual_rec, _ = bot.license.authority.create_key(
+                label="VIP Manual Key", created_by=1, key_type="hosted"
+            )
+            bot.license.authority.bind_guild_by_license_id(
+                manual_rec["id"], guild_id=8888, guild_name="VIP Server"
+            )
+            vip_guild = SimpleNamespace(id=8888, name="VIP Server")
+            await bot.on_guild_remove(vip_guild)  # type: ignore[arg-type]
+            assert bot.db.get_license_key_by_id(manual_rec["id"]) is not None
 
         await bot.close()
 

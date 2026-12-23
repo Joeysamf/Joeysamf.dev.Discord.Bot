@@ -35,9 +35,11 @@ from erlc_bot.emojis import em, load_application_emojis
 from erlc_bot.erlc_api import ErlcClient
 from erlc_bot.erlc_logs import poll_guild_erlc_logs
 from erlc_bot.feedback import (
+    PANEL_TITLE as FEEDBACK_PANEL_TITLE,
     SpamReportButton,
     build_staff_group,
     post_or_update_feedback_panel,
+    sticky_repost_feedback_panel,
 )
 from erlc_bot.licensing import (
     EXEMPT_COMMANDS,
@@ -127,6 +129,9 @@ class LicensedCommandTree(app_commands.CommandTree):
             license_gate.record_usage(guild.id, qualified)
             return True
 
+        if top_name == "setup" and license_gate.can_run_setup(guild.id):
+            return True
+
         feature = feature_for_command(top_name)
         decision = license_gate.check_guild_access(guild.id, feature=feature)
         if not decision.allowed:
@@ -190,6 +195,8 @@ class ErlcBot(commands.Bot):
         self.mod_scenes = ModSceneManager(self)
         self.dashboard = TicketDashboardServer(self) if enable_dashboard else None
         self.session_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._feedback_sticky_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._feedback_sticky_posting: set[int] = set()
         self.command_delete_delay: float = COMMAND_DELETE_DELAY_SECONDS
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._commands_registered: bool = False
@@ -344,6 +351,11 @@ class ErlcBot(commands.Bot):
                 "Soft-deleted configuration for guild %s (recoverable for 7 days if re-invited).",
                 guild.id,
             )
+        if await self.license.handle_guild_remove(guild.id):
+            logger.info(
+                "Removed auto-generated license key for guild %s after bot removal (server not blacklisted).",
+                guild.id,
+            )
 
     def _resolve_owner_contact(self) -> tuple[int, str]:
         owner_name = (
@@ -359,8 +371,9 @@ class ErlcBot(commands.Bot):
     def _build_guild_welcome_dm(
         self, guild: discord.Guild
     ) -> tuple[discord.Embed, discord.ui.View]:
-        owner_id, owner_name = self._resolve_owner_contact()
-        dm_url = f"https://discord.com/users/{owner_id}"
+        from erlc_bot.web_setup import build_setup_url
+
+        setup_url = build_setup_url(guild.id)
         guild_name = getattr(guild, "name", "your server")
         bot_name = getattr(getattr(self, "user", None), "display_name", None) or "Joeysamf.dev"
 
@@ -388,29 +401,29 @@ class ErlcBot(commands.Bot):
         embed.add_field(
             name="🚀 Quick Start Commands",
             value=(
-                "1️⃣ **`/activate <key>`** — Activate your server with a license key.\n"
-                "2️⃣ **`/setup`** — Connect your ER:LC API keys and pick staff/DJ/ticket roles, channels, and live log feeds.\n"
-                "3️⃣ **`/customize`** — Personalize the bot's server nickname & avatar, session banners, vote threshold, schedule, footer, and ticket panel."
+                "1️⃣ **`/setup`** — Open the web setup page to connect ER:LC, pick roles/channels/panels, and automatically generate & activate your server's license key.\n"
+                "2️⃣ **`/activate <key>`** — Optional if you already have a manual license key."
             ),
             inline=False,
         )
         embed.add_field(
-            name="🔑 Get a License Key",
+            name="⚙️ Set Up & Activate Your Server",
             value=(
-                f"To unlock commands in **{guild_name}**, DM **{owner_name}** (<@{owner_id}>) to get a license key:\n"
-                f"👉 **[Message {owner_name} on Discord]({dm_url})**"
+                f"Finish configuring **{guild_name}** on the web setup page to automatically generate "
+                "a license key and activate the bot:\n"
+                f"👉 **[Open the Setup Page]({setup_url})**"
             ),
             inline=False,
         )
-        embed.set_footer(text=f"{bot_name} • Click the button below to message {owner_name}")
+        embed.set_footer(text=f"{bot_name} • Click the button below to open the setup page")
 
         view = discord.ui.View()
         view.add_item(
             discord.ui.Button(
-                label=f"DM {owner_name} for a License Key",
+                label="Open Setup Page",
                 style=discord.ButtonStyle.link,
-                url=dm_url,
-                emoji="🔑",
+                url=setup_url,
+                emoji="⚙️",
             )
         )
         return embed, view
@@ -601,6 +614,29 @@ class ErlcBot(commands.Bot):
             )
 
     async def on_message(self, message: discord.Message) -> None:
+        if message.guild is not None:
+            cfg = self.config_store.get(message.guild.id)
+            if (
+                cfg is not None
+                and cfg.feedback_panel_channel_id is not None
+                and getattr(message.channel, "id", None) == cfg.feedback_panel_channel_id
+                and message.guild.id not in self._feedback_sticky_posting
+                and getattr(message, "id", None) != cfg.feedback_panel_message_id
+            ):
+                bot_user_id = getattr(getattr(self, "user", None), "id", None)
+                is_own_panel = (
+                    bot_user_id is not None
+                    and getattr(message.author, "id", None) == bot_user_id
+                    and any(
+                        getattr(e, "title", None) == FEEDBACK_PANEL_TITLE
+                        for e in (getattr(message, "embeds", None) or ())
+                    )
+                )
+                if not is_own_panel:
+                    await self.repost_sticky_feedback_panel(
+                        message.guild.id, cfg, channel=message.channel
+                    )
+
         if message.author.bot or message.guild is None:
             return
         if not message.content.startswith(";"):
@@ -1090,6 +1126,46 @@ class ErlcBot(commands.Bot):
         if config.feedback_panel_message_id != prev_msg_id:
             await self.config_store.save_async(guild_id)
         return msg is not None
+
+    async def repost_sticky_feedback_panel(
+        self,
+        guild_id: int,
+        config: GuildConfig | None = None,
+        *,
+        channel: discord.abc.Messageable | None = None,
+    ) -> discord.Message | None:
+        """Keep the Staff Feedback embed as the most recent message in its channel."""
+        cfg = config if config is not None else self.config_store.get(guild_id)
+        if cfg is None or not cfg.feedback_panel_channel_id:
+            return None
+        if not self.license.check_guild_access(guild_id, feature="feedback").allowed:
+            return None
+        guild = self.get_guild(guild_id)
+        if guild is None:
+            return None
+
+        lock = self._feedback_sticky_locks[guild_id]
+        async with lock:
+            latest_cfg = self.config_store.get(guild_id) or cfg
+            if not latest_cfg.feedback_panel_channel_id:
+                return None
+            self._feedback_sticky_posting.add(guild_id)
+            try:
+                msg = await sticky_repost_feedback_panel(
+                    guild, latest_cfg, channel=channel
+                )
+            except discord.HTTPException as exc:
+                logger.warning(
+                    "Sticky Staff Feedback panel repost failed for guild %s: %s",
+                    guild_id,
+                    exc,
+                )
+                return None
+            finally:
+                self._feedback_sticky_posting.discard(guild_id)
+            if msg is not None:
+                await self.config_store.save_async(guild_id)
+            return msg
 
     async def refresh_guild_embeds(
         self,

@@ -304,7 +304,7 @@
           roleField('mod_role_ids', 'Mod roles'), userField('mod_user_ids', 'Mod members')),
         tier('t2', 'Tier 2', 'Admins', ['Run every in-game ER:LC command', 'Includes bans and shutdowns'],
           roleField('admin_role_ids', 'Admin roles'), userField('admin_user_ids', 'Admin members')),
-        tier('t3', 'Tier 3', 'Mod Managers', ['Use /setup, /customize, /upload', 'Ticket panels, sessions, staff & auto-roles', 'Manage this setup page'],
+        tier('t3', 'Tier 3', 'Mod Managers', ['Use /setup, /upload', 'Ticket panels, sessions, staff & auto-roles', 'Manage this setup page'],
           roleField('mod_manager_role_ids', 'Mod Manager roles', null, { disabled: locked }),
           userField('mod_manager_user_ids', 'Mod Manager members', null, { disabled: locked }),
           locked ? h('div', { class: 'alert warn', text: 'Only members with Manage Server can change Mod Managers.' }) : null)));
@@ -609,9 +609,31 @@
     const d = S.done; $('#navBar').hidden = true;
     $('#stepper').querySelectorAll('.step').forEach((el) => el.classList.add('done'));
     $('#progressBar').style.width = '100%'; $('#progressPct').textContent = '100%';
+    const lic = d.license && d.license.auto_activated && d.license.key ? d.license : null;
+    const licBox = lic ? h('div', {
+      class: 'alert ok',
+      style: { maxWidth: '560px', margin: '18px auto', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '8px' },
+    },
+      h('div', { style: { fontWeight: '650' }, text: '🔑 License auto-generated & bot activated!' }),
+      h('div', { class: 'muted', style: { fontSize: '13px' }, text: 'Your server has been automatically activated with a dedicated license key. Save a copy for your records:' }),
+      h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+        h('code', { style: { flex: '1', padding: '7px 10px', borderRadius: '8px', background: 'rgba(0,0,0,0.35)', wordBreak: 'break-all', fontSize: '12px' }, text: lic.key }),
+        h('button', {
+          class: 'btn',
+          type: 'button',
+          text: 'Copy key',
+          onclick: () => {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(lic.key).then(() => toast('License key copied!', 'ok')).catch(() => {});
+            }
+          },
+        }),
+      ),
+    ) : null;
     $('#card').replaceChildren(h('div', { class: 'success' },
       h('div', { class: 'big', text: '✓' }), h('h1', { text: 'Your server is set up!' }),
-      h('p', { class: 'muted', text: 'Live cards, panels and channels have been updated.' }),
+      h('p', { class: 'muted', text: lic ? 'Your license is active and live cards, panels and channels have been updated.' : 'Live cards, panels and channels have been updated.' }),
+      licBox,
       d.warnings && d.warnings.length ? h('div', { style: { textAlign: 'left', maxWidth: '560px', margin: '18px auto' } }, d.warnings.map((w) => h('div', { class: 'alert warn', text: w }))) : null,
       h('div', { class: 'alert info', style: { maxWidth: '560px', margin: '18px auto', textAlign: 'left' }, text: 'Next in Discord: your configured embeds have been posted automatically — use /ssv or /ss when you are ready to host a session.' }),
       h('div', { style: { display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap', marginTop: '10px' } },

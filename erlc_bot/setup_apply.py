@@ -97,6 +97,7 @@ class ApplyResult:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     applied: list[str] = field(default_factory=list)
+    license: dict[str, Any] | None = None
 
 
 def to_id(value: object) -> int | None:
@@ -192,6 +193,7 @@ async def apply_setup_payload(
     actor_label: str,
     can_edit_privileged: bool,
     post_reaction_panel: bool = False,
+    actor_user_id: int = 0,
 ) -> ApplyResult:
     """Validate ``payload`` against ``guild`` and persist it. Never raises on bad input."""
     result = ApplyResult(ok=False)
@@ -440,6 +442,22 @@ async def apply_setup_payload(
     await bot.config_store.set_async(guild.id, config)
     result.config = config
     result.applied.append("config")
+
+    # Auto-generate a license key and activate this server if not yet provisioned.
+    license_gate = getattr(bot, "license", None)
+    if license_gate is not None and hasattr(license_gate, "auto_activate_guild_on_setup"):
+        try:
+            auto_lic = await license_gate.auto_activate_guild_on_setup(
+                guild, actor_user_id=actor_user_id
+            )
+            if auto_lic is not None:
+                result.license = auto_lic
+                result.applied.append("license")
+        except Exception as exc:
+            logger.warning("Auto-license provisioning failed for guild %s: %s", guild.id, exc)
+            warnings.append(
+                "Setup saved, but automatic license activation failed — please contact the bot owner."
+            )
 
     # Bot nickname (best effort).
     if me is not None and "bot_nickname" in payload:

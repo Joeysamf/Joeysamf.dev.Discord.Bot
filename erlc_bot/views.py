@@ -3464,7 +3464,7 @@ class V4SetupFlowView(ui.View):
                 "Configure who can moderate ER:LC and manage this bot:\n"
                 f"• **Tier 1 — Mods** (mod-level in-game commands only; no ban/shutdown): {_format_role_mentions(self.mod_role_ids)}\n"
                 f"• **Tier 2 — Admins** (all ER:LC in-game commands): {_format_role_mentions(self.admin_role_ids)}\n"
-                f"• **Tier 3 — Mod Managers (Roles)** (`/setup`, `/customize`, `/upload`, sessions, staff mgmt, autoroles): {_format_role_mentions(self.mod_manager_role_ids)}\n"
+                f"• **Tier 3 — Mod Managers (Roles)** (`/setup`, `/upload`, sessions, staff mgmt, autoroles): {_format_role_mentions(self.mod_manager_role_ids)}\n"
                 f"• **Tier 3 — Mod Managers (Specific Users):** {_format_user_mentions(self.mod_manager_user_ids)}"
             )
 
@@ -3813,7 +3813,7 @@ class V4SetupFlowView(ui.View):
         self.add_item(admin_select)
 
         mgr_role_select: ui.RoleSelect[V4SetupFlowView] = ui.RoleSelect(
-            placeholder="Tier 3 — Mod Manager Roles (/setup, /customize, sessions, etc.)",
+            placeholder="Tier 3 — Mod Manager Roles (/setup, sessions, etc.)",
             min_values=0,
             max_values=10,
             default_values=_role_defaults(self.mod_manager_role_ids),

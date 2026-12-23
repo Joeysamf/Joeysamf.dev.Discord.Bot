@@ -374,6 +374,7 @@ class WebSetup:
             actor_label=f"{access.session.username} ({access.session.user_id})",
             can_edit_privileged=access.privileged,
             post_reaction_panel=bool(body.get("post_reaction_panel")),
+            actor_user_id=access.session.user_id,
         )
         if not result.ok:
             return web.json_response(
@@ -386,6 +387,7 @@ class WebSetup:
                 "warnings": result.warnings,
                 "applied": result.applied,
                 "config": config_to_web(result.config),
+                "license": result.license,
             }
         )
 

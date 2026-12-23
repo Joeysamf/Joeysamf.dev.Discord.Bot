@@ -465,3 +465,84 @@ def test_tree_and_dynamic_item_registration_and_http_error(tmp_path: Path) -> No
 
     asyncio.run(_run())
 
+
+def test_sticky_feedback_embed_reposts_on_new_messages(tmp_path: Path) -> None:
+    from erlc_bot.feedback import PANEL_TITLE, sticky_repost_feedback_panel
+    from erlc_bot.main import ErlcBot
+
+    async def _run() -> None:
+        panel_channel = _make_text_channel(channel_id=777)
+        deleted_ids: list[int] = []
+
+        def _get_partial(mid: int) -> SimpleNamespace:
+            async def _del() -> None:
+                deleted_ids.append(mid)
+
+            return SimpleNamespace(id=mid, delete=AsyncMock(side_effect=_del))
+
+        panel_channel.get_partial_message = MagicMock(side_effect=_get_partial)
+        next_ids = iter([1001, 1002, 1003])
+        panel_channel.send = AsyncMock(
+            side_effect=lambda **kwargs: SimpleNamespace(id=next(next_ids))
+        )
+
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        cfg = GuildConfig(
+            allowed_role_ids=[10],
+            feedback_panel_channel_id=777,
+            feedback_panel_message_id=900,
+        )
+        bot.config_store.set(42, cfg)
+        guild = _make_guild(guild_id=42, channels={777: panel_channel})
+        bot.get_guild = lambda gid: guild if gid == 42 else None  # type: ignore[method-assign]
+
+        # 1. Direct sticky repost deletes old message (900) and posts fresh one (1001)
+        sent = await sticky_repost_feedback_panel(guild, cfg, channel=panel_channel)
+        assert sent is not None and sent.id == 1001
+        assert deleted_ids == [900]
+        assert cfg.feedback_panel_message_id == 1001
+
+        # 2. Regular user message in the feedback panel channel triggers sticky repost (deletes 1001, posts 1002)
+        user_msg = SimpleNamespace(
+            id=50001,
+            guild=guild,
+            channel=panel_channel,
+            author=SimpleNamespace(id=300, bot=False),
+            content="Great staff team!",
+            embeds=[],
+        )
+        await bot.on_message(user_msg)  # type: ignore[arg-type]
+        assert deleted_ids == [900, 1001]
+        assert cfg.feedback_panel_message_id == 1002
+
+        # 3. Message with the current sticky message ID does NOT re-trigger (no infinite loop)
+        self_msg = SimpleNamespace(
+            id=1002,
+            guild=guild,
+            channel=panel_channel,
+            author=SimpleNamespace(id=999, bot=True),
+            content="",
+            embeds=[discord.Embed(title=PANEL_TITLE)],
+        )
+        await bot.on_message(self_msg)  # type: ignore[arg-type]
+        assert cfg.feedback_panel_message_id == 1002
+        assert panel_channel.send.await_count == 2
+
+        # 4. Message in a different channel does NOT trigger sticky repost
+        other_channel = _make_text_channel(channel_id=888)
+        other_msg = SimpleNamespace(
+            id=50002,
+            guild=guild,
+            channel=other_channel,
+            author=SimpleNamespace(id=300, bot=False),
+            content="Hello in general",
+            embeds=[],
+        )
+        await bot.on_message(other_msg)  # type: ignore[arg-type]
+        assert cfg.feedback_panel_message_id == 1002
+        assert panel_channel.send.await_count == 2
+
+        await bot.close()
+
+    asyncio.run(_run())
+
