@@ -23,3 +23,9 @@ Whenever you push commits to GitHub for this repository:
 1. Run `ruff check erlc_bot tests`, `mypy erlc_bot`, and `pytest -q` locally before pushing.
 2. After `git push`, check the resulting GitHub Actions workflow run via `https://api.github.com/repos/Joeysamf/Vector/actions/runs?per_page=1` until `status == "completed"`.
 3. If `conclusion != "success"`, inspect the failing job/step, fix the issue, re-push, and verify the new CI run passes before finishing.
+
+# Ask Before Pushing Code Updates
+
+Whenever the user asks you to update code in this repository (and has not already asked you to push):
+
+1. After finishing and verifying the requested code changes, always ask the user at the end of your reply whether they want you to push the updates to GitHub.

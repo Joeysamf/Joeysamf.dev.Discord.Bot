@@ -782,3 +782,55 @@ def test_web_setup_auto_generates_license_and_activates_guild(
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_web_setup_banner_maker_assets_and_bootstrap(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://vector.joeysamf.dev")
+
+    async def _run() -> None:
+        bot = ErlcBot(
+            config_path=tmp_path / "guilds.json",
+            enable_dashboard=False,
+            license_mode="disabled",
+        )
+        guild, _refs = _make_guild(7001)
+        bot.get_guild = MagicMock(side_effect=lambda gid: guild if gid == 7001 else None)  # type: ignore[method-assign]
+        server = TicketDashboardServer(bot, uploads_dir=tmp_path / "uploads")
+        adm_cookie, _adm_csrf = _make_session(server, user_id=1001, name="ServerAdmin")
+
+        async with TestClient(TestServer(server.app)) as client:
+            r_boot = await client.get(
+                "/api/setup/7001/bootstrap",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+            )
+            assert r_boot.status == 200
+            boot = await r_boot.json()
+            bgs = boot["banner_backgrounds"]
+            assert len(bgs) == 4
+            assert [bg["id"] for bg in bgs] == [
+                "banner_bg_1",
+                "banner_bg_2",
+                "banner_bg_3",
+                "banner_bg_4",
+            ]
+            for bg in bgs:
+                r_img = await client.get(bg["url"])
+                assert r_img.status == 200
+                assert r_img.content_type == "image/png"
+                raw = await r_img.read()
+                assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+
+            r_bad = await client.get("/static/setup/banners/unknown.png")
+            assert r_bad.status == 404
+
+            r_js = await client.get("/static/setup/setup.js")
+            assert r_js.status == 200
+            js_text = await r_js.text()
+            assert "openBannerMaker" in js_text
+            assert "Auto-fill all" in js_text
+            assert "BANNER_STYLES" in js_text
+            assert "bm-font-menu" in js_text
+
+        await bot.close()
+
+    asyncio.run(_run())

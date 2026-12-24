@@ -35,6 +35,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).resolve().parent / "web" / "setup"
+BANNER_ASSETS_DIR = Path(__file__).resolve().parent / "assets" / "banners"
+BANNER_BACKGROUNDS: tuple[dict[str, str], ...] = (
+    {"id": "banner_bg_1", "file": "banner_bg_1.png", "label": "City Park"},
+    {"id": "banner_bg_2", "file": "banner_bg_2.png", "label": "Night Highway"},
+    {"id": "banner_bg_3", "file": "banner_bg_3.png", "label": "Royal Scoops"},
+    {"id": "banner_bg_4", "file": "banner_bg_4.png", "label": "Bayside Pier"},
+)
+_BANNER_BACKGROUND_FILES: dict[str, str] = {
+    item["file"]: "image/png" for item in BANNER_BACKGROUNDS
+}
 STATIC_FILES: dict[str, str] = {
     "setup.css": "text/css; charset=utf-8",
     "setup.js": "application/javascript; charset=utf-8",
@@ -118,6 +128,7 @@ class WebSetup:
     def register(self, app: web.Application) -> None:
         app.router.add_get("/setup/{guild_id}", self.handle_page)
         app.router.add_get("/static/setup/{name}", self.handle_static)
+        app.router.add_get("/static/setup/banners/{name}", self.handle_banner_asset)
         app.router.add_get("/api/setup/{guild_id}/bootstrap", self.handle_bootstrap)
         app.router.add_get("/api/setup/{guild_id}/members", self.handle_members)
         app.router.add_post("/api/setup/{guild_id}/apply", self.handle_apply)
@@ -212,6 +223,22 @@ class WebSetup:
         return web.Response(
             body=path.read_bytes(),
             headers={"Content-Type": content_type, "Cache-Control": "no-cache"},
+        )
+
+    async def handle_banner_asset(self, request: web.Request) -> web.StreamResponse:
+        name = request.match_info["name"]
+        content_type = _BANNER_BACKGROUND_FILES.get(name)
+        if content_type is None:
+            raise web.HTTPNotFound()
+        path = BANNER_ASSETS_DIR / name
+        if not path.is_file():
+            raise web.HTTPNotFound()
+        return web.Response(
+            body=path.read_bytes(),
+            headers={
+                "Content-Type": content_type,
+                "Cache-Control": "public, max-age=86400",
+            },
         )
 
     # --------------------------------------------------------------- bootstrap
@@ -319,6 +346,15 @@ class WebSetup:
             "uses_global_authorization": bool(get_global_erlc_authorization()),
             "features": features,
             "upload_slots": list(ALLOWED_UPLOAD_SLOTS),
+            "banner_backgrounds": [
+                {
+                    "id": item["id"],
+                    "label": item["label"],
+                    "url": f"/static/setup/banners/{item['file']}",
+                }
+                for item in BANNER_BACKGROUNDS
+                if (BANNER_ASSETS_DIR / item["file"]).is_file()
+            ],
             "config": config_to_web(config),
             "channels": self._channels(guild),
             "roles": self._roles(guild),

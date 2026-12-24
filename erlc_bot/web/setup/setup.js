@@ -55,22 +55,69 @@
     shutdown_banner: 'shutdown_banner_url', reminder_banner: 'reminder_banner_url',
     ticket_banner: 'ticket_banner_url', ticket_logo: 'ticket_logo_url', bot_avatar: 'bot_avatar_url',
   };
+  const BANNER_SLOTS = [
+    { slot: 'status_banner', name: 'Session Status', label: 'Live status banner' },
+    { slot: 'vote_banner', name: 'Session Vote', label: 'Session vote banner' },
+    { slot: 'session_banner', name: 'Session Startup', label: 'Session startup banner' },
+    { slot: 'shutdown_banner', name: 'Session Shutdown', label: 'Shutdown banner' },
+    { slot: 'reminder_banner', name: 'Session Reminder', label: 'SSU reminder banner' },
+    { slot: 'ticket_banner', name: 'Support Tickets', label: 'Ticket panel banner' },
+  ];
+  const BANNER_BY_SLOT = Object.fromEntries(BANNER_SLOTS.map((b) => [b.slot, b]));
+  const BANNER_FONTS = [
+    { family: 'Montserrat', tag: 'Bold Modern', weight: '800' },
+    { family: 'Bebas Neue', tag: 'Tall Impact', weight: '400' },
+    { family: 'Anton', tag: 'Heavy Poster', weight: '400' },
+    { family: 'Oswald', tag: 'Condensed Display', weight: '700' },
+    { family: 'Rajdhani', tag: 'Tactical RP', weight: '700' },
+    { family: 'Russo One', tag: 'Bold Arcade', weight: '400' },
+    { family: 'Orbitron', tag: 'Futuristic', weight: '800' },
+    { family: 'Cinzel', tag: 'Regal Engraved', weight: '800' },
+    { family: 'Inter', tag: 'Clean Minimal', weight: '800' },
+    { family: 'Playfair Display', tag: 'Classic Serif', weight: '800' },
+  ];
+  const BANNER_STYLES = [
+    { id: 'classic', label: 'Classic Center', desc: 'Centered · Hairline frame' },
+    { id: 'tactical', label: 'Tactical Left', desc: 'Left-aligned · Corner brackets' },
+    { id: 'cinema', label: 'Cinema Lower', desc: 'Bottom bar · Top & bottom trim' },
+    { id: 'spotlight', label: 'Spotlight Card', desc: 'Right card · Glowing rounded frame' },
+  ];
+  const BANNER_COLORS = [
+    { hex: '#FFFFFF', name: 'White' },
+    { hex: '#38BDF8', name: 'Sky Blue' },
+    { hex: '#FACC15', name: 'Gold' },
+    { hex: '#4ADE80', name: 'Emerald' },
+    { hex: '#F87171', name: 'Crimson' },
+    { hex: '#C084FC', name: 'Violet' },
+    { hex: '#FB923C', name: 'Orange' },
+    { hex: '#E4E4E7', name: 'Silver' },
+  ];
+  const BANNER_WIDTH = 2000;
+  const BANNER_HEIGHT = 600;
+  const bgImageCache = new Map();
   const DEFAULT_TICKETS = [
-    { key: 'general', short_slug: 'general', label: 'General Support', emoji: '🏠',
+    {
+      key: 'general', short_slug: 'general', label: 'General Support', emoji: '🏠',
       description: 'For in-game issues, general questions, or Discord help, and to **report players or members**.',
-      select_description: 'In-game issues, general questions, Discord help, or reports', roleField: 'ticket_general_role_ids', catField: 'ticket_general_category_id' },
-    { key: 'internal_affairs', short_slug: 'ia', label: 'Internal Affairs Support', emoji: '🔨',
+      select_description: 'In-game issues, general questions, Discord help, or reports', roleField: 'ticket_general_role_ids', catField: 'ticket_general_category_id'
+    },
+    {
+      key: 'internal_affairs', short_slug: 'ia', label: 'Internal Affairs Support', emoji: '🔨',
       description: 'For staff reports, inquiries in-game when a higher rank is needed.',
-      select_description: 'Staff reports or inquiries requiring a higher rank', roleField: 'ticket_ia_role_ids', catField: 'ticket_ia_category_id' },
-    { key: 'executive', short_slug: 'exec', label: 'Executive Support', emoji: '🛒',
+      select_description: 'Staff reports or inquiries requiring a higher rank', roleField: 'ticket_ia_role_ids', catField: 'ticket_ia_category_id'
+    },
+    {
+      key: 'executive', short_slug: 'exec', label: 'Executive Support', emoji: '🛒',
       description: 'For store issues, senior high rank + report, purchases, perks, or affiliations.',
-      select_description: 'Store issues, SHR+ reports, purchases, perks, or affiliations', roleField: 'ticket_executive_role_ids', catField: 'ticket_executive_category_id' },
+      select_description: 'Store issues, SHR+ reports, purchases, perks, or affiliations', roleField: 'ticket_executive_role_ids', catField: 'ticket_executive_category_id'
+    },
   ];
 
   const S = {
     boot: null, cfg: null, csrf: '', steps: [], index: 0, visited: new Set(),
     secrets: { server_key: '', authorization: '' }, postPanel: true,
     users: {}, saving: false, done: null, errors: [],
+    bannerMaker: { serverName: '', bgId: '', font: 'Montserrat', style: 'classic', color: '#FFFFFF', applyAll: false },
   };
 
   /* ------------------------------------------------------------ option sources */
@@ -139,8 +186,10 @@
       let lastGroup = null; const frag = [];
       items.slice(0, 250).forEach((o, i) => {
         if (o.group && o.group !== lastGroup) { frag.push(h('div', { class: 'group', text: o.group })); lastGroup = o.group; }
-        frag.push(h('button', { type: 'button', class: `opt${i === focusIdx ? ' focus' : ''}${o.disabled ? ' disabled' : ''}`, 'data-i': i,
-          onmousedown: (e) => { e.preventDefault(); if (!o.disabled) pick(o.id); } },
+        frag.push(h('button', {
+          type: 'button', class: `opt${i === focusIdx ? ' focus' : ''}${o.disabled ? ' disabled' : ''}`, 'data-i': i,
+          onmousedown: (e) => { e.preventDefault(); if (!o.disabled) pick(o.id); }
+        },
           o.avatar ? h('img', { src: o.avatar, alt: '', style: { width: '20px', height: '20px', borderRadius: '50%' } })
             : o.color ? h('span', { class: 'rdot', style: { background: o.color, width: '10px', height: '10px', borderRadius: '50%' } })
               : h('span', { class: 'k', text: o.icon || '' }),
@@ -185,12 +234,16 @@
   const section = (title, ...kids) => h('div', { class: 'section' }, title ? h('h3', { class: 'section-title', text: title }) : null, ...kids);
 
   function textInput(key, { placeholder = '', max, type = 'text', transform } = {}) {
-    return h('input', { type, placeholder, maxlength: max, value: S.cfg[key] ?? '', autocomplete: 'off',
-      oninput: (e) => { S.cfg[key] = transform ? transform(e.target.value) : e.target.value; touch(); } });
+    return h('input', {
+      type, placeholder, maxlength: max, value: S.cfg[key] ?? '', autocomplete: 'off',
+      oninput: (e) => { S.cfg[key] = transform ? transform(e.target.value) : e.target.value; touch(); }
+    });
   }
   function textArea(key, { placeholder = '', max = 1000, rows = 4, onchange } = {}) {
-    return h('textarea', { placeholder, maxlength: max, rows, value: S.cfg[key] ?? '',
-      oninput: (e) => { S.cfg[key] = e.target.value; touch(); if (onchange) onchange(); } });
+    return h('textarea', {
+      placeholder, maxlength: max, rows, value: S.cfg[key] ?? '',
+      oninput: (e) => { S.cfg[key] = e.target.value; touch(); if (onchange) onchange(); }
+    });
   }
   function toggle(key, title, desc) {
     return h('div', { class: 'toggle-row' },
@@ -217,11 +270,604 @@
     }), hint);
   }
 
+  /* -------------------------------------------------------------- banner maker */
+  function loadBgImage(url) {
+    if (bgImageCache.has(url)) return bgImageCache.get(url);
+    const p = new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Could not load background image.'));
+      img.src = url;
+    });
+    bgImageCache.set(url, p);
+    return p;
+  }
+
+  async function ensureBannerFont(family) {
+    const meta = BANNER_FONTS.find((f) => f.family === family) || BANNER_FONTS[0];
+    if (document.fonts && document.fonts.load) {
+      try {
+        await document.fonts.load(`${meta.weight} 96px "${meta.family}"`);
+      } catch (_) { /* fallback to system font */ }
+    }
+    return meta;
+  }
+
+  function fitFontSize(ctx, text, fontWeight, fontFamily, maxPx, minPx, maxWidth) {
+    let size = maxPx;
+    while (size > minPx) {
+      ctx.font = `${fontWeight} ${size}px "${fontFamily}", sans-serif`;
+      if (ctx.measureText(text).width <= maxWidth) break;
+      size -= 4;
+    }
+    return size;
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function drawBannerToCanvas(canvas, { bgImg, serverName, bannerName, fontMeta, styleId, color }) {
+    const W = BANNER_WIDTH;
+    const H = BANNER_HEIGHT;
+    if (canvas.width !== W) canvas.width = W;
+    if (canvas.height !== H) canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, W, H);
+
+    // Cover-fit background image
+    if (bgImg) {
+      const scale = Math.max(W / bgImg.naturalWidth, H / bgImg.naturalHeight);
+      const dw = bgImg.naturalWidth * scale;
+      const dh = bgImg.naturalHeight * scale;
+      ctx.drawImage(bgImg, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    } else {
+      ctx.fillStyle = '#111118';
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    const accent = color || '#FFFFFF';
+    const line1 = (serverName || '').trim() || (S.boot && S.boot.guild && S.boot.guild.name) || 'My Server';
+    const line2 = bannerName || 'Server Banner';
+    const isTall = fontMeta.family === 'Bebas Neue';
+    const style = styleId || 'classic';
+
+    const drawText = (text, x, y, fontSize, align = 'center') => {
+      ctx.save();
+      ctx.textAlign = align;
+      ctx.textBaseline = 'middle';
+      ctx.font = `${fontMeta.weight} ${fontSize}px "${fontMeta.family}", sans-serif`;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.8)';
+      ctx.shadowBlur = 24;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 6;
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = Math.max(5, Math.round(fontSize * 0.065));
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.52)';
+      ctx.strokeText(text, x, y);
+      ctx.fillStyle = accent;
+      ctx.fillText(text, x, y);
+      ctx.restore();
+    };
+
+    if (style === 'tactical') {
+      // Left-to-right gradient scrim so left text pops while right scenery stays vivid
+      const hGrad = ctx.createLinearGradient(0, 0, W, 0);
+      hGrad.addColorStop(0, 'rgba(6, 6, 12, 0.82)');
+      hGrad.addColorStop(0.55, 'rgba(6, 6, 12, 0.48)');
+      hGrad.addColorStop(1, 'rgba(6, 6, 12, 0.14)');
+      ctx.fillStyle = hGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      // Sharp L-shaped tactical corner brackets
+      const pad = 34;
+      const len = 76;
+      ctx.save();
+      ctx.strokeStyle = accent;
+      ctx.globalAlpha = 0.88;
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'square';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+      ctx.shadowBlur = 12;
+      const corners = [
+        [pad, pad + len, pad, pad, pad + len, pad],
+        [W - pad - len, pad, W - pad, pad, W - pad, pad + len],
+        [pad, H - pad - len, pad, H - pad, pad + len, H - pad],
+        [W - pad - len, H - pad, W - pad, H - pad, W - pad, H - pad - len],
+      ];
+      corners.forEach(([x1, y1, cx, cy, x2, y2]) => {
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(cx, cy);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      });
+      ctx.restore();
+
+      const maxW = W * 0.68;
+      const size1 = fitFontSize(ctx, line1, fontMeta.weight, fontMeta.family, isTall ? 148 : 112, 50, maxW);
+      const size2 = fitFontSize(ctx, line2, fontMeta.weight, fontMeta.family, isTall ? 84 : 62, 36, maxW);
+      const textX = 156;
+      const gap = 28;
+      const blockH = size1 + gap + size2;
+      const topY = (H - blockH) / 2;
+
+      // Vertical accent bar next to left-aligned text
+      ctx.save();
+      ctx.fillStyle = accent;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+      ctx.shadowBlur = 14;
+      roundRectPath(ctx, 114, topY - 12, 12, blockH + 24, 6);
+      ctx.fill();
+      ctx.restore();
+
+      drawText(line1, textX, topY + size1 * 0.5, size1, 'left');
+      drawText(line2, textX, topY + size1 + gap + size2 * 0.5, size2, 'left');
+      return;
+    }
+
+    if (style === 'cinema') {
+      // Bottom-heavy cinematic gradient so top scenery stays clear
+      const bGrad = ctx.createLinearGradient(0, 0, 0, H);
+      bGrad.addColorStop(0, 'rgba(6, 6, 12, 0.22)');
+      bGrad.addColorStop(0.42, 'rgba(6, 6, 12, 0.16)');
+      bGrad.addColorStop(0.76, 'rgba(6, 6, 12, 0.72)');
+      bGrad.addColorStop(1, 'rgba(6, 6, 12, 0.90)');
+      ctx.fillStyle = bGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      // Top & bottom cinema trim bars
+      ctx.save();
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.92;
+      ctx.fillRect(0, 0, W, 14);
+      ctx.fillRect(0, H - 14, W, 14);
+      ctx.restore();
+
+      const size1 = fitFontSize(ctx, line1, fontMeta.weight, fontMeta.family, isTall ? 130 : 96, 46, W - 560);
+      const size2 = fitFontSize(ctx, line2, fontMeta.weight, fontMeta.family, isTall ? 72 : 52, 32, 620);
+
+      // Horizontal accent rule above lower-third
+      ctx.save();
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.65;
+      ctx.fillRect(80, H - 186, W - 160, 3);
+      ctx.restore();
+
+      // Server name bottom-left, banner title bottom-right
+      drawText(line1, 80, H - 102, size1, 'left');
+      drawText(line2, W - 80, H - 96, size2, 'right');
+      return;
+    }
+
+    if (style === 'spotlight') {
+      // Gentle right-weighted vignette
+      const rGrad = ctx.createLinearGradient(0, 0, W, 0);
+      rGrad.addColorStop(0, 'rgba(6, 6, 12, 0.10)');
+      rGrad.addColorStop(0.45, 'rgba(6, 6, 12, 0.34)');
+      rGrad.addColorStop(1, 'rgba(6, 6, 12, 0.62)');
+      ctx.fillStyle = rGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      // Rounded frosted-dark glass card on the right side
+      const cardW = 1040;
+      const cardH = 380;
+      const cardX = W - cardW - 72;
+      const cardY = (H - cardH) / 2;
+
+      ctx.save();
+      roundRectPath(ctx, cardX, cardY, cardW, cardH, 34);
+      ctx.fillStyle = 'rgba(8, 8, 14, 0.74)';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.62)';
+      ctx.shadowBlur = 36;
+      ctx.fill();
+      ctx.shadowColor = accent;
+      ctx.shadowBlur = 18;
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = accent;
+      ctx.globalAlpha = 0.85;
+      ctx.stroke();
+      ctx.restore();
+
+      const cx = cardX + cardW / 2;
+      const innerMaxW = cardW - 110;
+      const size1 = fitFontSize(ctx, line1, fontMeta.weight, fontMeta.family, isTall ? 132 : 98, 44, innerMaxW);
+      const size2 = fitFontSize(ctx, line2, fontMeta.weight, fontMeta.family, isTall ? 78 : 56, 32, innerMaxW);
+      const gap = 26;
+      const divH = 4;
+      const totalH = size1 + gap + divH + gap + size2;
+      const startY = cardY + (cardH - totalH) / 2;
+
+      drawText(line1, cx, startY + size1 * 0.5, size1, 'center');
+      ctx.save();
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.75;
+      ctx.fillRect(cx - 90, startY + size1 + gap, 180, divH);
+      ctx.restore();
+      drawText(line2, cx, startY + size1 + gap + divH + gap + size2 * 0.5, size2, 'center');
+      return;
+    }
+
+    // Default: 'classic' — centered layout with crisp double hairline frame
+    const vGrad = ctx.createLinearGradient(0, 0, 0, H);
+    vGrad.addColorStop(0, 'rgba(6, 6, 12, 0.34)');
+    vGrad.addColorStop(0.5, 'rgba(6, 6, 12, 0.56)');
+    vGrad.addColorStop(1, 'rgba(6, 6, 12, 0.42)');
+    ctx.fillStyle = vGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    const rGrad = ctx.createRadialGradient(W / 2, H / 2, H * 0.25, W / 2, H / 2, W * 0.65);
+    rGrad.addColorStop(0, 'rgba(0, 0, 0, 0.14)');
+    rGrad.addColorStop(1, 'rgba(0, 0, 0, 0.44)');
+    ctx.fillStyle = rGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(24, 24, W - 48, H - 48);
+    ctx.strokeStyle = accent;
+    ctx.globalAlpha = 0.28;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(38, 38, W - 76, H - 76);
+    ctx.restore();
+
+    const size1 = fitFontSize(ctx, line1, fontMeta.weight, fontMeta.family, isTall ? 156 : 122, 54, W - 220);
+    const size2 = fitFontSize(ctx, line2, fontMeta.weight, fontMeta.family, isTall ? 92 : 68, 38, W - 280);
+
+    const gap = 36;
+    const dividerH = 5;
+    const totalH = size1 + gap + dividerH + gap + size2;
+    const startY = (H - totalH) / 2;
+    const y1 = startY + size1 * 0.52;
+    const divY = startY + size1 + gap;
+    const y2 = divY + dividerH + gap + size2 * 0.48;
+
+    drawText(line1, W / 2, y1, size1, 'center');
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = accent;
+    ctx.globalAlpha = 0.85;
+    const barW = Math.min(220, Math.max(110, Math.round(size1 * 1.4)));
+    ctx.fillRect((W - barW) / 2, divY, barW, dividerH);
+    ctx.restore();
+
+    drawText(line2, W / 2, y2, size2, 'center');
+  }
+
+  function canvasToPngBlob(canvas) {
+    return new Promise((resolve, reject) => {
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('Could not export banner image.'));
+      }, 'image/png');
+    });
+  }
+
+  function openBannerMaker(slot) {
+    const bgs = (S.boot && S.boot.banner_backgrounds) || [];
+    if (!bgs.length) {
+      toast('Banner backgrounds are not available on this server.', 'bad');
+      return;
+    }
+    const slotMeta = BANNER_BY_SLOT[slot] || { slot, name: 'Banner', label: 'Banner' };
+    const bm = S.bannerMaker;
+    if (!bm.serverName) bm.serverName = S.cfg.server_name || (S.boot.guild && S.boot.guild.name) || '';
+    if (!bm.bgId || !bgs.some((b) => b.id === bm.bgId)) bm.bgId = bgs[0].id;
+    if (!bm.style || !BANNER_STYLES.some((st) => st.id === bm.style)) bm.style = 'classic';
+
+    // Preload all banner fonts so the font menu previews each typeface immediately
+    BANNER_FONTS.forEach((f) => { ensureBannerFont(f.family); });
+
+    let busy = false;
+    const canvas = h('canvas', { class: 'bm-canvas', width: BANNER_WIDTH, height: BANNER_HEIGHT });
+    const previewLabel = h('div', { class: 'hint bm-preview-caption' });
+    const progressEl = h('div', { class: 'hint bm-progress' });
+    const submitBtn = h('button', { class: 'btn btn-primary', type: 'button' });
+    const cancelBtn = h('button', { class: 'btn btn-ghost', type: 'button', text: 'Cancel' });
+
+    const updateButtonLabel = () => {
+      if (busy) return;
+      submitBtn.textContent = bm.applyAll
+        ? `Create & Fill All ${BANNER_SLOTS.length} Banners`
+        : `Create & Use ${slotMeta.name} Banner`;
+    };
+
+    const redraw = async () => {
+      const bg = bgs.find((b) => b.id === bm.bgId) || bgs[0];
+      const [bgImg, fontMeta] = await Promise.all([
+        loadBgImage(bg.url).catch(() => null),
+        ensureBannerFont(bm.font),
+      ]);
+      drawBannerToCanvas(canvas, {
+        bgImg,
+        serverName: bm.serverName,
+        bannerName: slotMeta.name,
+        fontMeta,
+        styleId: bm.style,
+        color: bm.color,
+      });
+      const shownName = (bm.serverName || '').trim() || (S.boot.guild && S.boot.guild.name) || 'My Server';
+      previewLabel.textContent = `Preview: "${shownName} — ${slotMeta.name}" (2000 × 600 PNG)`;
+    };
+
+    // Server name input
+    const nameInput = h('input', {
+      type: 'text',
+      maxlength: 48,
+      placeholder: (S.boot.guild && S.boot.guild.name) || 'Enter your server name…',
+      value: bm.serverName,
+      oninput: (e) => { bm.serverName = e.target.value; redraw(); },
+    });
+
+    // Background selector cards
+    const bgGrid = h('div', { class: 'bm-bg-grid' });
+    const bgCards = bgs.map((bg) => {
+      const btn = h('button', {
+        type: 'button',
+        class: `bm-bg-card${bg.id === bm.bgId ? ' active' : ''}`,
+        onclick: () => {
+          bm.bgId = bg.id;
+          bgCards.forEach((c) => c.classList.toggle('active', c.dataset.bgId === bg.id));
+          redraw();
+        },
+      },
+        h('img', { src: bg.url, alt: bg.label }),
+        h('span', { text: bg.label }));
+      btn.dataset.bgId = bg.id;
+      return btn;
+    });
+    bgGrid.append(...bgCards);
+
+    // Layout & border style selector (4 styles)
+    const styleGrid = h('div', { class: 'bm-style-grid' });
+    const styleCards = BANNER_STYLES.map((st) => {
+      const btn = h('button', {
+        type: 'button',
+        class: `bm-style-card${st.id === bm.style ? ' active' : ''}`,
+        onclick: () => {
+          bm.style = st.id;
+          styleCards.forEach((c) => c.classList.toggle('active', c.dataset.styleId === st.id));
+          redraw();
+        },
+      },
+        h('span', { class: `bm-style-thumb bm-st-${st.id}`, 'aria-hidden': 'true' }),
+        h('span', { class: 'bm-style-name', text: st.label }),
+        h('span', { class: 'bm-style-desc', text: st.desc }));
+      btn.dataset.styleId = st.id;
+      return btn;
+    });
+    styleGrid.append(...styleCards);
+
+    // Custom font dropdown where every font renders in its own typeface
+    const fontWrap = h('div', { class: 'bm-font-dd' });
+    const fontTriggerLabel = h('span', { class: 'bm-font-sample' });
+    const fontTriggerTag = h('span', { class: 'bm-font-tag' });
+    const fontTrigger = h('button', {
+      type: 'button',
+      class: 'bm-font-trigger',
+      'aria-haspopup': 'listbox',
+      'aria-expanded': 'false',
+    }, fontTriggerLabel, fontTriggerTag, h('span', { class: 'bm-font-caret', text: '▾' }));
+    const fontMenu = h('div', { class: 'bm-font-menu', role: 'listbox', hidden: true });
+    let fontMenuOpen = false;
+
+    const syncFontTrigger = () => {
+      const cur = BANNER_FONTS.find((f) => f.family === bm.font) || BANNER_FONTS[0];
+      fontTriggerLabel.textContent = cur.family;
+      fontTriggerLabel.style.fontFamily = `"${cur.family}", sans-serif`;
+      fontTriggerLabel.style.fontWeight = cur.weight;
+      fontTriggerTag.textContent = cur.tag;
+    };
+    const setFontMenuOpen = (open) => {
+      fontMenuOpen = open;
+      fontMenu.hidden = !open;
+      fontTrigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+      fontWrap.classList.toggle('open', open);
+    };
+    const fontOpts = BANNER_FONTS.map((f) => {
+      const opt = h('button', {
+        type: 'button',
+        role: 'option',
+        class: `bm-font-opt${f.family === bm.font ? ' active' : ''}`,
+        onclick: () => {
+          bm.font = f.family;
+          fontOpts.forEach((o) => o.classList.toggle('active', o.dataset.family === f.family));
+          syncFontTrigger();
+          setFontMenuOpen(false);
+          redraw();
+        },
+      },
+        h('span', {
+          class: 'bm-font-sample',
+          text: f.family,
+          style: { fontFamily: `"${f.family}", sans-serif`, fontWeight: f.weight },
+        }),
+        h('span', { class: 'bm-font-tag', text: f.tag }));
+      opt.dataset.family = f.family;
+      return opt;
+    });
+    fontMenu.append(...fontOpts);
+    fontTrigger.onclick = (e) => {
+      e.stopPropagation();
+      setFontMenuOpen(!fontMenuOpen);
+    };
+    syncFontTrigger();
+    fontWrap.append(fontTrigger, fontMenu);
+
+    // Color picker + preset swatches
+    const colorHex = h('span', { class: 'bm-color-hex', text: bm.color.toUpperCase() });
+    const colorInput = h('input', {
+      type: 'color',
+      class: 'bm-color-native',
+      value: bm.color,
+      oninput: (e) => {
+        bm.color = e.target.value.toUpperCase();
+        colorHex.textContent = bm.color;
+        syncSwatches();
+        redraw();
+      },
+    });
+    const swatches = BANNER_COLORS.map((c) => {
+      const sw = h('button', {
+        type: 'button',
+        class: 'bm-swatch',
+        title: c.name,
+        'aria-label': c.name,
+        style: { background: c.hex },
+        onclick: () => {
+          bm.color = c.hex;
+          colorInput.value = c.hex;
+          colorHex.textContent = c.hex;
+          syncSwatches();
+          redraw();
+        },
+      });
+      sw.dataset.hex = c.hex.toUpperCase();
+      return sw;
+    });
+    const syncSwatches = () => {
+      swatches.forEach((sw) => sw.classList.toggle('active', sw.dataset.hex === bm.color.toUpperCase()));
+    };
+    syncSwatches();
+
+    // Auto-fill all banners toggle
+    const applyAllCheckbox = h('input', {
+      type: 'checkbox',
+      checked: bm.applyAll,
+      onchange: (e) => { bm.applyAll = e.target.checked; updateButtonLabel(); },
+    });
+
+    const closeModal = () => {
+      if (busy) return;
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('click', onDocClick);
+      overlay.remove();
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        if (fontMenuOpen) setFontMenuOpen(false);
+        else closeModal();
+      }
+    };
+    const onDocClick = (e) => {
+      if (fontMenuOpen && !fontWrap.contains(e.target)) setFontMenuOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('click', onDocClick);
+
+    cancelBtn.onclick = closeModal;
+    submitBtn.onclick = async () => {
+      if (busy) return;
+      const serverName = (bm.serverName || '').trim() || (S.boot.guild && S.boot.guild.name) || 'My Server';
+      bm.serverName = serverName;
+      busy = true;
+      submitBtn.disabled = true;
+      cancelBtn.disabled = true;
+
+      const bg = bgs.find((b) => b.id === bm.bgId) || bgs[0];
+      const targets = bm.applyAll ? BANNER_SLOTS : [slotMeta];
+      try {
+        const [bgImg, fontMeta] = await Promise.all([
+          loadBgImage(bg.url),
+          ensureBannerFont(bm.font),
+        ]);
+        const workCanvas = document.createElement('canvas');
+        for (let i = 0; i < targets.length; i++) {
+          const target = targets[i];
+          progressEl.textContent = targets.length > 1
+            ? `Generating & uploading ${i + 1} / ${targets.length} (${target.name})…`
+            : `Generating & uploading ${target.name} banner…`;
+          drawBannerToCanvas(workCanvas, {
+            bgImg,
+            serverName,
+            bannerName: target.name,
+            fontMeta,
+            styleId: bm.style,
+            color: bm.color,
+          });
+          const blob = await canvasToPngBlob(workCanvas);
+          const fd = new FormData();
+          fd.append('file', blob, `${target.slot}.png`);
+          const data = await api(`/upload/${target.slot}`, { method: 'POST', body: fd });
+          S.cfg[SLOT_KEY[target.slot]] = data.url;
+        }
+        touch();
+        busy = false;
+        closeModal();
+        render();
+        toast(
+          targets.length > 1
+            ? `Created and auto-filled all ${targets.length} banners!`
+            : `${slotMeta.name} banner created & uploaded`,
+          'ok',
+        );
+      } catch (err) {
+        busy = false;
+        submitBtn.disabled = false;
+        cancelBtn.disabled = false;
+        progressEl.textContent = '';
+        updateButtonLabel();
+        toast(err.message || 'Could not generate banner.', 'bad');
+      }
+    };
+
+    const modal = h('div', { class: 'bm-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Create a Banner' },
+      h('div', { class: 'bm-head' },
+        h('div', {},
+          h('h2', { text: `Create ${slotMeta.name} Banner` }),
+          h('div', { class: 'hint', text: 'Customize your server name, background, font, and color.' })),
+        h('button', { type: 'button', class: 'bm-close', 'aria-label': 'Close', text: '×', onclick: closeModal })),
+      h('div', { class: 'bm-body' },
+        h('div', { class: 'bm-preview-wrap' }, canvas, previewLabel),
+        field('Server name', nameInput, `Shown with the banner title (e.g. "${(bm.serverName || S.boot.guild.name || 'My Server')} — ${slotMeta.name}").`),
+        field('Background', bgGrid),
+        field('Layout & border style', styleGrid),
+        h('div', { class: 'grid cols-2' },
+          field('Font', fontWrap),
+          field('Text color', h('div', { class: 'bm-color-row' },
+            h('label', { class: 'bm-color-pick', title: 'Pick any color' }, colorInput, colorHex),
+            h('div', { class: 'bm-swatches' }, swatches)))),
+        h('label', { class: 'bm-autofill' },
+          applyAllCheckbox,
+          h('div', {},
+            h('div', { style: { fontWeight: 600 }, text: `Auto-fill all ${BANNER_SLOTS.length} banners with this config` }),
+            h('div', { class: 'hint', text: 'Automatically generates Session Status, Session Vote, Session Startup, Session Shutdown, Session Reminder, and Support Tickets banners using these settings.' })))),
+      h('div', { class: 'bm-foot' },
+        progressEl,
+        h('div', { class: 'bm-foot-btns' }, cancelBtn, submitBtn)));
+
+    const overlay = h('div', {
+      class: 'bm-overlay',
+      onclick: (e) => { if (e.target === overlay) closeModal(); },
+    }, modal);
+
+    updateButtonLabel();
+    document.body.append(overlay);
+    redraw();
+    nameInput.focus();
+  }
+
   function uploader(slot, label, hint) {
     const key = SLOT_KEY[slot];
+    const isBanner = Boolean(BANNER_BY_SLOT[slot]) && Boolean((S.boot && S.boot.banner_backgrounds || []).length);
     const thumb = h('div', { class: 'thumb' });
-    const urlInput = h('input', { type: 'text', placeholder: 'or paste an image URL (https://…)', value: S.cfg[key] || '',
-      oninput: (e) => { S.cfg[key] = e.target.value.trim() || null; paint(); touch(); } });
+    const urlInput = h('input', {
+      type: 'text', placeholder: 'or paste an image URL (https://…)', value: S.cfg[key] || '',
+      oninput: (e) => { S.cfg[key] = e.target.value.trim() || null; paint(); touch(); }
+    });
     const fileInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp', hidden: true });
     const box = h('div', { class: 'upload' });
     const status = h('div', { class: 'hint' });
@@ -249,8 +895,10 @@
     box.append(thumb, h('div', { class: 'u-main' },
       h('div', { class: 'u-title', text: label }),
       hint ? h('div', { class: 'hint', text: hint }) : null,
+      isBanner ? h('div', { class: 'hint u-choice-hint', text: 'Create a custom banner or upload your own image.' }) : null,
       h('div', { class: 'u-actions' },
-        h('button', { class: 'btn btn-sm', type: 'button', text: 'Upload image', onclick: () => fileInput.click() }),
+        isBanner ? h('button', { class: 'btn btn-sm btn-primary', type: 'button', text: '✨ Create banner', onclick: () => openBannerMaker(slot) }) : null,
+        h('button', { class: 'btn btn-sm', type: 'button', text: isBanner ? 'Upload banner' : 'Upload image', onclick: () => fileInput.click() }),
         h('button', { class: 'btn btn-sm btn-ghost btn-danger', type: 'button', text: 'Remove', onclick: () => { S.cfg[key] = null; urlInput.value = ''; paint(); touch(); } })),
       urlInput, status, fileInput));
     paint();
@@ -277,13 +925,15 @@
     const grid = h('div', { class: 'feature-grid' });
     S.boot.features.forEach((f) => {
       const on = S.cfg.enabled_features.includes(f.key);
-      grid.append(h('button', { type: 'button', class: `feature${on ? ' on' : ''}`, 'aria-pressed': on,
+      grid.append(h('button', {
+        type: 'button', class: `feature${on ? ' on' : ''}`, 'aria-pressed': on,
         onclick: () => {
           const set = new Set(S.cfg.enabled_features);
           if (set.has(f.key)) set.delete(f.key); else set.add(f.key);
           S.cfg.enabled_features = FEATURE_ORDER.filter((k) => set.has(k));
           buildSteps(); touch(); render();
-        } },
+        }
+      },
         h('span', { class: 'check', text: '✓' }), h('div', { class: 'f-icon', text: f.icon }),
         h('div', { class: 'f-title', text: f.title }), h('div', { class: 'f-desc', text: f.description })));
     });
@@ -313,27 +963,33 @@
   STEP_RENDER.erlc = () => {
     const c = S.cfg; const wrap = h('div');
     const testOut = h('div', { style: { marginTop: '10px' } });
-    const keyInput = h('input', { type: 'password', autocomplete: 'off', placeholder: c.has_server_key ? '•••••••• (saved — leave blank to keep)' : 'Paste your ER:LC Server Key',
-      oninput: (e) => { S.secrets.server_key = e.target.value; touch(); } });
-    const authInput = S.boot.uses_global_authorization ? null : h('input', { type: 'password', autocomplete: 'off',
+    const keyInput = h('input', {
+      type: 'password', autocomplete: 'off', placeholder: c.has_server_key ? '•••••••• (saved — leave blank to keep)' : 'Paste your ER:LC Server Key',
+      oninput: (e) => { S.secrets.server_key = e.target.value; touch(); }
+    });
+    const authInput = S.boot.uses_global_authorization ? null : h('input', {
+      type: 'password', autocomplete: 'off',
       placeholder: c.has_authorization ? '•••••••• (saved — leave blank to keep)' : 'Paste your ER:LC Authorization Key',
-      oninput: (e) => { S.secrets.authorization = e.target.value; touch(); } });
+      oninput: (e) => { S.secrets.authorization = e.target.value; touch(); }
+    });
     wrap.append(
       section('Connection',
         h('div', { class: 'grid' },
           field('Server Key', keyInput, 'ER:LC → Server Settings → API. Stored encrypted; never shown again after saving.'),
-          authInput ? field('Authorization Key', authInput, null) : h('div', { class: 'alert ok', text: 'This bot provides the Authorization Key for you — you only need your Server Key.' })),
+          authInput ? field('Authorization Key', authInput, null) : null),
         h('div', { style: { marginTop: '12px', display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' } },
-          h('button', { class: 'btn', type: 'button', text: 'Test connection', onclick: async (e) => {
-            if (!S.secrets.server_key.trim()) { testOut.replaceChildren(h('div', { class: 'alert warn', text: 'Enter a Server Key above to test it.' })); return; }
-            e.target.disabled = true; testOut.replaceChildren(h('span', { class: 'hint', text: 'Testing…' }));
-            try {
-              const r = await api('/erlc/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ server_key: S.secrets.server_key, authorization: S.secrets.authorization }) });
-              testOut.replaceChildren(r.ok ? h('div', { class: 'alert ok', text: `Connected to "${r.server_name || 'your server'}" — ${r.players ?? '?'} / ${r.max_players ?? '?'} players online.` })
-                : h('div', { class: 'alert bad', text: `Connection failed: ${r.error}` }));
-            } catch (err) { testOut.replaceChildren(h('div', { class: 'alert bad', text: err.message })); }
-            e.target.disabled = false;
-          } }),
+          h('button', {
+            class: 'btn', type: 'button', text: 'Test connection', onclick: async (e) => {
+              if (!S.secrets.server_key.trim()) { testOut.replaceChildren(h('div', { class: 'alert warn', text: 'Enter a Server Key above to test it.' })); return; }
+              e.target.disabled = true; testOut.replaceChildren(h('span', { class: 'hint', text: 'Testing…' }));
+              try {
+                const r = await api('/erlc/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ server_key: S.secrets.server_key, authorization: S.secrets.authorization }) });
+                testOut.replaceChildren(r.ok ? h('div', { class: 'alert ok', text: `Connected to "${r.server_name || 'your server'}" — ${r.players ?? '?'} / ${r.max_players ?? '?'} players online.` })
+                  : h('div', { class: 'alert bad', text: `Connection failed: ${r.error}` }));
+              } catch (err) { testOut.replaceChildren(h('div', { class: 'alert bad', text: err.message })); }
+              e.target.disabled = false;
+            }
+          }),
           c.has_server_key ? h('span', { class: 'pill ok', text: `Saved${c.server_name ? ` · ${c.server_name}` : ''}` }) : h('span', { class: 'pill', text: 'Not connected yet' })),
         testOut),
       section('Channels', h('div', { class: 'grid cols-2' },
@@ -342,8 +998,10 @@
         channelField('erlc_log_channel_id', 'Live ER:LC feed channel', ['text', 'news'], 'Join/leave, kills, commands and mod calls stream here.'),
         field('Command channels', combo({ options: () => channelOptions(['text', 'news']), placeholder: 'Anywhere (leave empty)…', values: () => S.cfg.command_channel_ids || [], onChange: (ids) => { S.cfg.command_channel_ids = ids; touch(); } }), 'Limit where prefix commands work. Empty = everywhere.'))),
       section('Live feeds', h('div', { class: 'checks' }, [['joinlogs', 'Join / leave'], ['killlogs', 'Kill log'], ['commandlogs', 'Command log'], ['modcalls', 'Mod calls']].map(([k, label]) =>
-        h('label', { class: 'check-pill' }, h('input', { type: 'checkbox', checked: c.erlc_log_feeds.includes(k),
-          onchange: (e) => { const s = new Set(c.erlc_log_feeds); if (e.target.checked) s.add(k); else s.delete(k); c.erlc_log_feeds = [...s]; touch(); } }), label)))));
+        h('label', { class: 'check-pill' }, h('input', {
+          type: 'checkbox', checked: c.erlc_log_feeds.includes(k),
+          onchange: (e) => { const s = new Set(c.erlc_log_feeds); if (e.target.checked) s.add(k); else s.delete(k); c.erlc_log_feeds = [...s]; touch(); }
+        }), label)))));
     return wrap;
   };
 
@@ -362,8 +1020,10 @@
       uploader('reminder_banner', 'SSU reminder banner', 'Shown on /su reminder (falls back to the startup banner).'))));
 
   function seedTickets() {
-    S.cfg.ticket_categories = DEFAULT_TICKETS.map((t) => ({ key: t.key, short_slug: t.short_slug, label: t.label, emoji: t.emoji,
-      description: t.description, select_description: t.select_description, role_ids: [...(S.cfg[t.roleField] || [])], category_id: S.cfg[t.catField] || null }));
+    S.cfg.ticket_categories = DEFAULT_TICKETS.map((t) => ({
+      key: t.key, short_slug: t.short_slug, label: t.label, emoji: t.emoji,
+      description: t.description, select_description: t.select_description, role_ids: [...(S.cfg[t.roleField] || [])], category_id: S.cfg[t.catField] || null
+    }));
   }
   STEP_RENDER.tickets = () => {
     const c = S.cfg; const cats = c.ticket_categories; const wrap = h('div');
@@ -401,7 +1061,7 @@
         h('button', { class: 'btn btn-sm', type: 'button', text: '+ Add ticket type', disabled: cats.length >= 25, onclick: () => { cats.push({ key: '', short_slug: '', label: 'New ticket type', emoji: '🎫', description: '', select_description: '', role_ids: [], category_id: null }); touch(); render(); } }),
         h('button', { class: 'btn btn-sm btn-ghost btn-danger', type: 'button', text: 'Reset to defaults', onclick: () => { if (confirm('Remove your custom ticket types and use the 3 defaults?')) { c.ticket_categories = []; touch(); render(); } } }))));
     }
-    wrap.append(section('Panel images', h('div', { class: 'grid' }, uploader('ticket_banner', 'Ticket panel banner', 'Shown at the top of the ticket support embed.'), uploader('ticket_logo', 'Ticket panel bottom logo', null))),
+    wrap.append(section('Panel banner', h('div', { class: 'grid' }, uploader('ticket_banner', 'Ticket panel banner', 'Shown at the top of the ticket support embed.'))),
       h('div', { class: 'alert info', style: { marginTop: '18px' }, text: 'Your ticket embed is posted automatically to the selected channel when you save and stays updated whenever settings change.' }));
     return wrap;
   };
@@ -412,10 +1072,22 @@
     h('div', { class: 'grid cols-2' },
       channelField('staff_promotions_channel_id', 'Promotions channel', ['text', 'news']),
       channelField('staff_infractions_channel_id', 'Infractions & demotions channel', ['text', 'news'])));
-  STEP_RENDER.feedback = () => h('div', {},
-    h('div', { class: 'grid cols-2' },
-      channelField('feedback_channel_id', 'Staff feedback reviews channel', ['text', 'news'], 'Reviews from /staff feedback are posted here.'),
-      channelField('feedback_panel_channel_id', 'Staff feedback embed channel', ['text', 'news'], 'The auto-updating Staff Feedback info embed is posted here automatically when you save.')));
+  STEP_RENDER.feedback = () => {
+    const currentId = () => S.cfg.feedback_channel_id || S.cfg.feedback_panel_channel_id || null;
+    return h('div', {},
+      field('Staff feedback channel', combo({
+        options: () => channelOptions(['text', 'news']),
+        multi: false,
+        placeholder: 'Choose a channel…',
+        values: () => (currentId() ? [currentId()] : []),
+        onChange: (ids) => {
+          const id = ids[0] || null;
+          S.cfg.feedback_channel_id = id;
+          S.cfg.feedback_panel_channel_id = id;
+          touch();
+        },
+      }), 'Reviews from /staff feedback and the auto-updating Staff Feedback info embed are both posted here.'));
+  };
   STEP_RENDER.mod_scenes = () => h('div', {}, channelField('mod_scene_lobby_vc_id', 'Mod scene lobby voice channel', ['voice', 'stage'], 'Joining this channel creates a temporary private scene channel.', 'Choose a voice channel…'));
 
   STEP_RENDER.autoroles = () => {
@@ -490,7 +1162,7 @@
       if (f.key === 'welcome') ch('welcome_channel_id');
       if (f.key === 'stats_channels') { ch('member_count_channel_id'); ch('join_code_channel_id'); }
       if (f.key === 'staff_management') { ch('staff_promotions_channel_id'); ch('staff_infractions_channel_id'); }
-      if (f.key === 'feedback') { ch('feedback_channel_id'); ch('feedback_panel_channel_id'); }
+      if (f.key === 'feedback') ch(c.feedback_channel_id ? 'feedback_channel_id' : 'feedback_panel_channel_id');
       if (f.key === 'mod_scenes') ch('mod_scene_lobby_vc_id');
       if (f.key === 'music') chosen.push(`${count(c.dj_role_ids)} DJ role(s)`);
       if (f.key === 'branding') chosen.push(c.bot_nickname || 'default name');
@@ -535,8 +1207,10 @@
 
   function renderStepper() {
     const nav = $('#stepper'); nav.replaceChildren();
-    S.steps.forEach((st, i) => nav.append(h('button', { type: 'button', class: `step${i === S.index ? ' active' : ''}${S.visited.has(st.id) && i !== S.index ? ' done' : ''}`,
-      onclick: () => go(i) },
+    S.steps.forEach((st, i) => nav.append(h('button', {
+      type: 'button', class: `step${i === S.index ? ' active' : ''}${S.visited.has(st.id) && i !== S.index ? ' done' : ''}`,
+      onclick: () => go(i)
+    },
       h('span', { class: 'dot', text: S.visited.has(st.id) && i !== S.index ? '✓' : st.icon }),
       h('span', {}, h('div', { class: 'label', text: st.title }), h('div', { class: 'sub', text: st.sub })))));
     const pct = S.steps.length > 1 ? Math.round((S.index / (S.steps.length - 1)) * 100) : 0;
@@ -595,8 +1269,10 @@
     if (!S.cfg.enabled_features.length) { toast('Pick at least one feature first.', 'bad'); go(0); return; }
     S.saving = true; S.errors = []; render();
     try {
-      const data = await api('/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ config: buildPayload(), post_reaction_panel: S.postPanel }) });
+      const data = await api('/apply', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ config: buildPayload(), post_reaction_panel: S.postPanel })
+      });
       localStorage.removeItem(draftKey());
       S.done = data; S.saving = false; render();
     } catch (e) {
@@ -624,7 +1300,7 @@
           text: 'Copy key',
           onclick: () => {
             if (navigator.clipboard && navigator.clipboard.writeText) {
-              navigator.clipboard.writeText(lic.key).then(() => toast('License key copied!', 'ok')).catch(() => {});
+              navigator.clipboard.writeText(lic.key).then(() => toast('License key copied!', 'ok')).catch(() => { });
             }
           },
         }),
@@ -658,8 +1334,10 @@
     S.boot = boot; S.csrf = boot.csrf; S.cfg = boot.config;
     S.boot.features.forEach((f) => FEATURE_ORDER.push(f.key));
     Object.assign(S.users, boot.users || {});
-    Object.defineProperty(S.cfg, '__postPanel', { enumerable: false, configurable: true,
-      get: () => S.postPanel, set: (v) => { S.postPanel = !!v; } });
+    Object.defineProperty(S.cfg, '__postPanel', {
+      enumerable: false, configurable: true,
+      get: () => S.postPanel, set: (v) => { S.postPanel = !!v; }
+    });
     let hadDraft = false;
     try {
       const raw = localStorage.getItem(draftKey());
