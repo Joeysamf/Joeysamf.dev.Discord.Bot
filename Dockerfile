@@ -15,7 +15,7 @@ COPY bot.py ./
 COPY erlc_bot ./erlc_bot
 
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir .
+    && pip install --no-cache-dir -e .
 
 RUN useradd --create-home --shell /usr/sbin/nologin botuser \
     && mkdir -p /app/data/transcripts/assets \
