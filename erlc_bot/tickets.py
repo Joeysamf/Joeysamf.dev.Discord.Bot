@@ -1164,17 +1164,11 @@ class TicketCategorySelect(
 
         require_modal = getattr(config, "ticket_require_modal", True) if config is not None else True
         if require_modal:
-            linked_roblox: str | None = None
-            if db is not None:
-                link = await db.run(db.get_roblox_link, interaction.user.id)
-                if isinstance(link, dict) and link.get("roblox_username"):
-                    linked_roblox = str(link["roblox_username"])
             await interaction.response.send_modal(
                 TicketOpenModal(
                     bot,
                     self.guild_id,
                     category,
-                    default_roblox_username=linked_roblox,
                 )
             )
             return

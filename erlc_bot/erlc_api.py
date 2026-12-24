@@ -282,32 +282,6 @@ class ErlcClient:
                 logs_out[feed] = []
         return data, logs_out
 
-    async def lookup_roblox_user(self, username: str) -> tuple[int, str] | None:
-        """Resolve a Roblox username to ``(user_id, canonical_username)`` via Roblox Users API."""
-        cleaned = username.strip()
-        if not cleaned or len(cleaned) > 64:
-            return None
-        session = await self._get_session()
-        try:
-            async with session.post(
-                "https://users.roblox.com/v1/usernames/users",
-                json={"usernames": [cleaned], "excludeBannedUsers": False},
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as response:
-                if response.status != 200:
-                    return None
-                payload = await response.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
-            return None
-        rows = payload.get("data") if isinstance(payload, dict) else None
-        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
-            uid = rows[0].get("id")
-            uname = rows[0].get("name")
-            if isinstance(uid, int) and isinstance(uname, str) and uname:
-                self._remember_owner(uid, uname)
-                return uid, uname
-        return None
-
     def rate_limit_status(self) -> dict[str, Any]:
         """Return active ER:LC rate-limit backoff diagnostics for health checks."""
         now = time.monotonic()

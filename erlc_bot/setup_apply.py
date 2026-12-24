@@ -60,7 +60,6 @@ CHANNEL_FIELDS = (
     "staff_promotions_channel_id",
     "staff_infractions_channel_id",
     "staff_shifts_channel_id",
-    "bolo_channel_id",
     "reaction_role_channel_id",
     "welcome_channel_id",
     "member_count_channel_id",

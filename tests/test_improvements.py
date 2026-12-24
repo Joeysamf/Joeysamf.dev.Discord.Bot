@@ -36,9 +36,7 @@ from erlc_bot.staff_shifts import (
     format_duration_human,
 )
 from erlc_bot.tickets import (
-    TICKET_CATEGORIES,
     TicketCategorySelect,
-    TicketOpenModal,
     build_ticket_group,
     check_stale_tickets_for_guild,
     create_ticket_for_interaction,
@@ -298,34 +296,29 @@ def test_loa_request_approve_and_nick_prefix(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. ER:LC Batched Polling, BOLO Alerts, High-Risk Command Alerts, /roblox, /bolo
+# 2. ER:LC Batched Polling, High-Risk Command Alerts & Command Registration
 # ---------------------------------------------------------------------------
 
 
-def test_erlc_bolo_and_high_risk_command_alerts(tmp_path: Path) -> None:
+def test_erlc_high_risk_command_alerts(tmp_path: Path) -> None:
     async def _run() -> None:
         bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
         log_ch = MagicMock(spec=discord.TextChannel)
         log_ch.id = 800
         log_ch.send = AsyncMock()
-        bolo_ch = MagicMock(spec=discord.TextChannel)
-        bolo_ch.id = 801
-        bolo_ch.send = AsyncMock()
 
         cfg = GuildConfig(
             server_key="srv",
             authorization="auth",
             erlc_log_channel_id=800,
-            bolo_channel_id=801,
             erlc_log_feeds=["joinlogs", "commandlogs"],
         )
         bot.config_store.set(42, cfg)
-        bot.db.add_bolo(42, "BadActor99", "Repeated RDM", added_by=100)
 
         guild = SimpleNamespace(
             id=42,
             name="Metro RP",
-            get_channel=lambda cid: {800: log_ch, 801: bolo_ch}.get(cid),
+            get_channel=lambda cid: {800: log_ch}.get(cid),
         )
         bot.get_guild = MagicMock(return_value=guild)  # type: ignore[method-assign]
 
@@ -339,9 +332,9 @@ def test_erlc_bolo_and_high_risk_command_alerts(tmp_path: Path) -> None:
                 "commandlogs": [{"Player": "Mod:2", "Command": ":h welcome", "Timestamp": 1000}],
             },
         )
-        bolo_ch.send.assert_not_awaited()
+        log_ch.send.assert_not_awaited()
 
-        # Second poll sees BOLO player join AND high-risk :shutdown command
+        # Second poll sees high-risk :shutdown command
         await poll_guild_erlc_logs(
             bot,
             42,
@@ -349,7 +342,6 @@ def test_erlc_bolo_and_high_risk_command_alerts(tmp_path: Path) -> None:
             prefetched_feeds={
                 "joinlogs": [
                     {"Player": "InitUser:1", "Join": True, "Timestamp": 1000},
-                    {"Player": "BadActor99:999", "Join": True, "Timestamp": 1010},
                 ],
                 "commandlogs": [
                     {"Player": "Mod:2", "Command": ":h welcome", "Timestamp": 1000},
@@ -358,15 +350,12 @@ def test_erlc_bolo_and_high_risk_command_alerts(tmp_path: Path) -> None:
             },
         )
 
-        # Both BOLO join alert and High-Risk command alert went to bolo_ch (or log_ch)
         all_alert_embeds = [
             call.kwargs["embed"]
-            for call in (*bolo_ch.send.call_args_list, *log_ch.send.call_args_list)
+            for call in log_ch.send.call_args_list
             if "embed" in call.kwargs
         ]
         all_titles = [(e.title or "") for e in all_alert_embeds]
-        assert any("BOLO" in t for t in all_titles)
-        assert any("BadActor99" in (e.description or "") for e in all_alert_embeds)
         assert any("High-Risk" in t for t in all_titles)
 
         await bot.close()
@@ -374,7 +363,7 @@ def test_erlc_bolo_and_high_risk_command_alerts(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
-def test_erlc_commands_roblox_bolo_and_session_stats_registered(tmp_path: Path) -> None:
+def test_erlc_commands_and_session_stats_registered(tmp_path: Path) -> None:
     async def _run() -> None:
         bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
         bot._register_app_commands()
@@ -384,15 +373,8 @@ def test_erlc_commands_roblox_bolo_and_session_stats_registered(tmp_path: Path) 
         for sub in ("kick", "ban", "unban", "pm", "hint", "announce", "vehicles", "bans", "modcalls"):
             assert erlc_group.get_command(sub) is not None, f"Missing /erlc {sub}"
 
-        roblox_group = bot.tree.get_command("roblox")
-        assert isinstance(roblox_group, discord.app_commands.Group)
-        for sub in ("link", "unlink", "whois"):
-            assert roblox_group.get_command(sub) is not None, f"Missing /roblox {sub}"
-
-        bolo_group = bot.tree.get_command("bolo")
-        assert isinstance(bolo_group, discord.app_commands.Group)
-        for sub in ("add", "remove", "list"):
-            assert bolo_group.get_command(sub) is not None, f"Missing /bolo {sub}"
+        assert bot.tree.get_command("roblox") is None
+        assert bot.tree.get_command("bolo") is None
 
         su_group = bot.tree.get_command("su")
         assert isinstance(su_group, discord.app_commands.Group)
@@ -411,11 +393,11 @@ def test_erlc_commands_roblox_bolo_and_session_stats_registered(tmp_path: Path) 
 
 
 # ---------------------------------------------------------------------------
-# 3. Tickets: Blacklist, Roblox Auto-Fill, Stale Auto-Close, SLA & FTS5 Transcripts
+# 3. Tickets: Blacklist, Stale Auto-Close, SLA & FTS5 Transcripts
 # ---------------------------------------------------------------------------
 
 
-def test_ticket_blacklist_roblox_prefill_and_stale_autoclose(tmp_path: Path) -> None:
+def test_ticket_blacklist_and_stale_autoclose(tmp_path: Path) -> None:
     async def _run() -> None:
         bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
         cfg = GuildConfig(
@@ -425,16 +407,6 @@ def test_ticket_blacklist_roblox_prefill_and_stale_autoclose(tmp_path: Path) -> 
             ticket_auto_close_hours=24,
         )
         bot.config_store.set(42, cfg)
-
-        # Link Roblox account and verify TicketOpenModal prefills it
-        bot.db.set_roblox_link(5001, 77777, "LinkedOfficer")
-        modal = TicketOpenModal(
-            bot,
-            42,
-            TICKET_CATEGORIES["general"],
-            default_roblox_username="LinkedOfficer",
-        )
-        assert modal.roblox_username.default == "LinkedOfficer"
 
         # Blacklist user 5001 -> blocked from creating ticket via select OR direct helper
         bot.db.add_ticket_blacklist(42, 5001, 999, reason="Spamming tickets")

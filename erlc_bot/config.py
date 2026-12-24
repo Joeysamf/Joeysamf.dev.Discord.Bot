@@ -279,7 +279,6 @@ class GuildConfig:
     staff_infractions_channel_id: int | None = None
     staff_shifts_channel_id: int | None = None
     shift_quota_minutes: int = 240
-    bolo_channel_id: int | None = None
     ticket_auto_close_hours: int | None = None
     removed_at: float | None = None
 
@@ -400,7 +399,6 @@ class GuildConfig:
                 if (raw_quota := _as_optional_int(data.get("shift_quota_minutes"))) is not None
                 else 240
             ),
-            bolo_channel_id=_as_optional_int(data.get("bolo_channel_id")),
             ticket_auto_close_hours=(
                 raw_ac
                 if (raw_ac := _as_optional_int(data.get("ticket_auto_close_hours"))) is not None
@@ -472,7 +470,6 @@ class GuildConfig:
             "staff_promotions_channel_id": self.staff_promotions_channel_id,
             "staff_infractions_channel_id": self.staff_infractions_channel_id,
             "staff_shifts_channel_id": self.staff_shifts_channel_id,
-            "bolo_channel_id": self.bolo_channel_id,
             "ticket_auto_close_hours": self.ticket_auto_close_hours,
             "removed_at": self.removed_at,
         }

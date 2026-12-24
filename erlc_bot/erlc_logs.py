@@ -113,67 +113,35 @@ def _extract_cmd_verb(raw_cmd: str) -> str:
     return cleaned.split(None, 1)[0].lower() if cleaned else ""
 
 
-async def _maybe_post_bolo_or_risk_alert(
-    bot: ErlcBot,
-    guild: discord.Guild | None,
-    guild_id: int,
-    config: GuildConfig,
+async def _maybe_post_high_risk_alert(
     feed: str,
     entry: dict[str, Any],
-    fallback_channel: discord.TextChannel,
+    alert_channel: discord.TextChannel,
 ) -> None:
-    alert_channel = (
-        resolve_text_channel(guild, getattr(config, "bolo_channel_id", None), bot=bot)
-        or fallback_channel
-    )
+    if feed != "commandlogs":
+        return
+    raw_cmd = str(entry.get("Command") or "")
+    verb = _extract_cmd_verb(raw_cmd)
+    if verb not in HIGH_RISK_INGAME_COMMANDS:
+        return
     dt = _entry_timestamp(entry)
     ts = int(dt.timestamp())
-
-    if feed == "joinlogs" and bool(entry.get("Join", True)):
-        raw_player = str(entry.get("Player") or "").strip()
-        if not raw_player:
-            return
-        matches = await bot.db.run(bot.db.find_matching_bolos, guild_id, raw_player)
-        if not matches:
-            return
-        bolo = matches[0]
-        embed = discord.Embed(
-            title="🚨 BOLO Watchlist Alert — Flagged Player Joined",
-            description=f"{_clean_player(raw_player)} matched watchlist entry **`{bolo['identifier']}`**.",
-            colour=discord.Colour.red(),
-            timestamp=dt,
+    player = _clean_player(entry.get("Player"))
+    safe_cmd = raw_cmd.replace("`", "'")
+    embed = discord.Embed(
+        title="⚠️ High-Risk In-Game Command Alert",
+        description=f"{player} executed `{safe_cmd}`",
+        colour=discord.Colour.dark_orange(),
+        timestamp=dt,
+    )
+    embed.add_field(name="Time", value=f"<t:{ts}:F> (<t:{ts}:R>)", inline=False)
+    try:
+        await alert_channel.send(
+            embed=embed,
+            allowed_mentions=discord.AllowedMentions.none(),
         )
-        embed.add_field(name="BOLO Reason", value=str(bolo["reason"])[:500], inline=False)
-        embed.add_field(name="Added By", value=f"<@{bolo['added_by']}>", inline=True)
-        embed.add_field(name="Joined", value=f"<t:{ts}:F> (<t:{ts}:R>)", inline=True)
-        try:
-            await alert_channel.send(
-                embed=embed,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-        except discord.HTTPException:
-            pass
-    elif feed == "commandlogs" and getattr(config, "bolo_channel_id", None):
-        raw_cmd = str(entry.get("Command") or "")
-        verb = _extract_cmd_verb(raw_cmd)
-        if verb not in HIGH_RISK_INGAME_COMMANDS:
-            return
-        player = _clean_player(entry.get("Player"))
-        safe_cmd = raw_cmd.replace("`", "'")
-        embed = discord.Embed(
-            title="⚠️ High-Risk In-Game Command Alert",
-            description=f"{player} executed `{safe_cmd}`",
-            colour=discord.Colour.dark_orange(),
-            timestamp=dt,
-        )
-        embed.add_field(name="Time", value=f"<t:{ts}:F> (<t:{ts}:R>)", inline=False)
-        try:
-            await alert_channel.send(
-                embed=embed,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-        except discord.HTTPException:
-            pass
+    except discord.HTTPException:
+        pass
 
 
 async def poll_guild_erlc_logs(
@@ -253,9 +221,7 @@ async def poll_guild_erlc_logs(
                     exc,
                 )
                 break
-            await _maybe_post_bolo_or_risk_alert(
-                bot, guild, guild_id, config, feed, entry, channel
-            )
+            await _maybe_post_high_risk_alert(feed, entry, channel)
 
         await bot.db.run(bot.db.set_log_cursor, guild_id, feed, keys[-1])
 
