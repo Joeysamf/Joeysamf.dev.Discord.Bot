@@ -13,7 +13,7 @@ from discord import app_commands, ui
 
 from erlc_bot.config import GuildConfig
 from erlc_bot.emojis import btn_emoji, em
-from erlc_bot.permissions import is_mod_manager
+from erlc_bot.permissions import is_erlc_mod, is_mod_manager
 from erlc_bot.transcripts import build_transcript_url
 from erlc_bot.utils import is_bot_owner, is_valid_http_url, resolve_log_channel
 
@@ -230,7 +230,7 @@ def _is_staff_authorized(
         if cat_roles:
             return any(role.id in cat_roles for role in member.roles)
     if config is not None:
-        return config.is_authorized(member)
+        return is_erlc_mod(member, config, bot=bot) or config.is_authorized(member)
     return False
 
 
@@ -453,6 +453,17 @@ async def create_ticket_for_interaction(
         )
         return
 
+    db = getattr(bot, "db", None)
+    if db is not None and not is_bot_owner(interaction.user, bot):
+        bl_entry = await db.run(db.get_ticket_blacklist_entry, guild_id, interaction.user.id)
+        if bl_entry is not None:
+            reason_note = f" Reason: {bl_entry['reason']}" if bl_entry.get("reason") else ""
+            await interaction.response.send_message(
+                f"{em('failure', '❌')} You are currently blacklisted from opening support tickets in this server.{reason_note}",
+                ephemeral=True,
+            )
+            return
+
     await interaction.response.defer(ephemeral=True, thinking=True)
 
     guild = interaction.guild
@@ -604,7 +615,7 @@ async def claim_ticket_for_interaction(
     config = bot.config_store.get(guild_id)
     parsed_topic = parse_ticket_topic(getattr(interaction.channel, "topic", None))
     category_key = parsed_topic[1] if parsed_topic is not None else None
-    if not _is_staff_authorized(interaction.user, config, category_key=category_key):
+    if not _is_staff_authorized(interaction.user, config, category_key=category_key, bot=bot):
         await interaction.response.send_message(
             "Only authorized staff can claim tickets.",
             ephemeral=True,
@@ -657,7 +668,7 @@ def _validate_close_permission(
     owner_id, category_key = parsed
     config = bot.config_store.get(interaction.guild.id)
     is_owner = interaction.user.id == owner_id
-    is_staff = _is_staff_authorized(interaction.user, config, category_key=category_key)
+    is_staff = _is_staff_authorized(interaction.user, config, category_key=category_key, bot=bot)
     if not (is_owner or is_staff):
         return (
             False,
@@ -952,7 +963,14 @@ async def _dm_ticket_transcript(
 class TicketOpenModal(ui.Modal):
     """Pre-open intake modal collecting Roblox username, subject, and issue details."""
 
-    def __init__(self, bot: ErlcBot, guild_id: int, category: TicketCategoryInfo) -> None:
+    def __init__(
+        self,
+        bot: ErlcBot,
+        guild_id: int,
+        category: TicketCategoryInfo,
+        *,
+        default_roblox_username: str | None = None,
+    ) -> None:
         super().__init__(title=f"Open {category.label}"[:45], timeout=300)
         self.bot = bot
         self.guild_id = guild_id
@@ -961,6 +979,7 @@ class TicketOpenModal(ui.Modal):
         self.roblox_username: ui.TextInput[TicketOpenModal] = ui.TextInput(
             label="Roblox Username (if applicable)",
             placeholder="Your in-game Roblox username",
+            default=(default_roblox_username or "")[:64],
             required=False,
             max_length=64,
         )
@@ -1130,10 +1149,33 @@ class TicketCategorySelect(
             )
             return
 
+        db = getattr(bot, "db", None)
+        if db is not None and not is_bot_owner(interaction.user, bot):
+            bl_entry = await db.run(
+                db.get_ticket_blacklist_entry, self.guild_id, interaction.user.id
+            )
+            if bl_entry is not None:
+                reason_note = f" Reason: {bl_entry['reason']}" if bl_entry.get("reason") else ""
+                await interaction.response.send_message(
+                    f"{em('failure', '❌')} You are currently blacklisted from opening support tickets in this server.{reason_note}",
+                    ephemeral=True,
+                )
+                return
+
         require_modal = getattr(config, "ticket_require_modal", True) if config is not None else True
         if require_modal:
+            linked_roblox: str | None = None
+            if db is not None:
+                link = await db.run(db.get_roblox_link, interaction.user.id)
+                if isinstance(link, dict) and link.get("roblox_username"):
+                    linked_roblox = str(link["roblox_username"])
             await interaction.response.send_modal(
-                TicketOpenModal(bot, self.guild_id, category)
+                TicketOpenModal(
+                    bot,
+                    self.guild_id,
+                    category,
+                    default_roblox_username=linked_roblox,
+                )
             )
             return
 
@@ -1458,7 +1500,7 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
             )
             return
         config = bot.config_store.get(interaction.guild.id)
-        if not _is_staff_authorized(interaction.user, config, category_key=parsed[1]):
+        if not _is_staff_authorized(interaction.user, config, category_key=parsed[1], bot=bot):
             await interaction.response.send_message(
                 "Only authorized staff can add members to tickets.",
                 ephemeral=True,
@@ -1505,7 +1547,7 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
             return
         owner_id, category_key = parsed
         config = bot.config_store.get(interaction.guild.id)
-        if not _is_staff_authorized(interaction.user, config, category_key=category_key):
+        if not _is_staff_authorized(interaction.user, config, category_key=category_key, bot=bot):
             await interaction.response.send_message(
                 "Only authorized staff can remove members from tickets.",
                 ephemeral=True,
@@ -1554,7 +1596,7 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
             )
             return
         config = bot.config_store.get(interaction.guild.id)
-        if not _is_staff_authorized(interaction.user, config, category_key=parsed[1]):
+        if not _is_staff_authorized(interaction.user, config, category_key=parsed[1], bot=bot):
             await interaction.response.send_message(
                 "Only authorized staff can rename ticket channels.",
                 ephemeral=True,
@@ -1592,7 +1634,7 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
             )
             return
         config = bot.config_store.get(interaction.guild.id)
-        if not _is_staff_authorized(interaction.user, config, category_key=parsed[1]):
+        if not _is_staff_authorized(interaction.user, config, category_key=parsed[1], bot=bot):
             await interaction.response.send_message(
                 "Only authorized staff can unclaim tickets.",
                 ephemeral=True,
@@ -1638,7 +1680,7 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
             )
             return
         config = bot.config_store.get(interaction.guild.id)
-        if not _is_staff_authorized(interaction.user, config, category_key=parsed[1]):
+        if not _is_staff_authorized(interaction.user, config, category_key=parsed[1], bot=bot):
             await interaction.response.send_message(
                 "Only authorized staff can transfer tickets.",
                 ephemeral=True,
@@ -1681,7 +1723,210 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
             f"🔄 Ticket transferred to {staff_member.mention} by {interaction.user.mention}."
         )
 
+    @group.command(
+        name="panel",
+        description="Post or refresh the Components V2 Ticket Support panel in a channel (Mod Managers only)",
+    )
+    @app_commands.describe(
+        channel="Target text channel for the ticket panel (defaults to current channel)"
+    )
+    async def ticket_panel_cmd(
+        interaction: discord.Interaction,
+        channel: discord.TextChannel | None = None,
+    ) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("Use this inside a server.", ephemeral=True)
+            return
+        config = bot.config_store.get(interaction.guild.id)
+        if not _can_post_ticket_panel(interaction.user, config, bot=bot):
+            await interaction.response.send_message(
+                "Only Mod Managers or server administrators can post the ticket support panel.",
+                ephemeral=True,
+            )
+            return
+        target = channel or interaction.channel
+        if target is None or not hasattr(target, "send") or isinstance(
+            target, (discord.CategoryChannel, discord.ForumChannel)
+        ):
+            await interaction.response.send_message(
+                "Please run this in a text channel or specify a valid text channel.",
+                ephemeral=True,
+            )
+            return
+        cfg = config if config is not None else GuildConfig()
+        target_id = getattr(target, "id", None)
+        if isinstance(target_id, int) and cfg.ticket_panel_channel_id != target_id:
+            cfg.ticket_panel_channel_id = target_id
+            cfg.ticket_panel_message_id = None
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            msg = await post_or_update_ticket_panel(interaction.guild, cfg, target)
+        except discord.HTTPException:
+            await interaction.edit_original_response(
+                content="Could not post the ticket panel. Please check my channel permissions."
+            )
+            return
+        await bot.config_store.set_async(interaction.guild.id, cfg)
+        jump = getattr(msg, "jump_url", None)
+        link_txt = f" ([View Panel]({jump}))" if jump else ""
+        await interaction.edit_original_response(
+            content=f"{em('checkmark', '✅')} Ticket Support panel posted in {getattr(target, 'mention', 'the channel')}{link_txt}."
+        )
+
+    @group.command(
+        name="blacklist",
+        description="Prevent a member from opening support tickets (Mod Managers only)",
+    )
+    @app_commands.describe(
+        member="Member to blacklist from tickets",
+        reason="Optional reason for blacklisting",
+    )
+    async def ticket_blacklist_cmd(
+        interaction: discord.Interaction,
+        member: discord.Member,
+        reason: str | None = None,
+    ) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("Use this inside a server.", ephemeral=True)
+            return
+        config = bot.config_store.get(interaction.guild.id)
+        if not is_mod_manager(interaction.user, config, bot=bot):
+            await interaction.response.send_message(
+                "Only Mod Managers or server administrators can blacklist members from tickets.",
+                ephemeral=True,
+            )
+            return
+        if member.bot:
+            await interaction.response.send_message("You cannot blacklist a bot.", ephemeral=True)
+            return
+        await bot.db.run(
+            bot.db.add_ticket_blacklist,
+            interaction.guild.id,
+            member.id,
+            interaction.user.id,
+            reason=reason,
+        )
+        reason_part = f" Reason: {reason.strip()}" if reason and reason.strip() else ""
+        await interaction.response.send_message(
+            f"🚫 Blacklisted {member.mention} from opening support tickets.{reason_part}",
+            ephemeral=True,
+        )
+
+    @group.command(
+        name="unblacklist",
+        description="Remove a member from the ticket blacklist (Mod Managers only)",
+    )
+    @app_commands.describe(member="Member to unblacklist")
+    async def ticket_unblacklist_cmd(
+        interaction: discord.Interaction,
+        member: discord.Member,
+    ) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("Use this inside a server.", ephemeral=True)
+            return
+        config = bot.config_store.get(interaction.guild.id)
+        if not is_mod_manager(interaction.user, config, bot=bot):
+            await interaction.response.send_message(
+                "Only Mod Managers or server administrators can manage the ticket blacklist.",
+                ephemeral=True,
+            )
+            return
+        removed = await bot.db.run(
+            bot.db.remove_ticket_blacklist, interaction.guild.id, member.id
+        )
+        if not removed:
+            await interaction.response.send_message(
+                f"{member.mention} is not currently blacklisted from tickets.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            f"{em('checkmark', '✅')} Removed {member.mention} from the ticket blacklist.",
+            ephemeral=True,
+        )
+
     return group
+
+
+async def check_stale_tickets_for_guild(
+    bot: ErlcBot, guild: discord.Guild, config: GuildConfig
+) -> int:
+    """Close inactive open tickets when ``config.ticket_auto_close_hours`` is configured.
+
+    Returns the number of stale tickets closed.
+    """
+    hours = getattr(config, "ticket_auto_close_hours", None)
+    if not isinstance(hours, int) or hours < 1:
+        return 0
+    cutoff_ts = datetime.now(timezone.utc).timestamp() - (hours * 3600.0)
+    closed = 0
+    bot_user = getattr(bot, "user", None)
+
+    for ch in getattr(guild, "text_channels", None) or []:
+        parsed = parse_ticket_topic(getattr(ch, "topic", None))
+        if parsed is None:
+            continue
+        owner_id, category_key = parsed
+        last_activity_ts: float | None = None
+        try:
+            async for last_msg in ch.history(limit=1):
+                if isinstance(last_msg.created_at, datetime):
+                    last_activity_ts = last_msg.created_at.timestamp()
+        except discord.HTTPException:
+            continue
+        if last_activity_ts is None:
+            created = getattr(ch, "created_at", None)
+            if isinstance(created, datetime):
+                last_activity_ts = created.timestamp()
+        if last_activity_ts is None or last_activity_ts > cutoff_ts:
+            continue
+
+        category = get_guild_ticket_categories(config).get(category_key)
+        category_label = category.label if category else category_key
+        category_emoji = category.emoji if category else "🎫"
+        owner_member = guild.get_member(owner_id) if hasattr(guild, "get_member") else None
+        owner_name = (
+            str(owner_member.display_name) if owner_member is not None else f"User {owner_id}"
+        )
+        close_reason = f"Auto-closed after {hours}h of inactivity"
+        transcript_url: str | None = None
+        message_count: int | None = None
+        if bot_user is not None and getattr(bot, "transcript_store", None) is not None:
+            try:
+                transcript = await bot.transcript_store.capture_and_save(
+                    guild=guild,
+                    channel=ch,
+                    owner_id=owner_id,
+                    owner_name=owner_name,
+                    category_key=category_key,
+                    category_label=category_label,
+                    category_emoji=category_emoji,
+                    closed_by=bot_user,
+                    close_reason=close_reason,
+                )
+                transcript_url = build_transcript_url(transcript.transcript_id)
+                message_count = transcript.message_count
+            except Exception:
+                logger.exception("Failed archiving stale ticket %s in guild %s", ch.id, guild.id)
+        if bot_user is not None:
+            await _log_ticket_closure(
+                bot=bot,
+                guild=guild,
+                config=config,
+                channel_name=ch.name,
+                owner_id=owner_id,
+                category_key=category_key,
+                closed_by=bot_user,
+                transcript_url=transcript_url,
+                message_count=message_count,
+                close_reason=close_reason,
+            )
+        try:
+            await ch.delete(reason=close_reason)
+            closed += 1
+        except discord.HTTPException:
+            continue
+    return closed
 
 
 async def escalate_ticket_for_interaction(
@@ -1710,7 +1955,7 @@ async def escalate_ticket_for_interaction(
     owner_id, current_key = parsed
     guild = interaction.guild
     config = bot.config_store.get(guild.id)
-    if not _is_staff_authorized(interaction.user, config, category_key=current_key):
+    if not _is_staff_authorized(interaction.user, config, category_key=current_key, bot=bot):
         await interaction.response.send_message(
             "Only authorized staff can escalate tickets.",
             ephemeral=True,

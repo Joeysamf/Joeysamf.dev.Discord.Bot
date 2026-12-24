@@ -605,7 +605,8 @@ def test_licensing_v4_features_and_legacy_shifts_compatibility() -> None:
     assert feature_for_command("autorole") == "autoroles"
     assert feature_for_command("su") == "sessions"
     assert feature_for_command("upload") == "erlc"
-    assert feature_for_command("shift") is None
+    assert feature_for_command("shift") == "staff_management"
+    assert feature_for_command("loa") == "staff_management"
 
     # Legacy DB rows with "shifts" map cleanly to "staff_management"
     legacy = normalize_features({"shifts": False, "erlc": True})

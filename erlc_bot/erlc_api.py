@@ -248,6 +248,80 @@ class ErlcClient:
                 out[feed] = []
         return out
 
+    async def fetch_server_bundle(
+        self,
+        authorization: str,
+        server_key: str,
+        feeds: list[str] | None = None,
+    ) -> tuple[dict[str, Any] | None, dict[str, list[dict[str, Any]]]]:
+        """Fetch live status (Players + Queue) AND requested log feeds in a single ER:LC v2 request."""
+        params: dict[str, str] = {"Queue": "true", "Players": "true"}
+        active_feeds: list[str] = []
+        for feed in feeds or ():
+            mapping = FEED_PARAM_MAP.get(feed)
+            if mapping is not None:
+                params[mapping[0]] = "true"
+                active_feeds.append(feed)
+
+        ok, data = await self._get_json(
+            ERLC_SERVER_URL, authorization, server_key, params=params
+        )
+        if not ok or not isinstance(data, dict):
+            return None, {}
+
+        cred_key = (authorization, server_key)
+        self._status_cache[cred_key] = (time.monotonic(), data)
+
+        logs_out: dict[str, list[dict[str, Any]]] = {}
+        for feed in active_feeds:
+            resp_key = FEED_PARAM_MAP[feed][1]
+            raw = data.get(resp_key)
+            if isinstance(raw, list):
+                logs_out[feed] = [entry for entry in raw if isinstance(entry, dict)]
+            else:
+                logs_out[feed] = []
+        return data, logs_out
+
+    async def lookup_roblox_user(self, username: str) -> tuple[int, str] | None:
+        """Resolve a Roblox username to ``(user_id, canonical_username)`` via Roblox Users API."""
+        cleaned = username.strip()
+        if not cleaned or len(cleaned) > 64:
+            return None
+        session = await self._get_session()
+        try:
+            async with session.post(
+                "https://users.roblox.com/v1/usernames/users",
+                json={"usernames": [cleaned], "excludeBannedUsers": False},
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as response:
+                if response.status != 200:
+                    return None
+                payload = await response.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            return None
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+            uid = rows[0].get("id")
+            uname = rows[0].get("name")
+            if isinstance(uid, int) and isinstance(uname, str) and uname:
+                self._remember_owner(uid, uname)
+                return uid, uname
+        return None
+
+    def rate_limit_status(self) -> dict[str, Any]:
+        """Return active ER:LC rate-limit backoff diagnostics for health checks."""
+        now = time.monotonic()
+        active = [
+            max(0.0, until - now)
+            for until in self._rate_limit_until.values()
+            if until > now
+        ]
+        return {
+            "rate_limited_servers": len(active),
+            "max_retry_after_seconds": round(max(active), 1) if active else 0.0,
+            "cached_statuses": len(self._status_cache),
+        }
+
     async def fetch_join_logs(
         self, authorization: str, server_key: str
     ) -> list[dict[str, Any]]:

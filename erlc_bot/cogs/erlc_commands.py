@@ -467,4 +467,388 @@ def register_erlc_commands(bot: ErlcBot) -> None:
         )
         await interaction.edit_original_response(embed=embed)
 
+    async def _online_player_autocomplete(
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        guild = interaction.guild
+        if guild is None:
+            return []
+        config = bot.config_store.get(guild.id)
+        if config is None or not config.has_credentials():
+            return []
+        data = await bot.erlc.fetch_server_status(
+            config.resolve_authorization(), config.server_key, use_cache=True
+        )
+        if not isinstance(data, dict):
+            return []
+        raw_players = data.get("Players")
+        if not isinstance(raw_players, list):
+            return []
+        needle = current.strip().lower()
+        choices: list[app_commands.Choice[str]] = []
+        for entry in raw_players:
+            if not isinstance(entry, dict):
+                continue
+            raw_name = str(entry.get("Player") or "").strip()
+            if not raw_name:
+                continue
+            uname = raw_name.rsplit(":", 1)[0] if ":" in raw_name else raw_name
+            team = str(entry.get("Team") or "Civilian")
+            if needle and needle not in uname.lower() and needle not in raw_name.lower():
+                continue
+            choices.append(
+                app_commands.Choice(name=f"{uname} ({team})"[:100], value=uname[:100])
+            )
+            if len(choices) >= 25:
+                break
+        return choices
+
+    erlc_kick_cmd.autocomplete("player")(_online_player_autocomplete)
+    erlc_ban_cmd.autocomplete("player")(_online_player_autocomplete)
+
+    @erlc_group.command(name="unban", description="Unban a player from the ER:LC server (Admin+)")
+    @app_commands.describe(player="Roblox username or user ID to unban")
+    async def erlc_unban_cmd(interaction: discord.Interaction, player: str) -> None:
+        assert interaction.guild is not None
+        config, err = _require_configured_erlc(bot, interaction)
+        if config is None:
+            await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
+            return
+        cleaned_player = player.strip().replace("\n", " ")
+        cmd = f":unban {cleaned_player}"
+        allowed, denial_reason = _check_erlc_command_rbac(bot, interaction, config, cmd)
+        if not allowed:
+            await interaction.response.send_message(
+                denial_reason or "You are not authorized to run ER:LC commands.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        ok, err_msg = await bot.erlc.run_command(config.resolve_authorization(), config.server_key, cmd)
+        if ok:
+            await bot._log_ingame_command(interaction.guild, config, interaction.user, cmd)
+            await interaction.edit_original_response(
+                content=f"{em('checkmark', '✅')} Unbanned **{cleaned_player}** (`{cmd}`)."
+            )
+        else:
+            await interaction.edit_original_response(content=err_msg)
+
+    @erlc_group.command(name="pm", description="Send an in-game private message to a player")
+    @app_commands.describe(
+        player="Roblox username or user ID",
+        message="Private message text to send in-game",
+    )
+    @app_commands.autocomplete(player=_online_player_autocomplete)
+    async def erlc_pm_cmd(
+        interaction: discord.Interaction, player: str, message: str
+    ) -> None:
+        assert interaction.guild is not None
+        config, err = _require_configured_erlc(bot, interaction)
+        if config is None:
+            await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
+            return
+        cleaned_player = player.strip().replace("\n", " ")
+        cleaned_msg = message.strip().replace("\n", " ")
+        cmd = f":pm {cleaned_player} {cleaned_msg}"
+        allowed, denial_reason = _check_erlc_command_rbac(bot, interaction, config, cmd)
+        if not allowed:
+            await interaction.response.send_message(
+                denial_reason or "You are not authorized to run ER:LC commands.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        ok, err_msg = await bot.erlc.run_command(config.resolve_authorization(), config.server_key, cmd)
+        if ok:
+            await bot._log_ingame_command(interaction.guild, config, interaction.user, cmd)
+            await interaction.edit_original_response(
+                content=f"✉️ Sent PM to **{cleaned_player}**: `{cleaned_msg}`"
+            )
+        else:
+            await interaction.edit_original_response(content=err_msg)
+
+    @erlc_group.command(name="announce", description="Broadcast a full-screen announcement (:m) in-game")
+    @app_commands.describe(message="Announcement text to broadcast to all players")
+    async def erlc_announce_cmd(interaction: discord.Interaction, message: str) -> None:
+        assert interaction.guild is not None
+        config, err = _require_configured_erlc(bot, interaction)
+        if config is None:
+            await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
+            return
+        cmd = f":m {message.strip()}"
+        allowed, denial_reason = _check_erlc_command_rbac(bot, interaction, config, cmd)
+        if not allowed:
+            await interaction.response.send_message(
+                denial_reason or "You are not authorized to run ER:LC commands.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        ok, err_msg = await bot.erlc.run_command(config.resolve_authorization(), config.server_key, cmd)
+        if ok:
+            await bot._log_ingame_command(interaction.guild, config, interaction.user, cmd)
+            await interaction.edit_original_response(content=f"📣 Broadcasted announcement: `{cmd}`")
+        else:
+            await interaction.edit_original_response(content=err_msg)
+
+    @erlc_group.command(name="vehicles", description="List currently spawned vehicles in the ER:LC server")
+    async def erlc_vehicles_cmd(interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        config, err = _require_configured_erlc(bot, interaction)
+        if config is None:
+            await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
+            return
+        if not is_erlc_mod(interaction.user, config, bot=bot):
+            await interaction.response.send_message(
+                "You are not authorized to view ER:LC server vehicles.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        details = await bot.erlc.fetch_server_details(
+            config.resolve_authorization(),
+            config.server_key,
+            include_vehicles=True,
+            include_bans=False,
+            include_modcalls=False,
+        )
+        if details is None:
+            await interaction.edit_original_response(
+                content=f"{em_prefix('nowifi')}Could not contact the ER:LC API. Try again shortly."
+            )
+            return
+        vehicles = details.get("Vehicles")
+        if not isinstance(vehicles, list) or not vehicles:
+            await interaction.edit_original_response(content="No active vehicles are currently spawned.")
+            return
+        lines: list[str] = []
+        for v in vehicles[:25]:
+            if not isinstance(v, dict):
+                continue
+            name = str(v.get("Name") or "Vehicle")
+            owner = str(v.get("Owner") or "Unknown")
+            texture = str(v.get("Texture") or "").strip()
+            tex_part = f" ({texture})" if texture and texture.lower() != "default" else ""
+            lines.append(f"🚗 **{name}**{tex_part} — Owner: `{owner}`")
+        embed = discord.Embed(
+            title=f"🚗 Active Vehicles ({len(vehicles)})",
+            description="\n".join(lines)[:4096],
+            colour=discord.Colour.from_rgb(235, 88, 22),
+        )
+        if len(vehicles) > 25:
+            embed.set_footer(text=f"Showing first 25 of {len(vehicles)} spawned vehicles")
+        await interaction.edit_original_response(embed=embed)
+
+    @erlc_group.command(name="bans", description="View the current ER:LC server ban list")
+    async def erlc_bans_cmd(interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        config, err = _require_configured_erlc(bot, interaction)
+        if config is None:
+            await interaction.response.send_message(err or "Unauthorized.", ephemeral=True)
+            return
+        if not is_erlc_mod(interaction.user, config, bot=bot):
+            await interaction.response.send_message(
+                "You are not authorized to view ER:LC server bans.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        details = await bot.erlc.fetch_server_details(
+            config.resolve_authorization(),
+            config.server_key,
+            include_vehicles=False,
+            include_bans=True,
+            include_modcalls=False,
+        )
+        if details is None:
+            await interaction.edit_original_response(
+                content=f"{em_prefix('nowifi')}Could not contact the ER:LC API. Try again shortly."
+            )
+            return
+        bans = details.get("Bans")
+        entries: list[str] = []
+        if isinstance(bans, dict):
+            for uid, uname in list(bans.items())[:25]:
+                entries.append(f"🔨 **{uname}** (`{uid}`)")
+        elif isinstance(bans, list):
+            for item in bans[:25]:
+                entries.append(f"🔨 `{item}`")
+        if not entries:
+            await interaction.edit_original_response(content="There are currently no server bans.")
+            return
+        total = len(bans) if isinstance(bans, (dict, list)) else len(entries)
+        embed = discord.Embed(
+            title=f"🔨 ER:LC Server Bans ({total})",
+            description="\n".join(entries)[:4096],
+            colour=discord.Colour.red(),
+        )
+        if total > 25:
+            embed.set_footer(text=f"Showing first 25 of {total} banned players")
+        await interaction.edit_original_response(embed=embed)
+
     bot.tree.add_command(erlc_group)
+
+    # ------------------------------------------------------------------
+    # /roblox account linking group
+    # ------------------------------------------------------------------
+    roblox_group = app_commands.Group(
+        name="roblox",
+        description="Link and look up Roblox accounts for ER:LC tickets and moderation",
+        guild_only=True,
+    )
+
+    @roblox_group.command(name="link", description="Link your Roblox username to your Discord account")
+    @app_commands.describe(username="Your Roblox username")
+    async def roblox_link_cmd(interaction: discord.Interaction, username: str) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        resolved = await bot.erlc.lookup_roblox_user(username)
+        if resolved is None:
+            await interaction.edit_original_response(
+                content=f"{em('failure', '❌')} Could not find a Roblox user named `{username.strip()}`. Double-check spelling and try again."
+            )
+            return
+        roblox_id, canonical_name = resolved
+        await bot.db.run(
+            bot.db.set_roblox_link, interaction.user.id, roblox_id, canonical_name
+        )
+        await interaction.edit_original_response(
+            content=(
+                f"{em('checkmark', '✅')} Linked your Discord account to Roblox user "
+                f"**[{canonical_name}](https://www.roblox.com/users/{roblox_id}/profile)** (`{roblox_id}`).\n"
+                "Your Roblox username will now auto-fill in support tickets."
+            )
+        )
+
+    @roblox_group.command(name="unlink", description="Unlink your Roblox account from Discord")
+    async def roblox_unlink_cmd(interaction: discord.Interaction) -> None:
+        removed = await bot.db.run(bot.db.delete_roblox_link, interaction.user.id)
+        if not removed:
+            await interaction.response.send_message(
+                "You don't have a linked Roblox account.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            f"{em('checkmark', '✅')} Unlinked your Roblox account.", ephemeral=True
+        )
+
+    @roblox_group.command(name="whois", description="Check a member's linked Roblox account")
+    @app_commands.describe(member="Discord member to inspect (defaults to yourself)")
+    async def roblox_whois_cmd(
+        interaction: discord.Interaction,
+        member: discord.Member | None = None,
+    ) -> None:
+        target = member or interaction.user
+        link = await bot.db.run(bot.db.get_roblox_link, target.id)
+        if link is None:
+            await interaction.response.send_message(
+                f"{target.mention} has not linked a Roblox account yet (`/roblox link`).",
+                ephemeral=True,
+            )
+            return
+        embed = discord.Embed(
+            title="🪪 Linked Roblox Account",
+            colour=discord.Colour.from_rgb(235, 88, 22),
+        )
+        embed.add_field(name="Discord", value=target.mention, inline=True)
+        embed.add_field(
+            name="Roblox",
+            value=f"[{link['roblox_username']}](https://www.roblox.com/users/{link['roblox_user_id']}/profile)",
+            inline=True,
+        )
+        embed.add_field(name="Roblox ID", value=f"`{link['roblox_user_id']}`", inline=True)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    bot.tree.add_command(roblox_group)
+
+    # ------------------------------------------------------------------
+    # /bolo watchlist group
+    # ------------------------------------------------------------------
+    bolo_group = app_commands.Group(
+        name="bolo",
+        description="Manage ER:LC BOLO watchlist alerts when flagged players join",
+        guild_only=True,
+    )
+
+    @bolo_group.command(name="add", description="Add a Roblox username or ID to the BOLO watchlist")
+    @app_commands.describe(
+        player="Roblox username or user ID to watch for",
+        reason="Reason why staff should be alerted if this player joins",
+    )
+    async def bolo_add_cmd(
+        interaction: discord.Interaction, player: str, reason: str
+    ) -> None:
+        assert interaction.guild is not None
+        config = bot.config_store.get(interaction.guild.id)
+        if not is_erlc_mod(interaction.user, config, bot=bot):
+            await interaction.response.send_message(
+                "You are not authorized to manage the BOLO watchlist.", ephemeral=True
+            )
+            return
+        cleaned_player = player.strip()
+        cleaned_reason = reason.strip()
+        if not cleaned_player or not cleaned_reason:
+            await interaction.response.send_message(
+                "Please provide both a player username/ID and a reason.", ephemeral=True
+            )
+            return
+        entry = await bot.db.run(
+            bot.db.add_bolo,
+            interaction.guild.id,
+            cleaned_player,
+            cleaned_reason,
+            interaction.user.id,
+        )
+        await interaction.response.send_message(
+            f"🚨 Added **`{entry['identifier']}`** to the BOLO watchlist.\nReason: {entry['reason']}",
+            ephemeral=True,
+        )
+
+    @bolo_group.command(name="remove", description="Remove a player from the BOLO watchlist")
+    @app_commands.describe(player="Roblox username or user ID to remove")
+    async def bolo_remove_cmd(interaction: discord.Interaction, player: str) -> None:
+        assert interaction.guild is not None
+        config = bot.config_store.get(interaction.guild.id)
+        if not is_erlc_mod(interaction.user, config, bot=bot):
+            await interaction.response.send_message(
+                "You are not authorized to manage the BOLO watchlist.", ephemeral=True
+            )
+            return
+        removed = await bot.db.run(bot.db.remove_bolo, interaction.guild.id, player.strip())
+        if not removed:
+            await interaction.response.send_message(
+                f"No BOLO entry found for `{player.strip()}`.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            f"{em('checkmark', '✅')} Removed **`{player.strip()}`** from the BOLO watchlist.",
+            ephemeral=True,
+        )
+
+    @bolo_group.command(name="list", description="List all active ER:LC BOLO watchlist entries")
+    async def bolo_list_cmd(interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        config = bot.config_store.get(interaction.guild.id)
+        if not is_erlc_mod(interaction.user, config, bot=bot):
+            await interaction.response.send_message(
+                "You are not authorized to view the BOLO watchlist.", ephemeral=True
+            )
+            return
+        rows = await bot.db.run(bot.db.list_bolos, interaction.guild.id, limit=30)
+        if not rows:
+            await interaction.response.send_message(
+                "The BOLO watchlist is currently empty.", ephemeral=True
+            )
+            return
+        lines = [
+            f"🚨 **`{r['identifier']}`** — {r['reason']} (by <@{r['added_by']}>, <t:{int(r['created_at'])}:d>)"
+            for r in rows
+        ]
+        embed = discord.Embed(
+            title=f"🚨 ER:LC BOLO Watchlist ({len(rows)})",
+            description="\n".join(lines)[:4096],
+            colour=discord.Colour.red(),
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    bot.tree.add_command(bolo_group)

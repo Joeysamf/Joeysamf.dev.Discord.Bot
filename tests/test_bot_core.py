@@ -559,15 +559,27 @@ def test_bot_registers_staff_ticket_mod_scenes_and_hooks(tmp_path: Path) -> None
 
         ticket_group = bot.tree.get_command("ticket")
         assert isinstance(ticket_group, discord.app_commands.Group)
-        assert ticket_group.get_command("panel") is None
+        assert ticket_group.get_command("panel") is not None
         assert ticket_group.get_command("close") is not None
         assert ticket_group.get_command("add") is not None
         assert ticket_group.get_command("remove") is not None
         assert ticket_group.get_command("rename") is not None
         assert ticket_group.get_command("unclaim") is not None
         assert ticket_group.get_command("transfer") is not None
+        assert ticket_group.get_command("blacklist") is not None
+        assert ticket_group.get_command("unblacklist") is not None
 
-        assert bot.tree.get_command("shift") is None
+        shift_group = bot.tree.get_command("shift")
+        assert isinstance(shift_group, discord.app_commands.Group)
+        assert shift_group.get_command("manage") is not None
+        assert shift_group.get_command("active") is not None
+        assert shift_group.get_command("leaderboard") is not None
+        assert shift_group.get_command("quota") is not None
+
+        loa_group = bot.tree.get_command("loa")
+        assert isinstance(loa_group, discord.app_commands.Group)
+        assert loa_group.get_command("request") is not None
+
         assert bot.tree.get_command("promote") is not None
         assert bot.tree.get_command("demote") is not None
 

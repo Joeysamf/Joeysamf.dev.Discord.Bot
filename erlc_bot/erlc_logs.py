@@ -101,7 +101,88 @@ def build_log_feed_embed(feed: str, entry: dict[str, Any]) -> discord.Embed:
     return embed
 
 
-async def poll_guild_erlc_logs(bot: ErlcBot, guild_id: int, config: GuildConfig) -> int:
+HIGH_RISK_INGAME_COMMANDS = frozenset(
+    {"ban", "banid", "admin", "mod", "shutdown", "kickall", "killall", "serverlock"}
+)
+
+
+def _extract_cmd_verb(raw_cmd: str) -> str:
+    cleaned = raw_cmd.strip()
+    while cleaned and cleaned[0] in {":", ";"}:
+        cleaned = cleaned[1:].strip()
+    return cleaned.split(None, 1)[0].lower() if cleaned else ""
+
+
+async def _maybe_post_bolo_or_risk_alert(
+    bot: ErlcBot,
+    guild: discord.Guild | None,
+    guild_id: int,
+    config: GuildConfig,
+    feed: str,
+    entry: dict[str, Any],
+    fallback_channel: discord.TextChannel,
+) -> None:
+    alert_channel = (
+        resolve_text_channel(guild, getattr(config, "bolo_channel_id", None), bot=bot)
+        or fallback_channel
+    )
+    dt = _entry_timestamp(entry)
+    ts = int(dt.timestamp())
+
+    if feed == "joinlogs" and bool(entry.get("Join", True)):
+        raw_player = str(entry.get("Player") or "").strip()
+        if not raw_player:
+            return
+        matches = await bot.db.run(bot.db.find_matching_bolos, guild_id, raw_player)
+        if not matches:
+            return
+        bolo = matches[0]
+        embed = discord.Embed(
+            title="🚨 BOLO Watchlist Alert — Flagged Player Joined",
+            description=f"{_clean_player(raw_player)} matched watchlist entry **`{bolo['identifier']}`**.",
+            colour=discord.Colour.red(),
+            timestamp=dt,
+        )
+        embed.add_field(name="BOLO Reason", value=str(bolo["reason"])[:500], inline=False)
+        embed.add_field(name="Added By", value=f"<@{bolo['added_by']}>", inline=True)
+        embed.add_field(name="Joined", value=f"<t:{ts}:F> (<t:{ts}:R>)", inline=True)
+        try:
+            await alert_channel.send(
+                embed=embed,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.HTTPException:
+            pass
+    elif feed == "commandlogs" and getattr(config, "bolo_channel_id", None):
+        raw_cmd = str(entry.get("Command") or "")
+        verb = _extract_cmd_verb(raw_cmd)
+        if verb not in HIGH_RISK_INGAME_COMMANDS:
+            return
+        player = _clean_player(entry.get("Player"))
+        safe_cmd = raw_cmd.replace("`", "'")
+        embed = discord.Embed(
+            title="⚠️ High-Risk In-Game Command Alert",
+            description=f"{player} executed `{safe_cmd}`",
+            colour=discord.Colour.dark_orange(),
+            timestamp=dt,
+        )
+        embed.add_field(name="Time", value=f"<t:{ts}:F> (<t:{ts}:R>)", inline=False)
+        try:
+            await alert_channel.send(
+                embed=embed,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.HTTPException:
+            pass
+
+
+async def poll_guild_erlc_logs(
+    bot: ErlcBot,
+    guild_id: int,
+    config: GuildConfig,
+    *,
+    prefetched_feeds: dict[str, list[dict[str, Any]]] | None = None,
+) -> int:
     """Poll configured ER:LC log feeds for one guild and post new entries.
 
     Returns the number of newly posted log messages.
@@ -118,8 +199,12 @@ async def poll_guild_erlc_logs(bot: ErlcBot, guild_id: int, config: GuildConfig)
     if channel is None:
         return 0
 
-    feeds_data = await bot.erlc.fetch_server_logs(
-        config.resolve_authorization(), config.server_key, list(config.erlc_log_feeds)
+    feeds_data = (
+        prefetched_feeds
+        if prefetched_feeds is not None
+        else await bot.erlc.fetch_server_logs(
+            config.resolve_authorization(), config.server_key, list(config.erlc_log_feeds)
+        )
     )
     if not feeds_data:
         return 0
@@ -168,6 +253,9 @@ async def poll_guild_erlc_logs(bot: ErlcBot, guild_id: int, config: GuildConfig)
                     exc,
                 )
                 break
+            await _maybe_post_bolo_or_risk_alert(
+                bot, guild, guild_id, config, feed, entry, channel
+            )
 
         await bot.db.run(bot.db.set_log_cursor, guild_id, feed, keys[-1])
 

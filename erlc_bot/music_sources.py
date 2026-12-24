@@ -1264,6 +1264,9 @@ class MusicSourceResolver:
             }
             if extractor_args is not None:
                 opts["extractor_args"] = extractor_args
+            cookies_path = os.getenv("YTDLP_COOKIES_FILE", "").strip()
+            if cookies_path and Path(cookies_path).is_file():
+                opts["cookiefile"] = cookies_path
 
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(target, download=True)

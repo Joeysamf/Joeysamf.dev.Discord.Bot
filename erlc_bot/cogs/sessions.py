@@ -211,6 +211,13 @@ def register_session_commands(bot: ErlcBot) -> None:
             config.session_message_id = msg.id
             config.session_channel_id = target_channel.id
             await bot.config_store.save_async(interaction.guild.id)
+            await bot.db.run(
+                bot.db.record_session_event,
+                interaction.guild.id,
+                "start",
+                interaction.user.id,
+                cohost_id=cohost_id,
+            )
 
             # Immediately refresh the live status panel so it stays in sync
             await bot.update_guild_status(
@@ -439,5 +446,28 @@ def register_session_commands(bot: ErlcBot) -> None:
         await interaction.edit_original_response(
             content=f"[Session reminder]({msg.jump_url}) posted in {target_channel.mention}."
         )
+
+    @su_group.command(
+        name="stats",
+        description="View top ER:LC session hosts in this server",
+    )
+    async def su_stats_cmd(interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        rows = await bot.db.run(bot.db.get_session_host_stats, interaction.guild.id, limit=15)
+        if not rows:
+            await interaction.response.send_message(
+                "No hosted sessions have been logged yet.", ephemeral=True
+            )
+            return
+        lines = [
+            f"{idx}. <@{r['host_id']}> — **{r['hosted_count']}** session{'s' if r['hosted_count'] != 1 else ''}"
+            for idx, r in enumerate(rows, start=1)
+        ]
+        embed = discord.Embed(
+            title="📊 Session Host Leaderboard",
+            description="\n".join(lines)[:4096],
+            colour=REMINDER_ACCENT_COLOUR,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     bot.tree.add_command(su_group)

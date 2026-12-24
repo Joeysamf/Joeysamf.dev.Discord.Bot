@@ -511,6 +511,7 @@ class GuildMusicPlayer:
         self._last_voice_channel: discord.VoiceChannel | None = None
         self._last_voice_status: str | None = None
         self._skip_requested: bool = False
+        self.stay_247: bool = False
 
     @staticmethod
     def _format_voice_status(track: Track, *, paused: bool = False) -> str:
@@ -800,6 +801,18 @@ class GuildMusicPlayer:
             return skipped
         return None
 
+    async def replay_current(self) -> Track | None:
+        """Restart the currently playing track from the beginning."""
+        if self.current is None:
+            return None
+        track = self.current
+        self.queue.appendleft(track)
+        if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
+            self._skip_requested = True
+            self.voice_client.stop()
+        self._queue_event.set()
+        return track
+
     async def set_loop_mode(self, mode: str, *, refresh_message: bool = True) -> str:
         normalized = mode.strip().lower()
         if normalized not in LOOP_MODES:
@@ -1028,7 +1041,7 @@ class GuildMusicPlayer:
                             self._queue_event.wait(), timeout=IDLE_DISCONNECT_SECONDS
                         )
                     except asyncio.TimeoutError:
-                        if self.is_playing() or self.is_paused():
+                        if self.is_playing() or self.is_paused() or self.stay_247:
                             continue
                         await self.stop_and_disconnect(
                             finished_note="Left the voice channel after being idle."

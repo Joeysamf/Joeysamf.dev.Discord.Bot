@@ -49,7 +49,7 @@ FEATURE_LABELS: dict[str, str] = {
     "sessions": "Sessions (/ssv, /ss, /ssd, /su)",
     "tickets": "Tickets & Transcripts",
     "music": "Music Player",
-    "staff_management": "Staff Management (Promotions/Demotions/Infractions)",
+    "staff_management": "Staff Management (Shifts, LOA, Promotions & Infractions)",
     "feedback": "Staff Feedback",
     "mod_scenes": "Join-to-Create Mod Scenes",
     "autoroles": "Auto-Roles & Reaction Roles",
@@ -68,6 +68,8 @@ COMMAND_FEATURE_MAP: dict[str, str] = {
     "serverinfo": "erlc",
     "erlc": "erlc",
     "upload": "erlc",
+    "roblox": "erlc",
+    "bolo": "erlc",
     # Sessions
     "ssv": "sessions",
     "ss": "sessions",
@@ -79,10 +81,13 @@ COMMAND_FEATURE_MAP: dict[str, str] = {
     # Music
     "play": "music",
     "playlist": "music",
+    "savedplaylist": "music",
     "skip": "music",
     "shuffle": "music",
     "pause": "music",
     "resume": "music",
+    "replay": "music",
+    "247": "music",
     "volume": "music",
     "queue": "music",
     "remove": "music",
@@ -94,6 +99,8 @@ COMMAND_FEATURE_MAP: dict[str, str] = {
     "promote": "staff_management",
     "demote": "staff_management",
     "infraction": "staff_management",
+    "shift": "staff_management",
+    "loa": "staff_management",
     # Auto-Roles
     "autorole": "autoroles",
     # Feedback

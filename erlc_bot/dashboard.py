@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import html
@@ -21,10 +22,12 @@ import discord
 
 from erlc_bot.config import GuildConfig, VALID_ERLC_LOG_FEEDS
 from erlc_bot.erlc_api import build_join_url
+from erlc_bot.permissions import is_erlc_mod
 from erlc_bot.site_pages import DEFAULT_PORTFOLIO_URL, render_bot_home_page
+from erlc_bot.staff_shifts import format_duration_human
 from erlc_bot.tickets import (
-    TICKET_CATEGORIES,
     _get_category_ticket_role_ids,
+    get_guild_ticket_categories,
     parse_ticket_topic,
 )
 from erlc_bot.transcripts import (
@@ -272,6 +275,7 @@ class TicketDashboardServer:
         self._public_stats_cached_at: float = 0.0
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
+        self._prune_task: asyncio.Task[None] | None = None
         self.admin_panel: OwnerAdminPanel | None = None
         self.app = self._build_app()
 
@@ -398,6 +402,7 @@ class TicketDashboardServer:
         app.router.add_get("/", self.handle_home)
         app.router.add_get("/api/stats", self.handle_public_stats)
         app.router.add_get("/health", self.handle_health)
+        app.router.add_get("/health/details", self.handle_health_details)
         app.router.add_get("/favicon.ico", self.handle_bot_icon)
         app.router.add_get("/assets/bot-icon.jpg", self.handle_bot_icon)
         app.router.add_get("/static/shared/{name}", self.handle_shared_static)
@@ -426,6 +431,19 @@ class TicketDashboardServer:
             self.admin_panel = None
         return app
 
+    async def _periodic_session_prune(self) -> None:
+        while True:
+            await asyncio.sleep(900)
+            try:
+                self._prune_expired()
+                db = getattr(self.bot, "db", None)
+                if db is not None:
+                    await db.run(db.prune_expired_sessions)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.debug("Periodic dashboard session prune failed", exc_info=True)
+
     async def start(self) -> None:
         if self._runner is not None:
             return
@@ -433,6 +451,10 @@ class TicketDashboardServer:
         await self._runner.setup()
         self._site = web.TCPSite(self._runner, self.host, self.port)
         await self._site.start()
+        if self._prune_task is None or self._prune_task.done():
+            self._prune_task = asyncio.create_task(
+                self._periodic_session_prune(), name="dashboard-session-prune"
+            )
         logger.info(
             "Bot dashboard listening on http://%s:%s (public URL: %s)",
             self.host,
@@ -441,6 +463,13 @@ class TicketDashboardServer:
         )
 
     async def stop(self) -> None:
+        if self._prune_task is not None:
+            self._prune_task.cancel()
+            try:
+                await self._prune_task
+            except asyncio.CancelledError:
+                pass
+            self._prune_task = None
         if self._runner is not None:
             await self._runner.cleanup()
             self._runner = None
@@ -448,6 +477,42 @@ class TicketDashboardServer:
 
     async def handle_health(self, request: web.Request) -> web.Response:
         return web.json_response({"ok": True, "guilds": len(self.bot.guilds)})
+
+    async def handle_health_details(self, request: web.Request) -> web.Response:
+        session = await self._get_session_async(request)
+        if session is None or not is_bot_owner(session.user_id, self.bot):
+            raise web.HTTPForbidden(text="Bot owner access required.")
+        db = getattr(self.bot, "db", None)
+        db_ms = await db.run(db.ping) if db is not None and hasattr(db, "ping") else None
+        raw_lat = getattr(self.bot, "latency", None)
+        gateway_ms = (
+            round(raw_lat * 1000.0, 1)
+            if isinstance(raw_lat, (int, float)) and raw_lat == raw_lat and raw_lat >= 0
+            else None
+        )
+        erlc_client = getattr(self.bot, "erlc", None)
+        erlc_diag = (
+            erlc_client.rate_limit_status()
+            if erlc_client is not None and hasattr(erlc_client, "rate_limit_status")
+            else {}
+        )
+        music_mgr = getattr(self.bot, "music", None)
+        voice_players = (
+            sum(1 for p in music_mgr.players.values() if p.is_connected())
+            if music_mgr is not None and hasattr(music_mgr, "players")
+            else 0
+        )
+        return web.json_response(
+            {
+                "ok": True,
+                "guilds": len(self.bot.guilds),
+                "gateway_latency_ms": gateway_ms,
+                "db_latency_ms": db_ms,
+                "active_voice_players": voice_players,
+                "cached_sessions": len(self._sessions),
+                "erlc": erlc_diag,
+            }
+        )
 
     async def handle_bot_icon(self, request: web.Request) -> web.StreamResponse:
         if not BOT_ICON_ASSET_PATH.is_file():
@@ -806,14 +871,17 @@ class TicketDashboardServer:
                 return True, True, None
 
             config = self.bot.config_store.get(guild.id)
+            guild_categories = get_guild_ticket_categories(config)
             member_role_ids = {r.id for r in getattr(member, "roles", [])}
             allowed: set[str] = set()
-            for cat_key in TICKET_CATEGORIES:
+            for cat_key in guild_categories:
                 cat_roles = _get_category_ticket_role_ids(config, cat_key)
                 if cat_roles:
                     if member_role_ids.intersection(cat_roles):
                         allowed.add(cat_key)
-                elif config is not None and config.is_authorized(member):
+                elif config is not None and (
+                    is_erlc_mod(member, config, bot=self.bot) or config.is_authorized(member)
+                ):
                     allowed.add(cat_key)
 
             if allowed:
@@ -833,6 +901,8 @@ class TicketDashboardServer:
         allowed_categories: set[str] | None,
         category_filter: str = "all",
     ) -> list[dict[str, Any]]:
+        config = self.bot.config_store.get(guild.id)
+        guild_categories = get_guild_ticket_categories(config)
         tickets: list[dict[str, Any]] = []
         for ch in getattr(guild, "text_channels", None) or []:
             parsed = parse_ticket_topic(getattr(ch, "topic", None))
@@ -843,7 +913,7 @@ class TicketDashboardServer:
                 continue
             if category_filter != "all" and cat_key != category_filter:
                 continue
-            cat = TICKET_CATEGORIES.get(cat_key)
+            cat = guild_categories.get(cat_key)
             owner_member = guild.get_member(owner_id) if hasattr(guild, "get_member") else None
             owner_name = (
                 str(owner_member.display_name)
@@ -1191,6 +1261,58 @@ class TicketDashboardServer:
         {schedule_html}
         """
 
+    async def _render_staff_ops_summary(self, guild: discord.Guild) -> str:
+        db = getattr(self.bot, "db", None)
+        if db is None:
+            return ""
+        since_ts = time.time() - 7 * 86400
+        active_shifts = await db.run(db.list_active_shifts, guild.id)
+        leaderboard = await db.run(db.get_shift_leaderboard, guild.id, since_ts=since_ts, limit=8)
+        sla = await db.run(db.get_ticket_sla_stats, guild.id)
+        infractions = await db.run(db.list_infractions, guild.id, include_voided=False, limit=5)
+
+        avg_resp = (
+            format_duration_human(sla["avg_first_response"])
+            if sla.get("avg_first_response") is not None
+            else "N/A"
+        )
+        avg_dur = (
+            format_duration_human(sla["avg_duration"])
+            if sla.get("avg_duration") is not None
+            else "N/A"
+        )
+
+        lb_rows = "".join(
+            f"<tr><td><strong>{html.escape(e.username)}</strong></td>"
+            f"<td>{e.shift_count}</td>"
+            f"<td>{html.escape(format_duration_human(e.total_seconds))}</td></tr>"
+            for e in leaderboard
+        )
+        lb_html = (
+            f"""
+            <div class="table-wrap" style="margin-top:12px;">
+              <table>
+                <thead><tr><th>Staff Member</th><th>Shifts (7d)</th><th>Total Time</th></tr></thead>
+                <tbody>{lb_rows}</tbody>
+              </table>
+            </div>
+            """
+            if lb_rows
+            else '<div class="empty" style="margin-top:12px;">No completed shifts recorded in the last 7 days.</div>'
+        )
+        return f"""
+        <div class="section-head" style="margin-top:26px;">
+          <h2>Staff Operations &amp; Ticket SLA</h2>
+        </div>
+        <div class="stats-grid">
+          <div class="stat-card"><div class="stat-label">Staff On Duty</div><div class="stat-value">{len(active_shifts)}</div></div>
+          <div class="stat-card"><div class="stat-label">Active Infractions (Recent)</div><div class="stat-value">{len(infractions)}</div></div>
+          <div class="stat-card"><div class="stat-label">Avg First Response</div><div class="stat-value" style="font-size:16px;">{html.escape(avg_resp)}</div></div>
+          <div class="stat-card"><div class="stat-label">Avg Ticket Duration</div><div class="stat-value" style="font-size:16px;">{html.escape(avg_dur)}</div></div>
+        </div>
+        {lb_html}
+        """
+
     def _render_config_editor(
         self, guild_id: int, config: GuildConfig | None, csrf_token: str
     ) -> str:
@@ -1219,6 +1341,7 @@ class TicketDashboardServer:
 
         per_cat_checked = "checked" if config.ticket_per_category_limit else ""
         modal_checked = "checked" if config.ticket_require_modal else ""
+        auto_close_val = str(config.ticket_auto_close_hours) if config.ticket_auto_close_hours else ""
 
         return f"""
         <div class="card">
@@ -1235,6 +1358,14 @@ class TicketDashboardServer:
               <div class="field">
                 <label>SSV Vote Threshold (1-100)</label>
                 <input class="input" type="number" min="1" max="100" name="vote_threshold" value="{config.vote_threshold}">
+              </div>
+              <div class="field">
+                <label>Weekly Shift Quota (Minutes, 0 = Off)</label>
+                <input class="input" type="number" min="0" max="10080" name="shift_quota_minutes" value="{config.shift_quota_minutes}">
+              </div>
+              <div class="field">
+                <label>Ticket Auto-Close Inactivity (Hours, blank = Off)</label>
+                <input class="input" type="number" min="1" max="720" name="ticket_auto_close_hours" value="{html.escape(auto_close_val)}" placeholder="Disabled">
               </div>
               <div class="field">
                 <label>Status Banner URL</label>
@@ -1308,7 +1439,8 @@ class TicketDashboardServer:
             None,
         )
         guild = self.bot.get_guild(guild_id)
-        if oauth_guild is None or guild is None:
+        owner_override = is_bot_owner(session.user_id, self.bot)
+        if guild is None or (oauth_guild is None and not owner_override):
             body = '<div class="alert">Server not found, or you do not have access to it.</div><a class="btn btn-ghost" href="/dashboard">← Back to Servers</a>'
             return web.Response(
                 status=404,
@@ -1340,11 +1472,13 @@ class TicketDashboardServer:
                     content_type="text/html",
                 )
 
+        config = self.bot.config_store.get(guild.id)
+        guild_categories = get_guild_ticket_categories(config)
         is_admin, is_staff, allowed_cats = await self._allowed_categories_for_user_async(
             guild, session.user_id, oauth_guild
         )
         cat_filter = request.query.get("cat", "all").strip()
-        if cat_filter not in {"all", *TICKET_CATEGORIES.keys()}:
+        if cat_filter not in {"all", *guild_categories.keys()}:
             cat_filter = "all"
         search_q = request.query.get("q", "").strip()
         try:
@@ -1501,7 +1635,11 @@ class TicketDashboardServer:
             else '<div class="empty">No closed ticket transcripts match your filter.</div>'
         )
 
-        icon_url = _discord_guild_icon_url(guild.id, oauth_guild.get("icon"))
+        icon_url = (
+            _discord_guild_icon_url(guild.id, oauth_guild.get("icon"))
+            if oauth_guild is not None
+            else (str(guild.icon.url) if guild.icon is not None else None)
+        )
         icon_html = (
             f'<img class="guild-img" src="{html.escape(icon_url)}" alt="">'
             if icon_url
@@ -1519,20 +1657,19 @@ class TicketDashboardServer:
         elif request.query.get("error"):
             flash_banner = f'<div class="alert">{html.escape(request.query["error"])}</div>'
 
-        config = self.bot.config_store.get(guild.id)
         status_section = await self._render_live_status_section(config) if is_staff else ""
         server_stats_html = await self._render_server_stats_panel(guild, config)
+        if is_staff:
+            server_stats_html += await self._render_staff_ops_summary(guild)
         config_section = (
             self._render_config_editor(guild.id, config, session.csrf_token)
             if is_admin
             else ""
         )
 
-        filter_links = [
-            ("all", "All"),
-            ("general", "🏠 General"),
-            ("internal_affairs", "🔨 Internal Affairs"),
-            ("executive", "🛒 Executive"),
+        filter_links = [("all", "All")] + [
+            (cat.key, f"{html.escape(cat.emoji)} {html.escape(cat.label)}")
+            for cat in guild_categories.values()
         ]
         ticket_filter_html = "".join(
             f'<a class="filter-btn{" active" if cat_filter == k else ""}" href="{html.escape(_page_url(1, k, "tickets"))}">{lbl}</a>'
@@ -1784,6 +1921,27 @@ class TicketDashboardServer:
             parsed_urls[attr] = raw_url
 
         config.vote_threshold = threshold
+        if "shift_quota_minutes" in form:
+            raw_quota = str(form.get("shift_quota_minutes", "")).strip()
+            if raw_quota:
+                try:
+                    q_val = int(raw_quota)
+                    if 0 <= q_val <= 10080:
+                        config.shift_quota_minutes = q_val
+                except ValueError:
+                    pass
+        if "ticket_auto_close_hours" in form:
+            raw_ac = str(form.get("ticket_auto_close_hours", "")).strip()
+            if not raw_ac or raw_ac == "0":
+                config.ticket_auto_close_hours = None
+            else:
+                try:
+                    ac_val = int(raw_ac)
+                    if 1 <= ac_val <= 720:
+                        config.ticket_auto_close_hours = ac_val
+                except ValueError:
+                    pass
+
         for attr, val in parsed_urls.items():
             setattr(config, attr, val)
 
@@ -1822,7 +1980,7 @@ class TicketDashboardServer:
         if session is None:
             return False, True, ""
 
-        if session.user_id == owner_id:
+        if session.user_id == owner_id or is_bot_owner(session.user_id, self.bot):
             return True, False, ""
 
         oauth_guild = next(

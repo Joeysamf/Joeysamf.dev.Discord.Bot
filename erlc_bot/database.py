@@ -25,6 +25,8 @@ class ShiftRecord:
     ended_at: float | None
     duration_seconds: float
     note: str | None
+    break_started_at: float | None = None
+    break_seconds: float = 0.0
 
 
 @dataclass(slots=True)
@@ -53,6 +55,8 @@ class TranscriptIndexRow:
     message_count: int
     created_at: str | None
     closed_at: str
+    first_response_seconds: float | None = None
+    duration_seconds: float | None = None
 
 
 class BotDatabase:
@@ -61,6 +65,7 @@ class BotDatabase:
     def __init__(self, path: Path) -> None:
         self.path = path
         self._lock = threading.RLock()
+        self._fts_enabled = False
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -69,6 +74,14 @@ class BotDatabase:
             self._conn.execute("PRAGMA synchronous=NORMAL;")
             self._conn.execute("PRAGMA foreign_keys=ON;")
             self._init_schema()
+
+    def _ensure_column(self, table: str, column: str, definition: str) -> None:
+        cols = {
+            str(r["name"])
+            for r in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if column not in cols:
+            self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def _init_schema(self) -> None:
         self._conn.executescript(
@@ -110,7 +123,9 @@ class BotDatabase:
                 message_count INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NULL,
                 closed_at TEXT NOT NULL,
-                search_text TEXT NOT NULL DEFAULT ''
+                search_text TEXT NOT NULL DEFAULT '',
+                first_response_seconds REAL NULL,
+                duration_seconds REAL NULL
             );
             CREATE INDEX IF NOT EXISTS idx_transcript_guild_closed
                 ON transcript_index(guild_id, closed_at DESC);
@@ -125,7 +140,9 @@ class BotDatabase:
                 started_at REAL NOT NULL,
                 ended_at REAL NULL,
                 duration_seconds REAL NOT NULL DEFAULT 0,
-                note TEXT NULL
+                note TEXT NULL,
+                break_started_at REAL NULL,
+                break_seconds REAL NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_staff_shifts_guild_user
                 ON staff_shifts(guild_id, user_id);
@@ -293,9 +310,147 @@ class BotDatabase:
                 ON staff_rank_changes(guild_id, target_user_id, case_number DESC);
             CREATE INDEX IF NOT EXISTS idx_staff_rank_changes_guild_case
                 ON staff_rank_changes(guild_id, case_number DESC);
+
+            CREATE TABLE IF NOT EXISTS staff_loas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                username TEXT NOT NULL,
+                duration_text TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                reviewer_id INTEGER NULL,
+                review_note TEXT NULL,
+                created_at REAL NOT NULL,
+                reviewed_at REAL NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_staff_loas_guild_status
+                ON staff_loas(guild_id, status, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS erlc_bolo_watchlist (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                identifier TEXT NOT NULL,
+                identifier_lower TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                added_by INTEGER NOT NULL,
+                created_at REAL NOT NULL,
+                UNIQUE (guild_id, identifier_lower)
+            );
+            CREATE INDEX IF NOT EXISTS idx_erlc_bolo_guild
+                ON erlc_bolo_watchlist(guild_id);
+
+            CREATE TABLE IF NOT EXISTS roblox_links (
+                discord_user_id INTEGER PRIMARY KEY,
+                roblox_user_id INTEGER NOT NULL,
+                roblox_username TEXT NOT NULL,
+                verified_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_roblox_links_roblox_id
+                ON roblox_links(roblox_user_id);
+
+            CREATE TABLE IF NOT EXISTS ticket_blacklist (
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                reason TEXT NULL,
+                added_by INTEGER NOT NULL,
+                created_at REAL NOT NULL,
+                PRIMARY KEY (guild_id, user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS saved_playlists (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                name_lower TEXT NOT NULL,
+                created_by INTEGER NOT NULL,
+                tracks_json TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                UNIQUE (guild_id, name_lower)
+            );
+            CREATE INDEX IF NOT EXISTS idx_saved_playlists_guild
+                ON saved_playlists(guild_id);
+
+            CREATE TABLE IF NOT EXISTS session_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                host_id INTEGER NOT NULL,
+                cohost_id INTEGER NULL,
+                created_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_session_history_guild
+                ON session_history(guild_id, created_at DESC);
             """
         )
+        # Safe additive migrations for existing databases
+        self._ensure_column("staff_shifts", "break_started_at", "REAL NULL")
+        self._ensure_column("staff_shifts", "break_seconds", "REAL NOT NULL DEFAULT 0")
+        self._ensure_column("transcript_index", "first_response_seconds", "REAL NULL")
+        self._ensure_column("transcript_index", "duration_seconds", "REAL NULL")
+
+        # SQLite FTS5 virtual table for fast full-text transcript search
+        try:
+            self._conn.execute(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS transcript_fts USING fts5(
+                    transcript_id UNINDEXED,
+                    guild_id UNINDEXED,
+                    channel_name,
+                    owner_name,
+                    closed_by_name,
+                    close_reason,
+                    search_text
+                );
+                """
+            )
+            self._fts_enabled = True
+            self._backfill_transcript_fts()
+        except sqlite3.OperationalError:
+            self._fts_enabled = False
         self._conn.commit()
+
+    def _backfill_transcript_fts(self) -> None:
+        if not self._fts_enabled:
+            return
+        rows = self._conn.execute(
+            """
+            SELECT ti.transcript_id, ti.guild_id, ti.channel_name, ti.owner_name,
+                   ti.closed_by_name, COALESCE(ti.close_reason, '') AS close_reason,
+                   ti.search_text
+            FROM transcript_index ti
+            WHERE ti.transcript_id NOT IN (SELECT transcript_id FROM transcript_fts)
+            """
+        ).fetchall()
+        if rows:
+            self._conn.executemany(
+                """
+                INSERT INTO transcript_fts (
+                    transcript_id, guild_id, channel_name, owner_name,
+                    closed_by_name, close_reason, search_text
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        r["transcript_id"],
+                        str(r["guild_id"]),
+                        r["channel_name"],
+                        r["owner_name"],
+                        r["closed_by_name"],
+                        r["close_reason"],
+                        r["search_text"],
+                    )
+                    for r in rows
+                ],
+            )
+
+    def ping(self) -> float:
+        """Execute a lightweight query and return round-trip latency in milliseconds."""
+        t0 = time.monotonic()
+        with self._lock:
+            self._conn.execute("SELECT 1").fetchone()
+        return round((time.monotonic() - t0) * 1000.0, 2)
 
     def close(self) -> None:
         with self._lock:
@@ -506,7 +661,10 @@ class BotDatabase:
         created_at: str | None,
         closed_at: str,
         search_text: str,
+        first_response_seconds: float | None = None,
+        duration_seconds: float | None = None,
     ) -> None:
+        trimmed_search = search_text[:20000]
         with self._lock:
             self._conn.execute(
                 """
@@ -514,8 +672,9 @@ class BotDatabase:
                     transcript_id, guild_id, guild_name, channel_id, channel_name,
                     category_key, category_label, category_emoji,
                     owner_id, owner_name, closed_by_id, closed_by_name,
-                    close_reason, message_count, created_at, closed_at, search_text
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    close_reason, message_count, created_at, closed_at, search_text,
+                    first_response_seconds, duration_seconds
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(transcript_id) DO UPDATE SET
                     guild_name = excluded.guild_name,
                     channel_name = excluded.channel_name,
@@ -527,7 +686,9 @@ class BotDatabase:
                     close_reason = excluded.close_reason,
                     message_count = excluded.message_count,
                     closed_at = excluded.closed_at,
-                    search_text = excluded.search_text
+                    search_text = excluded.search_text,
+                    first_response_seconds = COALESCE(excluded.first_response_seconds, transcript_index.first_response_seconds),
+                    duration_seconds = COALESCE(excluded.duration_seconds, transcript_index.duration_seconds)
                 """,
                 (
                     transcript_id,
@@ -546,9 +707,33 @@ class BotDatabase:
                     message_count,
                     created_at,
                     closed_at,
-                    search_text[:20000],
+                    trimmed_search,
+                    first_response_seconds,
+                    duration_seconds,
                 ),
             )
+            if self._fts_enabled:
+                self._conn.execute(
+                    "DELETE FROM transcript_fts WHERE transcript_id = ?",
+                    (transcript_id,),
+                )
+                self._conn.execute(
+                    """
+                    INSERT INTO transcript_fts (
+                        transcript_id, guild_id, channel_name, owner_name,
+                        closed_by_name, close_reason, search_text
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        transcript_id,
+                        str(guild_id),
+                        channel_name,
+                        owner_name,
+                        closed_by_name,
+                        close_reason or "",
+                        trimmed_search,
+                    ),
+                )
             self._conn.commit()
 
     def indexed_transcript_ids(self) -> set[str]:
@@ -557,6 +742,21 @@ class BotDatabase:
                 "SELECT transcript_id FROM transcript_index"
             ).fetchall()
         return {str(r["transcript_id"]) for r in rows}
+
+    @staticmethod
+    def _build_fts_query(raw: str) -> str | None:
+        tokens = [
+            "".join(ch for ch in part if ch.isalnum() or ch in {"_", "-"})
+            for part in raw.strip().split()
+        ]
+        cleaned = [t for t in tokens if t]
+        if not cleaned:
+            return None
+        return " AND ".join(f'"{t}"*' for t in cleaned[:12])
+
+    @staticmethod
+    def _escape_like(raw: str) -> str:
+        return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
     def query_transcript_index(
         self,
@@ -599,13 +799,26 @@ class BotDatabase:
             params.append(category_filter)
 
         if search_query and search_query.strip():
-            like_pattern = f"%{search_query.strip().lower()}%"
-            clauses.append(
-                "(LOWER(channel_name) LIKE ? OR LOWER(owner_name) LIKE ? "
-                "OR LOWER(closed_by_name) LIKE ? OR LOWER(COALESCE(close_reason, '')) LIKE ? "
-                "OR LOWER(search_text) LIKE ?)"
-            )
-            params.extend([like_pattern] * 5)
+            raw_q = search_query.strip()
+            fts_q = self._build_fts_query(raw_q) if self._fts_enabled else None
+            # Only use pure FTS5 when tokens are alphanumeric words; keep escaped LIKE fallback
+            # so substring/punctuation queries (e.g. "ticket-123" or middle-of-word matches) still match.
+            escaped_like = f"%{self._escape_like(raw_q.lower())}%"
+            if fts_q is not None:
+                clauses.append(
+                    "(transcript_id IN (SELECT transcript_id FROM transcript_fts WHERE guild_id = ? AND transcript_fts MATCH ?) "
+                    "OR LOWER(channel_name) LIKE ? ESCAPE '\\' OR LOWER(owner_name) LIKE ? ESCAPE '\\' "
+                    "OR LOWER(closed_by_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(close_reason, '')) LIKE ? ESCAPE '\\' "
+                    "OR LOWER(search_text) LIKE ? ESCAPE '\\')"
+                )
+                params.extend([str(guild_id), fts_q, *([escaped_like] * 5)])
+            else:
+                clauses.append(
+                    "(LOWER(channel_name) LIKE ? ESCAPE '\\' OR LOWER(owner_name) LIKE ? ESCAPE '\\' "
+                    "OR LOWER(closed_by_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(close_reason, '')) LIKE ? ESCAPE '\\' "
+                    "OR LOWER(search_text) LIKE ? ESCAPE '\\')"
+                )
+                params.extend([escaped_like] * 5)
 
         where_sql = " AND ".join(clauses)
         safe_page = max(1, page)
@@ -624,7 +837,8 @@ class BotDatabase:
                 SELECT transcript_id, guild_id, guild_name, channel_id, channel_name,
                        category_key, category_label, category_emoji,
                        owner_id, owner_name, closed_by_id, closed_by_name,
-                       close_reason, message_count, created_at, closed_at
+                       close_reason, message_count, created_at, closed_at,
+                       first_response_seconds, duration_seconds
                 FROM transcript_index
                 WHERE {where_sql}
                 ORDER BY closed_at DESC
@@ -651,10 +865,49 @@ class BotDatabase:
                 message_count=int(r["message_count"]),
                 created_at=r["created_at"],
                 closed_at=str(r["closed_at"]),
+                first_response_seconds=(
+                    float(r["first_response_seconds"])
+                    if r["first_response_seconds"] is not None
+                    else None
+                ),
+                duration_seconds=(
+                    float(r["duration_seconds"])
+                    if r["duration_seconds"] is not None
+                    else None
+                ),
             )
             for r in rows
         ]
         return items, total
+
+    def get_ticket_sla_stats(self, guild_id: int) -> dict[str, Any]:
+        """Return average first-response and close-duration metrics for a guild's closed tickets."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       AVG(first_response_seconds) AS avg_first_response,
+                       AVG(duration_seconds) AS avg_duration
+                FROM transcript_index
+                WHERE guild_id = ?
+                """,
+                (int(guild_id),),
+            ).fetchone()
+        if row is None:
+            return {"total": 0, "avg_first_response": None, "avg_duration": None}
+        return {
+            "total": int(row["total"] or 0),
+            "avg_first_response": (
+                float(row["avg_first_response"])
+                if row["avg_first_response"] is not None
+                else None
+            ),
+            "avg_duration": (
+                float(row["avg_duration"])
+                if row["avg_duration"] is not None
+                else None
+            ),
+        }
 
     # ------------------------------------------------------------------
     # Staff shifts
@@ -703,8 +956,10 @@ class BotDatabase:
                 return None
             cur = self._conn.execute(
                 """
-                INSERT INTO staff_shifts (guild_id, user_id, username, started_at, ended_at, duration_seconds, note)
-                VALUES (?, ?, ?, ?, NULL, 0, ?)
+                INSERT INTO staff_shifts (
+                    guild_id, user_id, username, started_at, ended_at,
+                    duration_seconds, note, break_started_at, break_seconds
+                ) VALUES (?, ?, ?, ?, NULL, 0, ?, NULL, 0)
                 """,
                 (guild_id, user_id, username, ts, note),
             )
@@ -719,7 +974,69 @@ class BotDatabase:
             ended_at=None,
             duration_seconds=0.0,
             note=note,
+            break_started_at=None,
+            break_seconds=0.0,
         )
+
+    def start_shift_break(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        now: float | None = None,
+    ) -> ShiftRecord | None:
+        ts = now if now is not None else time.time()
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM staff_shifts
+                WHERE guild_id = ? AND user_id = ? AND ended_at IS NULL
+                ORDER BY started_at DESC LIMIT 1
+                """,
+                (guild_id, user_id),
+            ).fetchone()
+            if row is None or row["break_started_at"] is not None:
+                return None
+            self._conn.execute(
+                "UPDATE staff_shifts SET break_started_at = ? WHERE id = ?",
+                (ts, int(row["id"])),
+            )
+            self._conn.commit()
+            updated = self._conn.execute(
+                "SELECT * FROM staff_shifts WHERE id = ?", (int(row["id"]),)
+            ).fetchone()
+        return self._row_to_shift(updated) if updated is not None else None
+
+    def end_shift_break(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        now: float | None = None,
+    ) -> ShiftRecord | None:
+        ts = now if now is not None else time.time()
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM staff_shifts
+                WHERE guild_id = ? AND user_id = ? AND ended_at IS NULL
+                ORDER BY started_at DESC LIMIT 1
+                """,
+                (guild_id, user_id),
+            ).fetchone()
+            if row is None or row["break_started_at"] is None:
+                return None
+            added_break = max(0.0, ts - float(row["break_started_at"]))
+            total_break = float(row["break_seconds"] or 0.0) + added_break
+            self._conn.execute(
+                "UPDATE staff_shifts SET break_started_at = NULL, break_seconds = ? WHERE id = ?",
+                (total_break, int(row["id"])),
+            )
+            self._conn.commit()
+            updated = self._conn.execute(
+                "SELECT * FROM staff_shifts WHERE id = ?", (int(row["id"]),)
+            ).fetchone()
+        return self._row_to_shift(updated) if updated is not None else None
 
     def end_shift(
         self,
@@ -741,17 +1058,22 @@ class BotDatabase:
             ).fetchone()
             if row is None:
                 return None
-            duration = max(0.0, ts - float(row["started_at"]))
+            total_break = float(row["break_seconds"] or 0.0)
+            if row["break_started_at"] is not None:
+                total_break += max(0.0, ts - float(row["break_started_at"]))
+            raw_elapsed = max(0.0, ts - float(row["started_at"]))
+            duration = max(0.0, raw_elapsed - total_break)
             combined_note = row["note"]
             if end_note:
                 combined_note = f"{combined_note} | {end_note}" if combined_note else end_note
             self._conn.execute(
                 """
                 UPDATE staff_shifts
-                SET ended_at = ?, duration_seconds = ?, note = ?
+                SET ended_at = ?, duration_seconds = ?, note = ?,
+                    break_started_at = NULL, break_seconds = ?
                 WHERE id = ?
                 """,
-                (ts, duration, combined_note, int(row["id"])),
+                (ts, duration, combined_note, total_break, int(row["id"])),
             )
             self._conn.commit()
             return ShiftRecord(
@@ -763,7 +1085,111 @@ class BotDatabase:
                 ended_at=ts,
                 duration_seconds=duration,
                 note=combined_note,
+                break_started_at=None,
+                break_seconds=total_break,
             )
+
+    def get_recent_shifts(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        limit: int = 7,
+    ) -> list[ShiftRecord]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM staff_shifts
+                WHERE guild_id = ? AND user_id = ? AND ended_at IS NOT NULL
+                ORDER BY started_at DESC
+                LIMIT ?
+                """,
+                (guild_id, user_id, max(1, int(limit))),
+            ).fetchall()
+        return [self._row_to_shift(r) for r in rows]
+
+    def get_user_shift_summary(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        quota_since_ts: float | None = None,
+        recent_limit: int = 7,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        ts = now if now is not None else time.time()
+        with self._lock:
+            active_row = self._conn.execute(
+                """
+                SELECT * FROM staff_shifts
+                WHERE guild_id = ? AND user_id = ? AND ended_at IS NULL
+                ORDER BY started_at DESC LIMIT 1
+                """,
+                (guild_id, user_id),
+            ).fetchone()
+            totals_row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS cnt,
+                       COALESCE(SUM(duration_seconds), 0) AS total_shift,
+                       COALESCE(SUM(break_seconds), 0) AS total_break,
+                       MAX(ended_at) AS last_ended_at
+                FROM staff_shifts
+                WHERE guild_id = ? AND user_id = ? AND ended_at IS NOT NULL
+                """,
+                (guild_id, user_id),
+            ).fetchone()
+            if quota_since_ts is not None:
+                period_row = self._conn.execute(
+                    """
+                    SELECT COALESCE(SUM(duration_seconds), 0) AS period_shift
+                    FROM staff_shifts
+                    WHERE guild_id = ? AND user_id = ? AND ended_at IS NOT NULL AND started_at >= ?
+                    """,
+                    (guild_id, user_id, quota_since_ts),
+                ).fetchone()
+                period_shift = float(period_row["period_shift"]) if period_row is not None else 0.0
+            else:
+                period_shift = float(totals_row["total_shift"]) if totals_row is not None else 0.0
+            recent_rows = self._conn.execute(
+                """
+                SELECT * FROM staff_shifts
+                WHERE guild_id = ? AND user_id = ? AND ended_at IS NOT NULL
+                ORDER BY started_at DESC
+                LIMIT ?
+                """,
+                (guild_id, user_id, max(1, int(recent_limit))),
+            ).fetchall()
+
+        active = self._row_to_shift(active_row) if active_row is not None else None
+        total_shift = float(totals_row["total_shift"]) if totals_row is not None else 0.0
+        total_break = float(totals_row["total_break"]) if totals_row is not None else 0.0
+        shift_count = int(totals_row["cnt"]) if totals_row is not None else 0
+        last_ended_at = (
+            float(totals_row["last_ended_at"])
+            if totals_row is not None and totals_row["last_ended_at"] is not None
+            else None
+        )
+
+        # Include live active shift elapsed time & break time in totals
+        if active is not None:
+            active_break = active.break_seconds
+            if active.break_started_at is not None:
+                active_break += max(0.0, ts - active.break_started_at)
+            active_elapsed = max(0.0, (ts - active.started_at) - active_break)
+            total_shift += active_elapsed
+            total_break += active_break
+            if quota_since_ts is None or active.started_at >= quota_since_ts:
+                period_shift += active_elapsed
+
+        return {
+            "active_shift": active,
+            "shift_count": shift_count,
+            "total_shift_seconds": total_shift,
+            "total_break_seconds": total_break,
+            "period_shift_seconds": period_shift,
+            "last_ended_at": last_ended_at,
+            "recent_shifts": [self._row_to_shift(r) for r in recent_rows],
+        }
 
     def get_user_shift_stats(
         self,
@@ -843,6 +1269,17 @@ class BotDatabase:
 
     @staticmethod
     def _row_to_shift(row: sqlite3.Row) -> ShiftRecord:
+        keys = row.keys()
+        break_started = (
+            float(row["break_started_at"])
+            if "break_started_at" in keys and row["break_started_at"] is not None
+            else None
+        )
+        break_secs = (
+            float(row["break_seconds"] or 0.0)
+            if "break_seconds" in keys
+            else 0.0
+        )
         return ShiftRecord(
             id=int(row["id"]),
             guild_id=int(row["guild_id"]),
@@ -852,6 +1289,8 @@ class BotDatabase:
             ended_at=float(row["ended_at"]) if row["ended_at"] is not None else None,
             duration_seconds=float(row["duration_seconds"]),
             note=row["note"],
+            break_started_at=break_started,
+            break_seconds=break_secs,
         )
 
     # ------------------------------------------------------------------
@@ -2017,6 +2456,496 @@ class BotDatabase:
                 params,
             ).fetchall()
         return [self._row_to_rank_change(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Staff Leave of Absence (LOA)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_loa(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "guild_id": int(row["guild_id"]),
+            "user_id": int(row["user_id"]),
+            "username": str(row["username"]),
+            "duration_text": str(row["duration_text"]),
+            "reason": str(row["reason"]),
+            "status": str(row["status"]),
+            "reviewer_id": int(row["reviewer_id"]) if row["reviewer_id"] is not None else None,
+            "review_note": str(row["review_note"]) if row["review_note"] is not None else None,
+            "created_at": float(row["created_at"]),
+            "reviewed_at": float(row["reviewed_at"]) if row["reviewed_at"] is not None else None,
+        }
+
+    def create_loa(
+        self,
+        guild_id: int,
+        user_id: int,
+        username: str,
+        duration_text: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        now = time.time()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO staff_loas (
+                    guild_id, user_id, username, duration_text, reason, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+                """,
+                (
+                    int(guild_id),
+                    int(user_id),
+                    username.strip()[:100],
+                    duration_text.strip()[:120],
+                    reason.strip()[:1000],
+                    now,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM staff_loas WHERE id = ?", (int(cur.lastrowid or 0),)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_loa(row)
+
+    def get_loa(self, loa_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM staff_loas WHERE id = ?", (int(loa_id),)
+            ).fetchone()
+        return self._row_to_loa(row) if row is not None else None
+
+    def update_loa_status(
+        self,
+        loa_id: int,
+        status: str,
+        *,
+        reviewer_id: int | None = None,
+        review_note: str | None = None,
+    ) -> dict[str, Any] | None:
+        now = time.time()
+        cleaned_note = review_note.strip()[:500] if isinstance(review_note, str) and review_note.strip() else None
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE staff_loas
+                SET status = ?, reviewer_id = ?, review_note = ?, reviewed_at = ?
+                WHERE id = ?
+                """,
+                (status.strip().lower(), reviewer_id, cleaned_note, now, int(loa_id)),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                return None
+            row = self._conn.execute(
+                "SELECT * FROM staff_loas WHERE id = ?", (int(loa_id),)
+            ).fetchone()
+        return self._row_to_loa(row) if row is not None else None
+
+    def list_loas(
+        self,
+        guild_id: int,
+        *,
+        status: str | None = None,
+        user_id: int | None = None,
+        limit: int = 25,
+    ) -> list[dict[str, Any]]:
+        clauses = ["guild_id = ?"]
+        params: list[Any] = [int(guild_id)]
+        if status:
+            clauses.append("status = ?")
+            params.append(status.strip().lower())
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            params.append(int(user_id))
+        params.append(max(1, int(limit)))
+        where_sql = " AND ".join(clauses)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM staff_loas WHERE {where_sql} ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [self._row_to_loa(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # ER:LC BOLO / Watchlist
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_bolo(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "guild_id": int(row["guild_id"]),
+            "identifier": str(row["identifier"]),
+            "reason": str(row["reason"]),
+            "added_by": int(row["added_by"]),
+            "created_at": float(row["created_at"]),
+        }
+
+    def add_bolo(
+        self,
+        guild_id: int,
+        identifier: str,
+        reason: str,
+        added_by: int,
+    ) -> dict[str, Any]:
+        cleaned = identifier.strip()[:100]
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO erlc_bolo_watchlist (
+                    guild_id, identifier, identifier_lower, reason, added_by, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, identifier_lower) DO UPDATE SET
+                    identifier = excluded.identifier,
+                    reason = excluded.reason,
+                    added_by = excluded.added_by,
+                    created_at = excluded.created_at
+                """,
+                (int(guild_id), cleaned, cleaned.lower(), reason.strip()[:500], int(added_by), now),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM erlc_bolo_watchlist WHERE guild_id = ? AND identifier_lower = ?",
+                (int(guild_id), cleaned.lower()),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_bolo(row)
+
+    def remove_bolo(self, guild_id: int, identifier: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM erlc_bolo_watchlist WHERE guild_id = ? AND identifier_lower = ?",
+                (int(guild_id), identifier.strip().lower()),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def list_bolos(self, guild_id: int, *, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM erlc_bolo_watchlist WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?",
+                (int(guild_id), max(1, int(limit))),
+            ).fetchall()
+        return [self._row_to_bolo(r) for r in rows]
+
+    def find_matching_bolos(self, guild_id: int, raw_player: str) -> list[dict[str, Any]]:
+        """Match a raw ER:LC player string ('Name:12345' or 'Name') against guild BOLOs."""
+        cleaned = raw_player.strip()
+        if not cleaned:
+            return []
+        candidates = {cleaned.lower()}
+        if ":" in cleaned:
+            name, uid = cleaned.rsplit(":", 1)
+            if name.strip():
+                candidates.add(name.strip().lower())
+            if uid.strip():
+                candidates.add(uid.strip().lower())
+        placeholders = ",".join("?" for _ in candidates)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM erlc_bolo_watchlist WHERE guild_id = ? AND identifier_lower IN ({placeholders})",
+                [int(guild_id), *sorted(candidates)],
+            ).fetchall()
+        return [self._row_to_bolo(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Roblox <-> Discord Account Links
+    # ------------------------------------------------------------------
+
+    def set_roblox_link(
+        self,
+        discord_user_id: int,
+        roblox_user_id: int,
+        roblox_username: str,
+    ) -> dict[str, Any]:
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO roblox_links (discord_user_id, roblox_user_id, roblox_username, verified_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(discord_user_id) DO UPDATE SET
+                    roblox_user_id = excluded.roblox_user_id,
+                    roblox_username = excluded.roblox_username,
+                    verified_at = excluded.verified_at
+                """,
+                (int(discord_user_id), int(roblox_user_id), roblox_username.strip()[:64], now),
+            )
+            self._conn.commit()
+        return {
+            "discord_user_id": int(discord_user_id),
+            "roblox_user_id": int(roblox_user_id),
+            "roblox_username": roblox_username.strip()[:64],
+            "verified_at": now,
+        }
+
+    def get_roblox_link(self, discord_user_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM roblox_links WHERE discord_user_id = ?",
+                (int(discord_user_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "discord_user_id": int(row["discord_user_id"]),
+            "roblox_user_id": int(row["roblox_user_id"]),
+            "roblox_username": str(row["roblox_username"]),
+            "verified_at": float(row["verified_at"]),
+        }
+
+    def get_roblox_link_by_roblox(self, roblox_user_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM roblox_links WHERE roblox_user_id = ?",
+                (int(roblox_user_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "discord_user_id": int(row["discord_user_id"]),
+            "roblox_user_id": int(row["roblox_user_id"]),
+            "roblox_username": str(row["roblox_username"]),
+            "verified_at": float(row["verified_at"]),
+        }
+
+    def delete_roblox_link(self, discord_user_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM roblox_links WHERE discord_user_id = ?",
+                (int(discord_user_id),),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Ticket Blacklist
+    # ------------------------------------------------------------------
+
+    def add_ticket_blacklist(
+        self,
+        guild_id: int,
+        user_id: int,
+        added_by: int,
+        *,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        now = time.time()
+        cleaned = reason.strip()[:500] if isinstance(reason, str) and reason.strip() else None
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO ticket_blacklist (guild_id, user_id, reason, added_by, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, user_id) DO UPDATE SET
+                    reason = excluded.reason,
+                    added_by = excluded.added_by,
+                    created_at = excluded.created_at
+                """,
+                (int(guild_id), int(user_id), cleaned, int(added_by), now),
+            )
+            self._conn.commit()
+        return {
+            "guild_id": int(guild_id),
+            "user_id": int(user_id),
+            "reason": cleaned,
+            "added_by": int(added_by),
+            "created_at": now,
+        }
+
+    def remove_ticket_blacklist(self, guild_id: int, user_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM ticket_blacklist WHERE guild_id = ? AND user_id = ?",
+                (int(guild_id), int(user_id)),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def get_ticket_blacklist_entry(
+        self, guild_id: int, user_id: int
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM ticket_blacklist WHERE guild_id = ? AND user_id = ?",
+                (int(guild_id), int(user_id)),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "guild_id": int(row["guild_id"]),
+            "user_id": int(row["user_id"]),
+            "reason": str(row["reason"]) if row["reason"] is not None else None,
+            "added_by": int(row["added_by"]),
+            "created_at": float(row["created_at"]),
+        }
+
+    def list_ticket_blacklist(self, guild_id: int) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM ticket_blacklist WHERE guild_id = ? ORDER BY created_at DESC",
+                (int(guild_id),),
+            ).fetchall()
+        return [
+            {
+                "guild_id": int(r["guild_id"]),
+                "user_id": int(r["user_id"]),
+                "reason": str(r["reason"]) if r["reason"] is not None else None,
+                "added_by": int(r["added_by"]),
+                "created_at": float(r["created_at"]),
+            }
+            for r in rows
+        ]
+
+    # ------------------------------------------------------------------
+    # Saved Server Music Playlists
+    # ------------------------------------------------------------------
+
+    def save_playlist(
+        self,
+        guild_id: int,
+        name: str,
+        created_by: int,
+        tracks: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        now = time.time()
+        cleaned = name.strip()[:80]
+        encoded = json.dumps(tracks[:100])
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO saved_playlists (
+                    guild_id, name, name_lower, created_by, tracks_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, name_lower) DO UPDATE SET
+                    name = excluded.name,
+                    created_by = excluded.created_by,
+                    tracks_json = excluded.tracks_json,
+                    updated_at = excluded.updated_at
+                """,
+                (int(guild_id), cleaned, cleaned.lower(), int(created_by), encoded, now, now),
+            )
+            self._conn.commit()
+        return {
+            "guild_id": int(guild_id),
+            "name": cleaned,
+            "created_by": int(created_by),
+            "tracks": tracks[:100],
+            "updated_at": now,
+        }
+
+    def get_playlist(self, guild_id: int, name: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM saved_playlists WHERE guild_id = ? AND name_lower = ?",
+                (int(guild_id), name.strip().lower()),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            tracks = json.loads(row["tracks_json"])
+        except (TypeError, json.JSONDecodeError):
+            tracks = []
+        return {
+            "id": int(row["id"]),
+            "guild_id": int(row["guild_id"]),
+            "name": str(row["name"]),
+            "created_by": int(row["created_by"]),
+            "tracks": tracks if isinstance(tracks, list) else [],
+            "created_at": float(row["created_at"]),
+            "updated_at": float(row["updated_at"]),
+        }
+
+    def list_playlists(self, guild_id: int) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM saved_playlists WHERE guild_id = ? ORDER BY updated_at DESC",
+                (int(guild_id),),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                tracks = json.loads(r["tracks_json"])
+            except (TypeError, json.JSONDecodeError):
+                tracks = []
+            out.append(
+                {
+                    "id": int(r["id"]),
+                    "guild_id": int(r["guild_id"]),
+                    "name": str(r["name"]),
+                    "created_by": int(r["created_by"]),
+                    "track_count": len(tracks) if isinstance(tracks, list) else 0,
+                    "updated_at": float(r["updated_at"]),
+                }
+            )
+        return out
+
+    def delete_playlist(self, guild_id: int, name: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM saved_playlists WHERE guild_id = ? AND name_lower = ?",
+                (int(guild_id), name.strip().lower()),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Session Host History
+    # ------------------------------------------------------------------
+
+    def record_session_event(
+        self,
+        guild_id: int,
+        event_type: str,
+        host_id: int,
+        *,
+        cohost_id: int | None = None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO session_history (guild_id, event_type, host_id, cohost_id, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (int(guild_id), event_type.strip().lower(), int(host_id), cohost_id, time.time()),
+            )
+            self._conn.commit()
+
+    def get_session_host_stats(
+        self, guild_id: int, *, since_ts: float | None = None, limit: int = 15
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if since_ts is not None:
+                rows = self._conn.execute(
+                    """
+                    SELECT host_id, COUNT(*) AS hosted_count
+                    FROM session_history
+                    WHERE guild_id = ? AND event_type = 'start' AND created_at >= ?
+                    GROUP BY host_id
+                    ORDER BY hosted_count DESC
+                    LIMIT ?
+                    """,
+                    (int(guild_id), since_ts, max(1, int(limit))),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT host_id, COUNT(*) AS hosted_count
+                    FROM session_history
+                    WHERE guild_id = ? AND event_type = 'start'
+                    GROUP BY host_id
+                    ORDER BY hosted_count DESC
+                    LIMIT ?
+                    """,
+                    (int(guild_id), max(1, int(limit))),
+                ).fetchall()
+        return [
+            {"host_id": int(r["host_id"]), "hosted_count": int(r["hosted_count"])}
+            for r in rows
+        ]
 
     # ------------------------------------------------------------------
     # Async offload convenience

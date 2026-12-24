@@ -6,11 +6,13 @@ import json
 import logging
 import os
 import sys
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -52,6 +54,11 @@ from erlc_bot.music import MusicManager
 from erlc_bot.music_sources import cleanup_stale_audio_cache
 from erlc_bot.permissions import can_run_erlc_command, is_erlc_mod
 from erlc_bot.staff_management import register_staff_management_commands
+from erlc_bot.staff_shifts import (
+    SHIFT_AND_LOA_DYNAMIC_ITEMS,
+    build_loa_group,
+    build_shift_group,
+)
 from erlc_bot.stats_channels import (
     update_join_code_channel,
     update_member_count_channel,
@@ -60,10 +67,11 @@ from erlc_bot.tickets import (
     TICKET_DYNAMIC_ITEMS,
     build_escalate_command,
     build_ticket_group,
+    check_stale_tickets_for_guild,
     post_or_update_ticket_panel,
 )
 from erlc_bot.transcripts import TranscriptStore
-from erlc_bot.utils import is_bot_owner, resolve_log_channel
+from erlc_bot.utils import is_bot_owner, resolve_log_channel, safe_http_url
 from erlc_bot.views import (
     ServerStatusView,
     SessionView,
@@ -197,6 +205,11 @@ class ErlcBot(commands.Bot):
         self.session_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._feedback_sticky_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._feedback_sticky_posting: set[int] = set()
+        self._feedback_sticky_last_post: dict[int, float] = {}
+        self._feedback_sticky_debounce_tasks: dict[int, asyncio.Task[Any]] = {}
+        self.feedback_sticky_debounce_seconds: float = 3.0
+        self._last_batched_log_poll: dict[int, float] = {}
+        self._panel_fingerprints: dict[tuple[int, str], str] = {}
         self.command_delete_delay: float = COMMAND_DELETE_DELAY_SECONDS
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._commands_registered: bool = False
@@ -220,6 +233,37 @@ class ErlcBot(commands.Bot):
         logger.info("Synced %d global slash commands (%s).", len(synced), current_hash[:10])
         return synced
 
+    async def _send_error_webhook(
+        self,
+        cmd_name: str,
+        guild_id: int | None,
+        user_id: int | None,
+        error: BaseException,
+    ) -> None:
+        webhook_url = safe_http_url(os.getenv("ERROR_WEBHOOK_URL", ""))
+        if not webhook_url:
+            return
+        payload = {
+            "embeds": [
+                {
+                    "title": f"⚠️ Unhandled Command Error: /{cmd_name}",
+                    "description": f"```{type(error).__name__}: {str(error)[:1500]}```",
+                    "color": 0xED4245,
+                    "fields": [
+                        {"name": "Guild ID", "value": f"`{guild_id}`", "inline": True},
+                        {"name": "User ID", "value": f"`{user_id}`", "inline": True},
+                    ],
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+            ]
+        }
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as sess:
+                async with sess.post(webhook_url, json=payload):
+                    pass
+        except Exception:
+            logger.debug("Error webhook delivery failed", exc_info=True)
+
     async def _on_app_command_error(
         self,
         interaction: discord.Interaction,
@@ -237,14 +281,22 @@ class ErlcBot(commands.Bot):
         elif isinstance(error, app_commands.CheckFailure):
             msg = f"{em('failure', '❌')} You are not authorized to run this command."
         else:
+            guild_id = getattr(interaction.guild, "id", None)
+            user_id = getattr(interaction.user, "id", None)
             logger.error(
                 "Unhandled error in slash command /%s (guild=%s, user=%s): %s",
                 cmd_name,
-                getattr(interaction.guild, "id", None),
-                getattr(interaction.user, "id", None),
+                guild_id,
+                user_id,
                 original,
                 exc_info=original,
             )
+            if safe_http_url(os.getenv("ERROR_WEBHOOK_URL", "")):
+                task = asyncio.create_task(
+                    self._send_error_webhook(cmd_name, guild_id, user_id, original)
+                )
+                self._background_tasks.add(task)
+                task.add_done_callback(self._background_tasks.discard)
             msg = f"{em('failure', '❌')} Something went wrong while running that command. Please try again shortly."
 
         try:
@@ -268,6 +320,7 @@ class ErlcBot(commands.Bot):
             SpamReportButton,
             UpdateDmOptOutButton,
             *TICKET_DYNAMIC_ITEMS,
+            *SHIFT_AND_LOA_DYNAMIC_ITEMS,
         )
         self._register_app_commands()
         self.tree.on_error = self._on_app_command_error  # type: ignore[method-assign]
@@ -298,6 +351,9 @@ class ErlcBot(commands.Bot):
             self.panel_refresh_loop.cancel()
         if self.license_heartbeat_loop.is_running():
             self.license_heartbeat_loop.cancel()
+        for task in list(self._feedback_sticky_debounce_tasks.values()):
+            task.cancel()
+        self._feedback_sticky_debounce_tasks.clear()
         for task in list(self._background_tasks):
             task.cancel()
         self._background_tasks.clear()
@@ -306,6 +362,10 @@ class ErlcBot(commands.Bot):
         await self.license.close()
         await self.music.close()
         await self.erlc.close()
+        try:
+            self.config_store.flush_json_snapshot()
+        except Exception:
+            logger.debug("Could not flush guilds.json snapshot on close", exc_info=True)
         self.db.close()
         await super().close()
 
@@ -633,7 +693,7 @@ class ErlcBot(commands.Bot):
                     )
                 )
                 if not is_own_panel:
-                    await self.repost_sticky_feedback_panel(
+                    await self._handle_sticky_feedback_trigger(
                         message.guild.id, cfg, channel=message.channel
                     )
 
@@ -804,6 +864,38 @@ class ErlcBot(commands.Bot):
         async def _run_one(guild_id: str, config: GuildConfig) -> None:
             async with sem:
                 try:
+                    logs_enabled = bool(
+                        config.erlc_log_feeds
+                        and (config.erlc_log_channel_id or config.log_channel_id)
+                    )
+                    if logs_enabled:
+                        status_data, log_feeds = await self.erlc.fetch_server_bundle(
+                            config.resolve_authorization(),
+                            config.server_key,
+                            feeds=list(config.erlc_log_feeds),
+                        )
+                        if status_data is not None:
+                            await self.update_guild_status(
+                                guild_id, config, prefetched_data=status_data
+                            )
+                            try:
+                                gid_int = int(guild_id)
+                            except ValueError:
+                                return
+                            self._last_batched_log_poll[gid_int] = time.monotonic()
+                            try:
+                                await poll_guild_erlc_logs(
+                                    self,
+                                    gid_int,
+                                    config,
+                                    prefetched_feeds=log_feeds,
+                                )
+                            except Exception:
+                                logger.exception(
+                                    "Failed processing batched ER:LC logs for guild %s",
+                                    guild_id,
+                                )
+                            return
                     await self.update_guild_status(guild_id, config)
                 except Exception:
                     logger.exception("Failed updating status panel for guild %s", guild_id)
@@ -830,6 +922,9 @@ class ErlcBot(commands.Bot):
             try:
                 guild_id = int(guild_id_str)
             except ValueError:
+                return
+            last_batched = self._last_batched_log_poll.get(guild_id, 0.0)
+            if last_batched and (time.monotonic() - last_batched) < ERLC_LOGS_POLL_SECONDS:
                 return
             async with sem:
                 try:
@@ -864,7 +959,7 @@ class ErlcBot(commands.Bot):
             async with sem:
                 if config.ticket_panel_channel_id:
                     try:
-                        await self.refresh_ticket_panel(guild_id, config)
+                        await self.refresh_ticket_panel(guild_id, config, force=False)
                     except Exception:
                         logger.warning(
                             "Failed auto-updating ticket panel for guild %s",
@@ -873,18 +968,34 @@ class ErlcBot(commands.Bot):
                         )
                 if config.feedback_panel_channel_id:
                     try:
-                        await self.refresh_feedback_panel(guild_id, config)
+                        await self.refresh_feedback_panel(guild_id, config, force=False)
                     except Exception:
                         logger.warning(
                             "Failed auto-updating staff feedback panel for guild %s",
                             guild_id,
                             exc_info=True,
                         )
+                if (
+                    config.ticket_auto_close_hours
+                    and self.license.check_guild_access(guild_id, feature="tickets").allowed
+                ):
+                    guild_obj = self.get_guild(guild_id)
+                    if guild_obj is not None:
+                        try:
+                            await check_stale_tickets_for_guild(self, guild_obj, config)
+                        except Exception:
+                            logger.warning(
+                                "Failed checking stale tickets for guild %s",
+                                guild_id,
+                                exc_info=True,
+                            )
 
         targets = [
             (gid, cfg)
             for gid, cfg in self.config_store.items()
-            if cfg.ticket_panel_channel_id or cfg.feedback_panel_channel_id
+            if cfg.ticket_panel_channel_id
+            or cfg.feedback_panel_channel_id
+            or cfg.ticket_auto_close_hours
         ]
         if targets:
             await asyncio.gather(*(_refresh_one(gid, cfg) for gid, cfg in targets))
@@ -958,9 +1069,9 @@ class ErlcBot(commands.Bot):
         if join_key and join_key != config.session_join_key:
             config.session_join_key = join_key
             try:
-                await self.config_store.save_async(int(guild_id))
+                await self.config_store.save_async(int(guild_id), sync_json=False)
             except ValueError:
-                await self.config_store.save_async()
+                await self.config_store.save_async(sync_json=False)
 
         owner_name = await self.erlc.get_owner_name(data)
         view = ServerStatusView(
@@ -995,9 +1106,9 @@ class ErlcBot(commands.Bot):
             else:
                 config.status_message_id = sent.id
                 try:
-                    await self.config_store.save_async(int(guild_id))
+                    await self.config_store.save_async(int(guild_id), sync_json=False)
                 except ValueError:
-                    await self.config_store.save_async()
+                    await self.config_store.save_async(sync_json=False)
 
         guild_obj: discord.Guild | None = getattr(channel, "guild", None)
         if guild_obj is None:
@@ -1068,7 +1179,7 @@ class ErlcBot(commands.Bot):
             await partial_msg.edit(view=view)
         except discord.NotFound:
             config.session_message_id = None
-            await self.config_store.save_async(guild_id)
+            await self.config_store.save_async(guild_id, sync_json=False)
         except discord.HTTPException:
             logger.debug(
                 "Could not refresh session message %s in guild %s",
@@ -1077,8 +1188,40 @@ class ErlcBot(commands.Bot):
                 exc_info=True,
             )
 
+    @staticmethod
+    def _compute_panel_fingerprint(
+        guild: discord.Guild, config: GuildConfig, kind: str
+    ) -> str:
+        icon_obj = getattr(guild, "icon", None)
+        icon_url = str(getattr(icon_obj, "url", icon_obj or ""))
+        guild_name = str(getattr(guild, "name", ""))
+        if kind == "ticket":
+            payload: Any = {
+                "kind": "ticket",
+                "name": guild_name,
+                "icon": icon_url,
+                "server_name": config.server_name,
+                "channel": config.ticket_panel_channel_id,
+                "message": config.ticket_panel_message_id,
+                "banner": config.ticket_banner_url,
+                "logo": config.ticket_logo_url,
+                "categories": config.ticket_categories,
+            }
+        else:
+            payload = {
+                "kind": "feedback",
+                "name": guild_name,
+                "icon": icon_url,
+                "server_name": config.server_name,
+                "channel": config.feedback_panel_channel_id,
+                "message": config.feedback_panel_message_id,
+                "dest": config.feedback_channel_id,
+            }
+        encoded = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
     async def refresh_ticket_panel(
-        self, guild_id: int, config: GuildConfig
+        self, guild_id: int, config: GuildConfig, *, force: bool = True
     ) -> bool:
         """Post or update the auto-updating Ticket Support panel embed for a guild."""
         if not config.ticket_panel_channel_id:
@@ -1087,6 +1230,13 @@ class ErlcBot(commands.Bot):
             return False
         guild = self.get_guild(guild_id)
         if guild is None:
+            return False
+        fp = self._compute_panel_fingerprint(guild, config, "ticket")
+        if (
+            not force
+            and config.ticket_panel_message_id is not None
+            and self._panel_fingerprints.get((guild_id, "ticket")) == fp
+        ):
             return False
         prev_msg_id = config.ticket_panel_message_id
         try:
@@ -1100,10 +1250,14 @@ class ErlcBot(commands.Bot):
             return False
         if config.ticket_panel_message_id != prev_msg_id:
             await self.config_store.save_async(guild_id)
+        if msg is not None:
+            self._panel_fingerprints[(guild_id, "ticket")] = self._compute_panel_fingerprint(
+                guild, config, "ticket"
+            )
         return msg is not None
 
     async def refresh_feedback_panel(
-        self, guild_id: int, config: GuildConfig
+        self, guild_id: int, config: GuildConfig, *, force: bool = True
     ) -> bool:
         """Post or update the auto-updating Staff Feedback panel embed for a guild."""
         if not config.feedback_panel_channel_id:
@@ -1112,6 +1266,13 @@ class ErlcBot(commands.Bot):
             return False
         guild = self.get_guild(guild_id)
         if guild is None:
+            return False
+        fp = self._compute_panel_fingerprint(guild, config, "feedback")
+        if (
+            not force
+            and config.feedback_panel_message_id is not None
+            and self._panel_fingerprints.get((guild_id, "feedback")) == fp
+        ):
             return False
         prev_msg_id = config.feedback_panel_message_id
         try:
@@ -1125,7 +1286,51 @@ class ErlcBot(commands.Bot):
             return False
         if config.feedback_panel_message_id != prev_msg_id:
             await self.config_store.save_async(guild_id)
+        if msg is not None:
+            self._panel_fingerprints[(guild_id, "feedback")] = self._compute_panel_fingerprint(
+                guild, config, "feedback"
+            )
         return msg is not None
+
+    async def _handle_sticky_feedback_trigger(
+        self,
+        guild_id: int,
+        config: GuildConfig,
+        *,
+        channel: discord.abc.Messageable | None = None,
+    ) -> None:
+        """Repost sticky feedback panel immediately when quiet, or coalesce rapid bursts."""
+        window = max(0.0, float(self.feedback_sticky_debounce_seconds))
+        now = time.monotonic()
+        last_post = self._feedback_sticky_last_post.get(guild_id, 0.0)
+        elapsed = now - last_post if last_post > 0 else window
+
+        if window <= 0 or elapsed >= window:
+            pending = self._feedback_sticky_debounce_tasks.pop(guild_id, None)
+            if pending is not None and not pending.done():
+                pending.cancel()
+            await self.repost_sticky_feedback_panel(guild_id, config, channel=channel)
+            return
+
+        # Within cooldown window: coalesce rapid message bursts into one delayed repost.
+        existing = self._feedback_sticky_debounce_tasks.get(guild_id)
+        if existing is not None and not existing.done():
+            return
+
+        delay = max(0.05, window - elapsed)
+
+        async def _delayed_repost() -> None:
+            try:
+                await asyncio.sleep(delay)
+                await self.repost_sticky_feedback_panel(guild_id, channel=channel)
+            except asyncio.CancelledError:
+                return
+            finally:
+                if self._feedback_sticky_debounce_tasks.get(guild_id) is asyncio.current_task():
+                    self._feedback_sticky_debounce_tasks.pop(guild_id, None)
+
+        task = asyncio.create_task(_delayed_repost())
+        self._feedback_sticky_debounce_tasks[guild_id] = task
 
     async def repost_sticky_feedback_panel(
         self,
@@ -1163,8 +1368,9 @@ class ErlcBot(commands.Bot):
                 return None
             finally:
                 self._feedback_sticky_posting.discard(guild_id)
+                self._feedback_sticky_last_post[guild_id] = time.monotonic()
             if msg is not None:
-                await self.config_store.save_async(guild_id)
+                await self.config_store.save_async(guild_id, sync_json=False)
             return msg
 
     async def refresh_guild_embeds(
@@ -1196,9 +1402,9 @@ class ErlcBot(commands.Bot):
         )
         if include_panels:
             if config.ticket_panel_channel_id:
-                await self.refresh_ticket_panel(guild_id, config)
+                await self.refresh_ticket_panel(guild_id, config, force=True)
             if config.feedback_panel_channel_id:
-                await self.refresh_feedback_panel(guild_id, config)
+                await self.refresh_feedback_panel(guild_id, config, force=True)
 
     async def handle_vote_interaction(
         self, interaction: discord.Interaction, guild_id: int
@@ -1242,7 +1448,17 @@ class ErlcBot(commands.Bot):
                         config.session_join_key = join_key
                     voters_snapshot = list(config.vote_voters)
                     config.vote_voters.clear()
-                    await self.config_store.save_async(guild_id)
+                    await self.config_store.save_async(guild_id, sync_json=False)
+                    try:
+                        await self.db.run(
+                            self.db.record_session_event,
+                            guild_id,
+                            "start",
+                            config.session_opened_by_id or interaction.user.id,
+                            cohost_id=config.session_cohost_id,
+                        )
+                    except Exception:
+                        logger.debug("Could not record session start event", exc_info=True)
 
                     open_view = SessionView(
                         guild_id=guild_id,
@@ -1271,7 +1487,7 @@ class ErlcBot(commands.Bot):
                     await self.update_guild_status(str(guild_id), config, prefetched_data=data)
                     return
 
-            await self.config_store.save_async(guild_id)
+            await self.config_store.save_async(guild_id, sync_json=False)
             vote_view = SessionView(
                 guild_id=guild_id,
                 state="vote",
@@ -1298,6 +1514,8 @@ class ErlcBot(commands.Bot):
         register_music_commands(self)
         register_staff_management_commands(self)
         self.tree.add_command(build_staff_group(self))
+        self.tree.add_command(build_shift_group(self))
+        self.tree.add_command(build_loa_group(self))
         self.tree.add_command(build_ticket_group(self))
         self.tree.add_command(build_escalate_command(self))
         self.tree.add_command(build_autorole_group(self))

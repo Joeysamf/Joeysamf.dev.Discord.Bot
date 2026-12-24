@@ -103,6 +103,36 @@ class TicketTranscript:
     def message_count(self) -> int:
         return len(self.messages)
 
+    def compute_sla_metrics(self) -> tuple[float | None, float | None]:
+        """Return ``(first_response_seconds, duration_seconds)`` computed from timestamps."""
+        def _parse_dt(iso_val: str | None) -> datetime | None:
+            if not iso_val:
+                return None
+            try:
+                parsed = datetime.fromisoformat(iso_val.replace("Z", "+00:00"))
+                return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+            except ValueError:
+                return None
+
+        start_dt = _parse_dt(self.created_at)
+        end_dt = _parse_dt(self.closed_at)
+        duration_secs: float | None = None
+        if start_dt is not None and end_dt is not None:
+            duration_secs = max(0.0, (end_dt - start_dt).total_seconds())
+
+        first_resp_secs: float | None = None
+        if start_dt is not None:
+            for msg in self.messages:
+                if bool(msg.get("author_bot")):
+                    continue
+                if int(msg.get("author_id") or 0) == self.owner_id:
+                    continue
+                msg_dt = _parse_dt(msg.get("created_at"))
+                if msg_dt is not None:
+                    first_resp_secs = max(0.0, (msg_dt - start_dt).total_seconds())
+                    break
+        return first_resp_secs, duration_secs
+
     def build_search_text(self) -> str:
         parts: list[str] = []
         for msg in self.messages:
@@ -220,12 +250,28 @@ def _serialize_message(
                 }
             )
 
+    reply_to: dict[str, Any] | None = None
+    ref = getattr(msg, "reference", None)
+    resolved_ref = getattr(ref, "resolved", None) if ref is not None else None
+    if resolved_ref is not None and hasattr(resolved_ref, "author"):
+        ref_author = getattr(resolved_ref, "author", None)
+        ref_author_name = (
+            getattr(ref_author, "display_name", None)
+            or getattr(ref_author, "name", None)
+            or "Unknown"
+        )
+        ref_snippet = str(getattr(resolved_ref, "content", "") or "").strip()[:120]
+        reply_to = {
+            "author_name": str(ref_author_name),
+            "snippet": ref_snippet or "(attachment or embed)",
+        }
+
     author_display = (
         getattr(author, "display_name", None)
         or getattr(author, "name", None)
         or (str(author) if author is not None else "Unknown")
     )
-    return {
+    out: dict[str, Any] = {
         "id": int(getattr(msg, "id", 0) or 0),
         "author_id": int(getattr(author, "id", 0) or 0),
         "author_name": str(author_display),
@@ -237,6 +283,9 @@ def _serialize_message(
         "attachments": attachments,
         "embeds": embeds,
     }
+    if reply_to is not None:
+        out["reply_to"] = reply_to
+    return out
 
 
 class TranscriptStore:
@@ -256,6 +305,7 @@ class TranscriptStore:
     def _index_transcript(self, transcript: TicketTranscript) -> None:
         if self.db is None:
             return
+        first_resp, dur_secs = transcript.compute_sla_metrics()
         self.db.upsert_transcript_index(
             transcript_id=transcript.transcript_id,
             guild_id=transcript.guild_id,
@@ -274,6 +324,8 @@ class TranscriptStore:
             created_at=transcript.created_at,
             closed_at=transcript.closed_at,
             search_text=transcript.build_search_text(),
+            first_response_seconds=first_resp,
+            duration_seconds=dur_secs,
         )
 
     def _ensure_index_backfilled(self) -> None:
@@ -591,11 +643,54 @@ class TranscriptStore:
         return results[:limit]
 
 
+_TS_TOKEN_RE = re.compile(r"&lt;t:(\d+)(?::[tTdDfFR])?&gt;")
+_URL_RE = re.compile(r"(https?://[^\s<>\"']+)")
+
+
+def _replace_ts_token(match: re.Match[str]) -> str:
+    try:
+        dt = datetime.fromtimestamp(int(match.group(1)), tz=timezone.utc)
+        return f'<span class="ts-pill">{dt.strftime("%b %d, %Y %I:%M %p UTC")}</span>'
+    except (ValueError, OSError, OverflowError):
+        return match.group(0)
+
+
 def _format_message_text(text: str) -> str:
     escaped = html.escape(text)
-    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
+
+    # Fenced code blocks first so inner markdown isn't mangled
+    code_blocks: list[str] = []
+
+    def _stash_codeblock(m: re.Match[str]) -> str:
+        body = m.group(1).strip("\n")
+        token = f"@@CODEBLOCK{len(code_blocks)}@@"
+        code_blocks.append(f"<pre><code>{body}</code></pre>")
+        return token
+
+    escaped = re.sub(r"```(?:[a-zA-Z0-9_+-]+\n)?([\s\S]*?)```", _stash_codeblock, escaped)
+    escaped = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", escaped)
     escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", escaped)
-    return escaped.replace("\n", "<br>")
+    escaped = re.sub(r"~~([^~]+)~~", r"<del>\1</del>", escaped)
+    escaped = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<em>\1</em>", escaped)
+    escaped = _TS_TOKEN_RE.sub(_replace_ts_token, escaped)
+    escaped = re.sub(r"&lt;@!?(\d+)&gt;", r'<span class="mention">@user:\1</span>', escaped)
+    escaped = re.sub(r"&lt;@&amp;(\d+)&gt;", r'<span class="mention">@role:\1</span>', escaped)
+    escaped = re.sub(r"&lt;#(\d+)&gt;", r'<span class="mention">#channel:\1</span>', escaped)
+    escaped = _URL_RE.sub(
+        r'<a class="msg-link" href="\1" target="_blank" rel="noopener noreferrer">\1</a>',
+        escaped,
+    )
+
+    rendered_lines: list[str] = []
+    for line in escaped.split("\n"):
+        if line.startswith("&gt; "):
+            rendered_lines.append(f'<span class="quote">{line[5:]}</span>')
+        else:
+            rendered_lines.append(line)
+    out = "<br>".join(rendered_lines)
+    for idx, block in enumerate(code_blocks):
+        out = out.replace(f"@@CODEBLOCK{idx}@@", block)
+    return out
 
 
 def render_transcript_html(
@@ -634,6 +729,13 @@ def render_transcript_html(
         else:
             initial = html.escape((str(msg.get("author_name") or "?"))[:1].upper())
             avatar_html = f'<div class="avatar avatar-fallback">{initial}</div>'
+
+        reply_html = ""
+        reply_to = msg.get("reply_to")
+        if isinstance(reply_to, dict):
+            r_author = html.escape(str(reply_to.get("author_name") or "Unknown"))
+            r_snip = html.escape(str(reply_to.get("snippet") or ""))
+            reply_html = f'<div class="reply-bar">↩ <strong>{r_author}</strong>: {r_snip}</div>'
 
         content = str(msg.get("content") or "")
         body_parts: list[str] = []
@@ -696,6 +798,7 @@ def render_transcript_html(
             <div class="msg">
               {avatar_html}
               <div class="msg-body">
+                {reply_html}
                 <div class="msg-header">
                   <span class="author">{author_name}</span>
                   {bot_badge}
@@ -791,6 +894,10 @@ def render_transcript_html(
       background: var(--accent); color: #fff; font-weight: 700;
     }}
     .msg-body {{ min-width: 0; flex: 1; }}
+    .reply-bar {{
+      font-size: 12px; color: var(--muted); margin-bottom: 3px;
+      padding-left: 8px; border-left: 2px solid var(--border);
+    }}
     .msg-header {{ display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }}
     .author {{ font-weight: 600; color: #fff; }}
     .bot-badge {{
@@ -802,6 +909,18 @@ def render_transcript_html(
     .msg-text code {{
       background: #1e1f22; padding: 1px 5px; border-radius: 4px; font-size: 13px;
     }}
+    .msg-text pre {{
+      background: #1e1f22; padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 6px 0;
+    }}
+    .msg-text pre code {{ padding: 0; background: transparent; }}
+    .msg-text .mention, .msg-text .ts-pill {{
+      background: rgba(88, 101, 242, 0.25); color: #c9cdfb; padding: 0 4px; border-radius: 3px; font-size: 13px;
+    }}
+    .msg-text .quote {{
+      display: inline-block; border-left: 3px solid var(--border); padding-left: 8px; color: var(--muted);
+    }}
+    .msg-link {{ color: var(--link); text-decoration: none; }}
+    .msg-link:hover {{ text-decoration: underline; }}
     .muted {{ color: var(--muted); }}
     .embed-card {{
       margin-top: 8px; max-width: 560px; background: var(--surface);

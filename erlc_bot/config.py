@@ -277,6 +277,10 @@ class GuildConfig:
     join_code_format: str | None = None
     staff_promotions_channel_id: int | None = None
     staff_infractions_channel_id: int | None = None
+    staff_shifts_channel_id: int | None = None
+    shift_quota_minutes: int = 240
+    bolo_channel_id: int | None = None
+    ticket_auto_close_hours: int | None = None
     removed_at: float | None = None
 
     @classmethod
@@ -388,6 +392,21 @@ class GuildConfig:
             staff_infractions_channel_id=_as_optional_int(
                 data.get("staff_infractions_channel_id")
             ),
+            staff_shifts_channel_id=_as_optional_int(
+                data.get("staff_shifts_channel_id")
+            ),
+            shift_quota_minutes=(
+                max(0, raw_quota)
+                if (raw_quota := _as_optional_int(data.get("shift_quota_minutes"))) is not None
+                else 240
+            ),
+            bolo_channel_id=_as_optional_int(data.get("bolo_channel_id")),
+            ticket_auto_close_hours=(
+                raw_ac
+                if (raw_ac := _as_optional_int(data.get("ticket_auto_close_hours"))) is not None
+                and raw_ac >= 1
+                else None
+            ),
             removed_at=_as_optional_float(data.get("removed_at")),
         )
 
@@ -452,11 +471,16 @@ class GuildConfig:
             "join_code_format": self.join_code_format,
             "staff_promotions_channel_id": self.staff_promotions_channel_id,
             "staff_infractions_channel_id": self.staff_infractions_channel_id,
+            "staff_shifts_channel_id": self.staff_shifts_channel_id,
+            "bolo_channel_id": self.bolo_channel_id,
+            "ticket_auto_close_hours": self.ticket_auto_close_hours,
             "removed_at": self.removed_at,
         }
         for key, value in optional_fields.items():
             if value is not None:
                 payload[key] = value
+        if self.shift_quota_minutes != 240:
+            payload["shift_quota_minutes"] = self.shift_quota_minutes
 
         if self.enabled_features:
             payload["enabled_features"] = _as_str_list(
@@ -605,6 +629,7 @@ class ConfigStore:
         self.cipher = cipher if cipher is not None else SecretCipher()
         self.db = db
         self._write_lock = asyncio.Lock()
+        self._json_dirty = False
         self.guilds: dict[str, GuildConfig] = self._load()
 
     def _load(self) -> dict[str, GuildConfig]:
@@ -654,17 +679,33 @@ class ConfigStore:
         temporary_path = self.path.with_suffix(".tmp")
         temporary_path.write_text(json.dumps(serialized, indent=2), encoding="utf-8")
         temporary_path.replace(self.path)
+        self._json_dirty = False
 
-    def _persist_one_sync(self, guild_id: str, config: GuildConfig) -> None:
+    def _persist_one_sync(
+        self, guild_id: str, config: GuildConfig, *, sync_json: bool = True
+    ) -> None:
         payload = config.to_dict(cipher=self.cipher)
         if self.db is not None:
             self.db.upsert_guild_config(guild_id, payload, removed_at=config.removed_at)
+            if not sync_json:
+                self._json_dirty = True
+                return
         if self.path.suffix == ".json":
             serialized = {
                 gid: cfg.to_dict(cipher=self.cipher)
                 for gid, cfg in self.guilds.items()
             }
             self._write_snapshot(serialized)
+
+    def flush_json_snapshot(self) -> None:
+        """Write the full guilds.json snapshot if SQLite-only hot writes dirtied it."""
+        if not self._json_dirty or self.path.suffix != ".json":
+            return
+        serialized = {
+            gid: cfg.to_dict(cipher=self.cipher)
+            for gid, cfg in self.guilds.items()
+        }
+        self._write_snapshot(serialized)
 
     def save(self) -> None:
         serialized = {
@@ -678,12 +719,16 @@ class ConfigStore:
         if self.path.suffix == ".json":
             self._write_snapshot(serialized)
 
-    async def save_async(self, guild_id: int | None = None) -> None:
+    async def save_async(
+        self, guild_id: int | None = None, *, sync_json: bool = True
+    ) -> None:
         async with self._write_lock:
             if guild_id is not None and str(guild_id) in self.guilds:
                 gid_str = str(guild_id)
                 cfg = self.guilds[gid_str]
-                await asyncio.to_thread(self._persist_one_sync, gid_str, cfg)
+                await asyncio.to_thread(
+                    self._persist_one_sync, gid_str, cfg, sync_json=sync_json
+                )
                 return
             await asyncio.to_thread(self.save)
 

@@ -627,7 +627,7 @@ def test_ticket_panel_command_removed_and_auto_update_helper(tmp_path: Path) -> 
         group = build_ticket_group(bot)
         assert group.name == "ticket"
         assert group.guild_only is True
-        assert group.get_command("panel") is None
+        assert group.get_command("panel") is not None
 
         partial_msg = SimpleNamespace(
             id=101,

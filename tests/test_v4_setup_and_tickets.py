@@ -444,9 +444,9 @@ def test_custom_ticket_categories_fallback_and_end_to_end(
         assert affil_role not in create_kwargs["overwrites"]
         assert "<@&401>" in created_ch.send.call_args.kwargs["content"]
 
-        # /ticket panel command has been removed (panel is auto-posted from setup)
+        # /ticket panel command is registered for quick admin panel posting/refresh
         group = build_ticket_group(bot)
-        assert group.get_command("panel") is None
+        assert group.get_command("panel") is not None
 
         await bot.close()
 

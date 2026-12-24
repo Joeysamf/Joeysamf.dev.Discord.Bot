@@ -59,6 +59,8 @@ CHANNEL_FIELDS = (
     "mod_scene_lobby_vc_id",
     "staff_promotions_channel_id",
     "staff_infractions_channel_id",
+    "staff_shifts_channel_id",
+    "bolo_channel_id",
     "reaction_role_channel_id",
     "welcome_channel_id",
     "member_count_channel_id",
@@ -136,6 +138,8 @@ def config_to_web(config: GuildConfig | None) -> dict[str, Any]:
     out: dict[str, Any] = {
         "enabled_features": list(cfg.enabled_features),
         "vote_threshold": cfg.vote_threshold,
+        "shift_quota_minutes": cfg.shift_quota_minutes,
+        "ticket_auto_close_hours": cfg.ticket_auto_close_hours,
         "erlc_log_feeds": list(cfg.erlc_log_feeds),
         "ticket_categories": [
             {
@@ -321,6 +325,32 @@ async def apply_setup_payload(
             config.vote_threshold = threshold
         except (TypeError, ValueError):
             errors.append("Vote threshold must be a whole number between 1 and 100.")
+
+    if "shift_quota_minutes" in payload:
+        raw_quota = payload["shift_quota_minutes"]
+        if raw_quota in (None, ""):
+            config.shift_quota_minutes = 240
+        else:
+            try:
+                quota_val = int(raw_quota)
+                if not 0 <= quota_val <= 10080:
+                    raise ValueError
+                config.shift_quota_minutes = quota_val
+            except (TypeError, ValueError):
+                errors.append("Shift quota must be between 0 and 10080 minutes.")
+
+    if "ticket_auto_close_hours" in payload:
+        raw_ac = payload["ticket_auto_close_hours"]
+        if raw_ac in (None, "", 0, "0"):
+            config.ticket_auto_close_hours = None
+        else:
+            try:
+                ac_val = int(raw_ac)
+                if not 1 <= ac_val <= 720:
+                    raise ValueError
+                config.ticket_auto_close_hours = ac_val
+            except (TypeError, ValueError):
+                errors.append("Ticket auto-close hours must be between 1 and 720 (or blank to disable).")
 
     for name in BOOL_FIELDS:
         if name in payload:
