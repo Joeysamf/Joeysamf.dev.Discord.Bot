@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
 import os
@@ -673,9 +674,18 @@ class ConfigStore:
 
     def _write_snapshot(self, serialized: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        content = json.dumps(serialized, indent=2)
         temporary_path = self.path.with_suffix(".tmp")
-        temporary_path.write_text(json.dumps(serialized, indent=2), encoding="utf-8")
-        temporary_path.replace(self.path)
+        temporary_path.write_text(content, encoding="utf-8")
+        try:
+            temporary_path.replace(self.path)
+        except OSError as exc:
+            if exc.errno not in (errno.EBUSY, errno.EXDEV):
+                raise
+            # Single-file Docker bind mounts (e.g. ./guilds.json:/app/guilds.json)
+            # cannot be atomically replaced via rename(2); write in place instead.
+            self.path.write_text(content, encoding="utf-8")
+            temporary_path.unlink(missing_ok=True)
         self._json_dirty = False
 
     def _persist_one_sync(

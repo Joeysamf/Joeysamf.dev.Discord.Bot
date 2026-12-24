@@ -165,12 +165,35 @@
       else onChange([id]);
       query = ''; input.value = ''; closeMenu(); draw();
     }
-    function closeMenu() { if (menu) { menu.remove(); menu = null; } chips.classList.remove('open'); }
+    function positionMenu() {
+      if (!menu) return;
+      const rect = chips.getBoundingClientRect();
+      const navEl = document.getElementById('navBar');
+      const navH = (navEl && !navEl.hidden ? navEl.getBoundingClientRect().height : 64) + 12;
+      const spaceBelow = window.innerHeight - navH - rect.bottom;
+      const spaceAbove = rect.top - 72;
+      const flipUp = spaceBelow < 220 && spaceAbove > spaceBelow;
+      menu.classList.toggle('menu-up', flipUp);
+      const avail = Math.max(140, Math.min(280, (flipUp ? spaceAbove : spaceBelow) - 10));
+      menu.style.maxHeight = `${Math.floor(avail)}px`;
+    }
+    function closeMenu() {
+      if (menu) { menu.remove(); menu = null; }
+      chips.classList.remove('open');
+      window.removeEventListener('scroll', positionMenu, true);
+      window.removeEventListener('resize', positionMenu);
+    }
     function openMenu() {
       if (disabled) return;
       chips.classList.add('open');
-      if (!menu) { menu = h('div', { class: 'menu', role: 'listbox' }); wrap.append(menu); }
+      if (!menu) {
+        menu = h('div', { class: 'menu', role: 'listbox' });
+        wrap.append(menu);
+        window.addEventListener('scroll', positionMenu, true);
+        window.addEventListener('resize', positionMenu);
+      }
       drawMenu();
+      positionMenu();
     }
     function drawMenu() {
       if (!menu) return;
@@ -671,11 +694,25 @@
       fontTriggerLabel.style.fontWeight = cur.weight;
       fontTriggerTag.textContent = cur.tag;
     };
+    const positionFontMenu = () => {
+      if (!fontMenuOpen) return;
+      const bodyEl = fontWrap.closest('.bm-body');
+      if (!bodyEl) return;
+      const bodyRect = bodyEl.getBoundingClientRect();
+      const trigRect = fontTrigger.getBoundingClientRect();
+      const spaceAbove = trigRect.top - bodyRect.top;
+      const spaceBelow = bodyRect.bottom - trigRect.bottom;
+      const openDown = spaceAbove < 200 && spaceBelow > spaceAbove;
+      fontMenu.classList.toggle('bm-font-menu-down', openDown);
+      const avail = Math.max(120, Math.min(280, (openDown ? spaceBelow : spaceAbove) - 12));
+      fontMenu.style.maxHeight = `${Math.floor(avail)}px`;
+    };
     const setFontMenuOpen = (open) => {
       fontMenuOpen = open;
       fontMenu.hidden = !open;
       fontTrigger.setAttribute('aria-expanded', open ? 'true' : 'false');
       fontWrap.classList.toggle('open', open);
+      if (open) positionFontMenu();
     };
     const fontOpts = BANNER_FONTS.map((f) => {
       const opt = h('button', {

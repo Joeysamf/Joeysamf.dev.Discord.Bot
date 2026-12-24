@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
+import pytest
 
 try:
     from cryptography.fernet import Fernet
@@ -1200,3 +1201,26 @@ def test_application_emojis_dynamic_registry_and_views() -> None:
             clear_application_emojis()
 
     asyncio.run(_run())
+
+
+def test_config_store_falls_back_to_in_place_write_on_ebusy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    guilds_path = tmp_path / "guilds.json"
+    guilds_path.write_text("{}", encoding="utf-8")
+    store = ConfigStore(guilds_path)
+
+    def _raise_ebusy(self: Path, target: Path) -> Path:
+        raise OSError(errno.EBUSY, "Device or resource busy", str(self), None, str(target))
+
+    monkeypatch.setattr(Path, "replace", _raise_ebusy)
+
+    store.set(999, GuildConfig(allowed_role_ids=[123], vote_threshold=10))
+
+    assert not guilds_path.with_suffix(".tmp").exists()
+    reloaded = ConfigStore(guilds_path).get(999)
+    assert reloaded is not None
+    assert reloaded.allowed_role_ids == [123]
+    assert reloaded.vote_threshold == 10

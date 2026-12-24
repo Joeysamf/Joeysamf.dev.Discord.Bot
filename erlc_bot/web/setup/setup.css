@@ -75,6 +75,23 @@ body {
   object-fit: cover;
 }
 
+.topbar-center {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.topbar-center .chip {
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.topbar-center .chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .topbar-right {
   justify-self: end;
   display: flex;
@@ -105,13 +122,16 @@ a.btn {
   width: 100%;
   max-width: 1220px;
   margin: 0 auto;
-  padding: 28px 24px 120px;
+  padding: 28px 24px 320px;
 }
 
 .sidebar {
   position: sticky;
   top: 78px;
   align-self: start;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100svh - 156px);
   padding: 16px;
   border-radius: 20px;
   background: var(--card);
@@ -155,6 +175,9 @@ a.btn {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 2px;
 }
 
 .step {
@@ -224,6 +247,7 @@ a.btn {
   border: 1px solid var(--line);
   border-radius: 22px;
   padding: 28px;
+  overflow: visible;
   backdrop-filter: blur(22px) saturate(135%);
   -webkit-backdrop-filter: blur(22px) saturate(135%);
   box-shadow: var(--shadow);
@@ -524,6 +548,14 @@ textarea:disabled {
   border: 1px solid var(--line-strong);
   font-size: 12.5px;
   max-width: 100%;
+  min-width: 0;
+}
+
+.chip-item > span:not(.rdot) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chip-item .rdot {
@@ -544,6 +576,7 @@ textarea:disabled {
   cursor: pointer;
   line-height: 1;
   padding: 0;
+  flex: none;
 }
 
 .chip-item .x:hover {
@@ -574,6 +607,11 @@ textarea:disabled {
   border-radius: 12px;
   padding: 6px;
   box-shadow: var(--shadow);
+}
+
+.menu.menu-up {
+  top: auto;
+  bottom: calc(100% + 6px);
 }
 
 .menu .group {
@@ -1052,20 +1090,29 @@ textarea:disabled {
   accent-color: #f4f4f6;
 }
 
+@media (max-width: 1140px) {
+  .grid.cols-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 960px) {
   .shell {
     grid-template-columns: 1fr;
-    padding: 16px 14px 120px;
+    padding: 16px 14px 320px;
     gap: 14px;
   }
   .sidebar {
     position: static;
+    max-height: none;
     padding: 12px;
   }
   .stepper {
     flex-direction: row;
     overflow-x: auto;
+    overflow-y: visible;
     padding-bottom: 4px;
+    padding-right: 0;
     scrollbar-width: none;
   }
   .stepper::-webkit-scrollbar {
@@ -1508,6 +1555,11 @@ textarea:disabled {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.bm-font-menu.bm-font-menu-down {
+  bottom: auto;
+  top: calc(100% + 6px);
 }
 
 .bm-font-opt {
