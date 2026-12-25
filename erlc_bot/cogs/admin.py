@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import discord
 from discord import app_commands
 
-from erlc_bot.config import GuildConfig
+from erlc_bot.config import GuildConfig, guild_embed_colour, resolve_embed_colour
 from erlc_bot.emojis import em
 from erlc_bot.licensing import ALL_FEATURES, FEATURE_LABELS
 from erlc_bot.permissions import is_erlc_mod, is_mod_manager
@@ -61,7 +61,7 @@ def register_admin_commands(bot: ErlcBot) -> None:
                     "Sign in with Discord when prompted — only people with **Manage Server** "
                     "or a **Mod Manager** role can open it."
                 ),
-                colour=discord.Colour.from_rgb(235, 88, 22),
+                colour=resolve_embed_colour(existing),
             )
             view = discord.ui.View()
             view.add_item(
@@ -244,7 +244,11 @@ def register_admin_commands(bot: ErlcBot) -> None:
         active = bool(info.get("active"))
         embed = discord.Embed(
             title="🔑 Server License Status",
-            colour=discord.Colour.green() if active else discord.Colour.red(),
+            colour=guild_embed_colour(
+                bot,
+                interaction.guild.id,
+                discord.Colour.green() if active else discord.Colour.red(),
+            ),
         )
         embed.add_field(
             name="Status",

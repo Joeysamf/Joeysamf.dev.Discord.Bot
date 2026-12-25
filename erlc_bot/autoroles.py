@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord import app_commands, ui
 
-from erlc_bot.config import GuildConfig
+from erlc_bot.config import DEFAULT_EMBED_ACCENT_COLOUR, GuildConfig, resolve_embed_colour
 from erlc_bot.emojis import btn_emoji, em
 from erlc_bot.utils import is_bot_owner, resolve_text_channel
 
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-AUTOROLE_ACCENT_COLOUR = discord.Colour.from_rgb(235, 88, 22)
+AUTOROLE_ACCENT_COLOUR = DEFAULT_EMBED_ACCENT_COLOUR
 DEFAULT_PANEL_TITLE = "Self-Assignable Roles"
 DEFAULT_PANEL_DESCRIPTION = "React with an emoji below to claim or remove a role."
 MAX_REACTION_ROLES = 20
@@ -300,7 +300,7 @@ def build_reaction_roles_embed(
     embed = discord.Embed(
         title=title,
         description=description,
-        colour=AUTOROLE_ACCENT_COLOUR,
+        colour=resolve_embed_colour(config, AUTOROLE_ACCENT_COLOUR),
     )
 
     guild_name = getattr(guild, "name", "Server") or "Server"
@@ -653,7 +653,7 @@ def build_autorole_group(bot: ErlcBot) -> app_commands.Group:
 
         embed = discord.Embed(
             title="Auto-Roles Configuration",
-            colour=AUTOROLE_ACCENT_COLOUR,
+            colour=resolve_embed_colour(config, AUTOROLE_ACCENT_COLOUR),
         )
 
         if join_role_ids:

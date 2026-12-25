@@ -176,6 +176,14 @@
       menu.classList.toggle('menu-up', flipUp);
       const avail = Math.max(140, Math.min(280, (flipUp ? spaceAbove : spaceBelow) - 10));
       menu.style.maxHeight = `${Math.floor(avail)}px`;
+      menu.style.left = '0';
+      menu.style.right = 'auto';
+      const menuRect = menu.getBoundingClientRect();
+      const overflowRight = menuRect.right - (window.innerWidth - 16);
+      if (overflowRight > 0) {
+        const maxShift = Math.max(0, menuRect.left - 16);
+        menu.style.left = `${-Math.floor(Math.min(overflowRight, maxShift))}px`;
+      }
     }
     function closeMenu() {
       if (menu) { menu.remove(); menu = null; }
@@ -1175,10 +1183,120 @@
       h('div', { class: 'grid' }, channelField('join_code_channel_id', 'In-game join code channel', ['voice', 'text', 'news', 'stage']),
         field('Name format', textInput('join_code_format', { max: 100, placeholder: 'Join Code: {code}' }), 'Use {code}. Shows "Offline" when the server is down.'))));
 
-  STEP_RENDER.branding = () => h('div', {},
-    h('div', { class: 'grid cols-2' },
-      field('Bot name in this server', textInput('bot_nickname', { max: 32, placeholder: S.boot.bot.name }), 'Leave blank to use the default name.'),
-      h('div', { class: 'grid' }, uploader('bot_avatar', 'Bot profile picture', 'Applied to the bot in your server immediately when you upload.'))));
+  const EMBED_ACCENT_PRESETS = [
+    { name: 'Default (#281F1A)', hex: '#281F1A' },
+    { name: 'Vector Orange', hex: '#EB5816' },
+    { name: 'Discord Blurple', hex: '#5865F2' },
+    { name: 'Sky Blue', hex: '#38BDF8' },
+    { name: 'Emerald', hex: '#23A55A' },
+    { name: 'Gold', hex: '#F59E0B' },
+    { name: 'Crimson', hex: '#EF4444' },
+    { name: 'Violet', hex: '#A855F7' },
+    { name: 'Silver', hex: '#F4F4F6' },
+  ];
+
+  STEP_RENDER.branding = () => {
+    const DEFAULT_ACCENT = '#281F1A';
+    const normalizeHex = (raw) => {
+      const m = String(raw || '').trim().match(/^#?([0-9a-fA-F]{6})$/);
+      return m ? `#${m[1].toUpperCase()}` : null;
+    };
+    const currentHex = () => normalizeHex(S.cfg.embed_accent_color) || DEFAULT_ACCENT;
+
+    const colorInput = h('input', {
+      type: 'color',
+      class: 'bm-color-native',
+      value: currentHex(),
+      oninput: (e) => {
+        S.cfg.embed_accent_color = e.target.value.toUpperCase();
+        syncAccentUI();
+        touch();
+      },
+    });
+    const hexInput = h('input', {
+      type: 'text',
+      class: 'accent-hex-input',
+      maxlength: 7,
+      placeholder: DEFAULT_ACCENT,
+      value: S.cfg.embed_accent_color || '',
+      oninput: (e) => {
+        const raw = e.target.value.trim();
+        if (!raw) {
+          S.cfg.embed_accent_color = null;
+          syncAccentUI(false);
+          touch();
+          return;
+        }
+        const parsed = normalizeHex(raw);
+        if (parsed) {
+          S.cfg.embed_accent_color = parsed;
+          syncAccentUI(false);
+          touch();
+        }
+      },
+      onblur: () => syncAccentUI(true),
+    });
+    const resetBtn = h('button', {
+      type: 'button',
+      class: 'btn btn-sm btn-ghost',
+      text: 'Reset to default',
+      onclick: () => {
+        S.cfg.embed_accent_color = null;
+        syncAccentUI(true);
+        touch();
+      },
+    });
+    const previewCard = h('div', { class: 'preview accent-preview' },
+      h('div', { class: 'p-title', text: S.cfg.bot_nickname || S.boot.bot.name || 'Vector' }),
+      h('div', { class: 'p-body', text: 'All embeds and status cards from the bot in this server will use this left accent color.' }));
+    const swatches = EMBED_ACCENT_PRESETS.map((p) => {
+      const btn = h('button', {
+        type: 'button',
+        class: 'bm-swatch',
+        title: p.name,
+        'aria-label': p.name,
+        style: { background: p.hex },
+        onclick: () => {
+          S.cfg.embed_accent_color = p.hex;
+          syncAccentUI(true);
+          touch();
+        },
+      });
+      btn.dataset.hex = p.hex;
+      return btn;
+    });
+    const statusLabel = h('span', { class: 'hint' });
+
+    function syncAccentUI(updateHexText = true) {
+      const active = normalizeHex(S.cfg.embed_accent_color);
+      const display = active || DEFAULT_ACCENT;
+      colorInput.value = display;
+      if (updateHexText) hexInput.value = active || '';
+      previewCard.style.borderLeftColor = display;
+      swatches.forEach((sw) => sw.classList.toggle('active', sw.dataset.hex === active));
+      resetBtn.disabled = !active;
+      statusLabel.textContent = active
+        ? `Using ${active} for all bot embeds and cards in this server.`
+        : 'Using default embed accent (#281F1A). Pick a color to unify all embeds.';
+    }
+    syncAccentUI(true);
+
+    return h('div', {},
+      h('div', { class: 'grid cols-2' },
+        field('Bot name in this server', textInput('bot_nickname', { max: 32, placeholder: S.boot.bot.name }), 'Leave blank to use the default name.'),
+        h('div', { class: 'grid' }, uploader('bot_avatar', 'Bot profile picture', 'Applied to the bot in your server immediately when you upload.'))),
+      section('Embed accent color',
+        field('Left border accent color for all bot embeds',
+          h('div', {},
+            h('div', { class: 'bm-color-row' },
+              h('label', { class: 'bm-color-pick', title: 'Pick any color' }, colorInput),
+              hexInput,
+              h('div', { class: 'bm-swatches' }, swatches),
+              resetBtn),
+            previewCard),
+          null),
+        statusLabel));
+  };
 
   STEP_RENDER.review = () => {
     const c = S.cfg; const wrap = h('div');
@@ -1202,7 +1320,10 @@
       if (f.key === 'feedback') ch(c.feedback_channel_id ? 'feedback_channel_id' : 'feedback_panel_channel_id');
       if (f.key === 'mod_scenes') ch('mod_scene_lobby_vc_id');
       if (f.key === 'music') chosen.push(`${count(c.dj_role_ids)} DJ role(s)`);
-      if (f.key === 'branding') chosen.push(c.bot_nickname || 'default name');
+      if (f.key === 'branding') {
+        chosen.push(c.bot_nickname || 'default name');
+        if (c.embed_accent_color) chosen.push(`accent ${c.embed_accent_color}`);
+      }
       sum.push([f.icon, f.title, chosen.join(' · ') || 'Default settings']);
     });
     wrap.append(h('p', { class: 'muted', style: { margin: '0 0 16px' }, text: 'Here is what will be applied. Live cards, panels and channel names refresh as soon as you save.' }),

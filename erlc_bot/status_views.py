@@ -17,7 +17,12 @@ import aiohttp
 import discord
 from discord import ui
 
-from erlc_bot.config import DEFAULT_STATUS_FOOTER, GuildConfig
+from erlc_bot.config import (
+    DEFAULT_EMBED_ACCENT_COLOUR,
+    DEFAULT_STATUS_FOOTER,
+    GuildConfig,
+    resolve_embed_colour,
+)
 from erlc_bot.emojis import btn_emoji, em
 from erlc_bot.erlc_api import ERLC_GAME_ICON_URL, STAFF_PERMISSIONS, build_join_url
 from erlc_bot.uploads import save_uploaded_attachment
@@ -29,10 +34,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Sleek dark-orange & slate palette matching modern ER:LC Components V2 status panels
-STATUS_ACCENT_COLOUR = discord.Colour.from_rgb(235, 88, 22)
+STATUS_ACCENT_COLOUR = DEFAULT_EMBED_ACCENT_COLOUR
 SESSION_OPEN_COLOUR = discord.Colour.from_rgb(43, 45, 49)
 SESSION_VOTE_COLOUR = discord.Colour.from_rgb(241, 196, 15)
-SESSION_REMINDER_COLOUR = discord.Colour.from_rgb(235, 88, 22)
+SESSION_REMINDER_COLOUR = DEFAULT_EMBED_ACCENT_COLOUR
 SESSION_ENDED_COLOUR = discord.Colour.from_rgb(43, 45, 49)
 MIN_SERVER_MAX_PLAYERS = 60
 MAX_BOT_AVATAR_BYTES = 8 * 1024 * 1024
@@ -514,7 +519,10 @@ class ServerStatusView(ui.LayoutView):
         children.append(ui.TextDisplay(f"-# 🛡️ {footer_text}"))
 
         self.add_item(
-            ui.Container(*children, accent_colour=STATUS_ACCENT_COLOUR)
+            ui.Container(
+                *children,
+                accent_colour=resolve_embed_colour(config, STATUS_ACCENT_COLOUR),
+            )
         )
 
 
@@ -787,14 +795,19 @@ class SessionView(ui.LayoutView):
             )
         )
 
-        self.add_item(ui.Container(*children, accent_colour=accent))
+        resolved_accent = resolve_embed_colour(config, accent)
+        self.add_item(ui.Container(*children, accent_colour=resolved_accent))
 
+        custom_footer_accent = (
+            resolved_accent if getattr(config, "embed_accent_color", None) else None
+        )
         # Separate compact Pings container underneath on /ssv, /ss, and /su reminder
         if state in {"vote", "up", "reminder"} and config.ping_role_ids:
             ping_mentions = " ".join(f"<@&{role_id}>" for role_id in config.ping_role_ids)
             self.add_item(
                 ui.Container(
                     ui.TextDisplay(f"-# Pings: {ping_mentions}"),
+                    accent_colour=custom_footer_accent,
                 )
             )
         elif state in {"vote", "up", "reminder"} and actor_id:
@@ -804,5 +817,6 @@ class SessionView(ui.LayoutView):
             self.add_item(
                 ui.Container(
                     ui.TextDisplay(host_line),
+                    accent_colour=custom_footer_accent,
                 )
             )

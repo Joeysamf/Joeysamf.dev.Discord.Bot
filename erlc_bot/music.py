@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import discord
 from discord import ui
 
+from erlc_bot.config import guild_embed_colour
 from erlc_bot.emojis import em
 from erlc_bot.music_sources import (
     MusicSourceError,
@@ -124,13 +125,14 @@ def build_now_playing_embed(player: GuildMusicPlayer) -> discord.Embed:
         return discord.Embed(
             title="🎵 Music Player",
             description="Nothing is currently playing.",
-            colour=discord.Colour.dark_grey(),
+            colour=guild_embed_colour(player.bot, player.guild_id, discord.Colour.dark_grey()),
         )
 
     is_paused = player.is_paused()
-    colour = PAUSED_COLOUR if is_paused else SOURCE_COLOURS.get(
+    default_colour = PAUSED_COLOUR if is_paused else SOURCE_COLOURS.get(
         track.source, discord.Colour.blurple()
     )
+    colour = guild_embed_colour(player.bot, player.guild_id, default_colour)
     status_title = "⏸️ Paused" if is_paused else "🎵 Now Playing"
 
     if track.webpage_url and track.webpage_url.startswith(("http://", "https://")):
@@ -416,7 +418,7 @@ def build_queue_page_embed(
     embed = discord.Embed(
         title="📜 Music Queue",
         description="\n".join(lines) or "The music queue is currently empty.",
-        colour=discord.Colour.blurple(),
+        colour=guild_embed_colour(player.bot, player.guild_id, discord.Colour.blurple()),
     )
     embed.set_footer(
         text=(
@@ -957,7 +959,9 @@ class GuildMusicPlayer:
                     embed=discord.Embed(
                         title="🎵 Playback Ended",
                         description=finished_note,
-                        colour=discord.Colour.dark_grey(),
+                        colour=guild_embed_colour(
+                            self.bot, self.guild_id, discord.Colour.dark_grey()
+                        ),
                     ),
                     view=None,
                 )

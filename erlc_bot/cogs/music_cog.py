@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord import app_commands
 
+from erlc_bot.config import guild_embed_colour
 from erlc_bot.emojis import em
 from erlc_bot.music import (
     LOOP_LABELS,
@@ -547,7 +548,7 @@ def register_music_commands(bot: ErlcBot) -> None:
         embed = discord.Embed(
             title=f"🎶 Saved Server Playlists ({len(rows)})",
             description="\n".join(lines)[:4096],
-            colour=discord.Colour.from_rgb(235, 88, 22),
+            colour=guild_embed_colour(bot, interaction.guild.id),
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 

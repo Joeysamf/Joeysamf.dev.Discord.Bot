@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord import app_commands, ui
 
-from erlc_bot.config import GuildConfig
+from erlc_bot.config import (
+    DEFAULT_EMBED_ACCENT_COLOUR,
+    GuildConfig,
+    guild_embed_colour,
+    resolve_embed_colour,
+)
 from erlc_bot.database import ShiftRecord
 from erlc_bot.emojis import em
 from erlc_bot.permissions import is_erlc_mod, is_mod_manager
@@ -25,7 +30,7 @@ logger = logging.getLogger(__name__)
 OFFLINE_COLOUR = discord.Colour.from_rgb(237, 66, 69)
 ONDUTY_COLOUR = discord.Colour.from_rgb(46, 204, 113)
 ONBREAK_COLOUR = discord.Colour.from_rgb(241, 196, 15)
-LEADERBOARD_COLOUR = discord.Colour.from_rgb(235, 88, 22)
+LEADERBOARD_COLOUR = DEFAULT_EMBED_ACCENT_COLOUR
 LOA_PENDING_COLOUR = discord.Colour.from_rgb(241, 196, 15)
 LOA_APPROVED_COLOUR = discord.Colour.from_rgb(46, 204, 113)
 LOA_DENIED_COLOUR = discord.Colour.from_rgb(237, 66, 69)
@@ -120,7 +125,10 @@ def build_shift_manage_embed(
         else:
             desc = "No shifts recorded yet."
 
-    embed = discord.Embed(description=desc, colour=colour)
+    embed = discord.Embed(
+        description=desc,
+        colour=guild_embed_colour(bot, getattr(guild, "id", None), colour),
+    )
     icon_url = _resolve_bot_icon_url(bot, guild)
     if icon_url:
         embed.set_author(name=header, icon_url=icon_url)
@@ -237,7 +245,11 @@ async def _log_shift_event(
         title = "🔴 Staff Shift Ended"
         colour = OFFLINE_COLOUR
 
-    embed = discord.Embed(title=title, colour=colour, timestamp=now)
+    embed = discord.Embed(
+        title=title,
+        colour=resolve_embed_colour(config, colour),
+        timestamp=now,
+    )
     embed.add_field(name="Staff Member", value=f"<@{target.id}>", inline=True)
     if actor is not None and actor.id != target.id:
         embed.add_field(name="Action By", value=f"<@{actor.id}>", inline=True)
@@ -413,6 +425,7 @@ def build_loa_embed(
     loa: dict[str, Any],
     *,
     requester: discord.abc.User | None = None,
+    config: GuildConfig | None = None,
 ) -> discord.Embed:
     status = str(loa.get("status") or "pending").lower()
     colour_map = {
@@ -429,7 +442,7 @@ def build_loa_embed(
     }
     embed = discord.Embed(
         title=f"Leave of Absence Request #{loa['id']}",
-        colour=colour_map.get(status, LOA_PENDING_COLOUR),
+        colour=resolve_embed_colour(config, colour_map.get(status, LOA_PENDING_COLOUR)),
         timestamp=datetime.fromtimestamp(float(loa.get("created_at") or time.time()), tz=timezone.utc),
     )
     embed.add_field(name="Staff Member", value=f"<@{loa['user_id']}>", inline=True)
@@ -541,7 +554,7 @@ class LoaReviewButton(
                 except discord.HTTPException:
                     pass
 
-        embed = build_loa_embed(guild, updated, requester=requester)
+        embed = build_loa_embed(guild, updated, requester=requester, config=config)
         disabled_view = LoaReviewView(self.guild_id, self.loa_id, disabled=True)
         await interaction.response.edit_message(embed=embed, view=disabled_view)
 
@@ -648,7 +661,7 @@ def build_shift_group(bot: ErlcBot) -> app_commands.Group:
             embed = discord.Embed(
                 title="🟢 Active Staff Shifts (0)",
                 description="No staff members are currently on duty.",
-                colour=OFFLINE_COLOUR,
+                colour=resolve_embed_colour(config, OFFLINE_COLOUR),
             )
             await interaction.response.send_message(embed=embed, ephemeral=True)
             return
@@ -668,7 +681,7 @@ def build_shift_group(bot: ErlcBot) -> app_commands.Group:
         embed = discord.Embed(
             title=f"🟢 Active Staff Shifts ({len(active_shifts)})",
             description="\n".join(lines)[:4096],
-            colour=ONDUTY_COLOUR,
+            colour=resolve_embed_colour(config, ONDUTY_COLOUR),
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -707,7 +720,7 @@ def build_shift_group(bot: ErlcBot) -> app_commands.Group:
             embed = discord.Embed(
                 title=f"🏆 Shift Leaderboard — {period_label}",
                 description="No completed shifts found for this period.",
-                colour=LEADERBOARD_COLOUR,
+                colour=resolve_embed_colour(config, LEADERBOARD_COLOUR),
             )
             await interaction.response.send_message(embed=embed, ephemeral=True)
             return
@@ -727,7 +740,7 @@ def build_shift_group(bot: ErlcBot) -> app_commands.Group:
         embed = discord.Embed(
             title=f"🏆 Shift Leaderboard — {period_label}",
             description="\n".join(lines)[:4096],
-            colour=LEADERBOARD_COLOUR,
+            colour=resolve_embed_colour(config, LEADERBOARD_COLOUR),
         )
         if quota_minutes > 0:
             embed.set_footer(
@@ -814,7 +827,9 @@ def build_loa_group(bot: ErlcBot) -> app_commands.Group:
             cleaned_duration,
             cleaned_reason,
         )
-        embed = build_loa_embed(interaction.guild, loa, requester=interaction.user)
+        embed = build_loa_embed(
+            interaction.guild, loa, requester=interaction.user, config=config
+        )
         review_view = LoaReviewView(interaction.guild.id, int(loa["id"]))
 
         target_channel = _resolve_shift_log_channel(bot, interaction.guild, config)
@@ -884,7 +899,7 @@ def build_loa_group(bot: ErlcBot) -> app_commands.Group:
         embed = discord.Embed(
             title=f"📋 Staff Leave of Absence ({len(rows)})",
             description="\n".join(lines)[:4096],
-            colour=LEADERBOARD_COLOUR,
+            colour=resolve_embed_colour(config, LEADERBOARD_COLOUR),
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 

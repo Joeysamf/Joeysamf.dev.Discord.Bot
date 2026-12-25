@@ -834,3 +834,117 @@ def test_web_setup_banner_maker_assets_and_bootstrap(tmp_path: Path, monkeypatch
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_embed_accent_color_setup_and_embeds(tmp_path: Path) -> None:
+    """Custom guild embed_accent_color validates, persists, and unifies bot embeds & cards."""
+    from erlc_bot.autoroles import build_reaction_roles_embed
+    from erlc_bot.config import GuildConfig, normalize_hex_color, resolve_embed_colour
+    from erlc_bot.erlc_logs import build_log_feed_embed
+    from erlc_bot.feedback import build_staff_feedback_panel_embed
+    from erlc_bot.setup_apply import apply_setup_payload, config_to_web
+    from erlc_bot.staff_management import build_promotion_embed
+    from erlc_bot.tickets import TicketPanelView
+    from erlc_bot.views import ServerStatusView, SessionView
+
+    assert normalize_hex_color("#3b82f6") == "#3B82F6"
+    assert normalize_hex_color("23a55a") == "#23A55A"
+    assert normalize_hex_color("not-a-color") is None
+    assert normalize_hex_color("#123") is None
+
+    async def _run() -> None:
+        bot = ErlcBot(
+            config_path=tmp_path / "guilds.json",
+            enable_dashboard=False,
+            license_mode="disabled",
+        )
+        guild, _refs = _make_guild(7002)
+
+        # Invalid hex color is rejected
+        bad_res = await apply_setup_payload(
+            bot,
+            guild,
+            {"embed_accent_color": "blue"},
+            can_edit_privileged=True,
+            actor_label="Admin",
+        )
+        assert not bad_res.ok
+        assert any("hex color" in err.lower() for err in bad_res.errors)
+
+        # Valid hex color saves normalized uppercase and round-trips through web serialization
+        ok_res = await apply_setup_payload(
+            bot,
+            guild,
+            {"embed_accent_color": "3b82f6"},
+            can_edit_privileged=True,
+            actor_label="Admin",
+        )
+        assert ok_res.ok
+        assert ok_res.config is not None
+        assert ok_res.config.embed_accent_color == "#3B82F6"
+        assert config_to_web(ok_res.config)["embed_accent_color"] == "#3B82F6"
+
+        expected = discord.Colour(0x3B82F6)
+        cfg = ok_res.config
+        assert resolve_embed_colour(cfg) == expected
+
+        # Verify Components V2 cards & classic embeds all adopt the unified accent color
+        status_view = ServerStatusView(
+            data={"CurrentPlayers": 5, "MaxPlayers": 40, "JoinKey": "ABC"},
+            owner_name="Owner",
+            config=cfg,
+            refresh_interval=30,
+        )
+        status_containers = [
+            c for c in status_view.children if isinstance(c, discord.ui.Container)
+        ]
+        assert status_containers and status_containers[0].accent_colour == expected
+
+        session_view = SessionView(
+            guild_id=7002, state="up", server_name="Test RP", config=cfg
+        )
+        session_containers = [
+            c for c in session_view.children if isinstance(c, discord.ui.Container)
+        ]
+        assert session_containers and session_containers[0].accent_colour == expected
+
+        ticket_view = TicketPanelView(guild_id=7002, config=cfg, server_name="Test RP")
+        ticket_containers = [
+            c for c in ticket_view.children if isinstance(c, discord.ui.Container)
+        ]
+        assert ticket_containers and all(
+            c.accent_colour == expected for c in ticket_containers
+        )
+
+        assert build_staff_feedback_panel_embed(guild, cfg).colour == expected
+        assert build_reaction_roles_embed(guild, cfg).colour == expected
+        assert build_log_feed_embed("joinlogs", {"Join": True, "Player": "A:1"}, config=cfg).colour == expected
+        assert (
+            build_promotion_embed(
+                guild,
+                SimpleNamespace(id=1, mention="<@1>", display_avatar=None),
+                SimpleNamespace(id=2, mention="<@2>"),
+                new_role=SimpleNamespace(mention="<@&9>"),
+                reason="Great work",
+                case_number=1,
+                config=cfg,
+            ).colour
+            == expected
+        )
+
+        # Clearing embed_accent_color resets back to None / default colors
+        reset_res = await apply_setup_payload(
+            bot,
+            guild,
+            {"embed_accent_color": ""},
+            can_edit_privileged=True,
+            actor_label="Admin",
+        )
+        assert reset_res.ok
+        assert reset_res.config is not None
+        assert reset_res.config.embed_accent_color is None
+        assert resolve_embed_colour(GuildConfig(), discord.Colour.green()) == discord.Colour.green()
+
+        await bot.close()
+
+    asyncio.run(_run())

@@ -102,7 +102,7 @@ def test_build_staff_feedback_panel_embed_uses_guild_icon() -> None:
     embed = build_staff_feedback_panel_embed(guild, config)
 
     assert embed.colour == FEEDBACK_ACCENT_COLOUR
-    assert embed.colour.to_rgb() == (235, 88, 22)
+    assert embed.colour.to_rgb() == (40, 31, 26)
     assert embed.title == "Staff Feedback"
     assert (
         embed.description
@@ -142,7 +142,7 @@ def test_build_staff_review_embed_layout_and_defaults() -> None:
     embed = build_staff_review_embed(staff, reviewer, 5, None)
 
     assert embed.colour == FEEDBACK_ACCENT_COLOUR
-    assert embed.colour.to_rgb() == (235, 88, 22)
+    assert embed.colour.to_rgb() == (40, 31, 26)
     assert embed.title == "Staff Review"
     assert embed.thumbnail.url == "https://cdn.discordapp.com/avatars/2001/goat.png"
     assert embed.description == (

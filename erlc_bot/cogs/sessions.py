@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord import app_commands, ui
 
-from erlc_bot.config import GuildConfig
+from erlc_bot.config import (
+    DEFAULT_EMBED_ACCENT_COLOUR,
+    GuildConfig,
+    guild_embed_colour,
+    resolve_embed_colour,
+)
 from erlc_bot.erlc_api import build_join_url
 from erlc_bot.permissions import is_mod_manager
 from erlc_bot.utils import safe_http_url
@@ -17,7 +22,7 @@ from erlc_bot.views import SessionView
 if TYPE_CHECKING:
     from erlc_bot.main import ErlcBot
 
-REMINDER_ACCENT_COLOUR = discord.Colour.from_rgb(235, 88, 22)
+REMINDER_ACCENT_COLOUR = DEFAULT_EMBED_ACCENT_COLOUR
 
 
 def _has_three_tier_permissions(config: GuildConfig) -> bool:
@@ -369,7 +374,7 @@ def register_session_commands(bot: ErlcBot) -> None:
             embed = discord.Embed(
                 title=f"Session Reminder — {server_name}",
                 description=description,
-                colour=REMINDER_ACCENT_COLOUR,
+                colour=resolve_embed_colour(config, REMINDER_ACCENT_COLOUR),
                 timestamp=datetime.now(timezone.utc),
             )
             if cleaned_note:
@@ -466,7 +471,7 @@ def register_session_commands(bot: ErlcBot) -> None:
         embed = discord.Embed(
             title="📊 Session Host Leaderboard",
             description="\n".join(lines)[:4096],
-            colour=REMINDER_ACCENT_COLOUR,
+            colour=guild_embed_colour(bot, interaction.guild.id, REMINDER_ACCENT_COLOUR),
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 

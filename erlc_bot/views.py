@@ -11,6 +11,7 @@ from erlc_bot.config import (
     DEFAULT_STATUS_FOOTER,  # noqa: F401
     GuildConfig,
     get_global_erlc_authorization,
+    guild_embed_colour,
 )
 from erlc_bot.emojis import btn_emoji, em  # noqa: F401
 from erlc_bot.erlc_api import ERLC_GAME_ICON_URL, STAFF_PERMISSIONS, build_join_url  # noqa: F401
@@ -3904,7 +3905,7 @@ class V4SetupFlowView(ui.View):
         embed = discord.Embed(
             title=self.reaction_role_title or "Reaction Roles",
             description=f"{desc_header}\n\n" + "\n".join(lines),
-            colour=STATUS_ACCENT_COLOUR,
+            colour=guild_embed_colour(self.bot, self.guild.id, STATUS_ACCENT_COLOUR),
         )
 
         await interaction.response.defer(ephemeral=True, thinking=True)

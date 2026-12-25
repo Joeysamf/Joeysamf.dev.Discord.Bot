@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord import app_commands, ui
 
-from erlc_bot.config import GuildConfig
+from erlc_bot.config import DEFAULT_EMBED_ACCENT_COLOUR, GuildConfig, resolve_embed_colour
 from erlc_bot.emojis import em, em_prefix
 from erlc_bot.erlc_api import STAFF_PERMISSIONS, build_join_url
 from erlc_bot.permissions import can_run_erlc_command, is_erlc_mod
@@ -66,6 +66,7 @@ class PlayersPaginationView(ui.View):
         author_id: int,
         team_filter: str | None = None,
         per_page: int = 12,
+        accent_colour: discord.Colour | None = None,
     ) -> None:
         super().__init__(timeout=180)
         self.server_name = server_name
@@ -73,6 +74,7 @@ class PlayersPaginationView(ui.View):
         self.author_id = author_id
         self.team_filter = team_filter
         self.per_page = per_page
+        self.accent_colour = accent_colour or DEFAULT_EMBED_ACCENT_COLOUR
         self.page = 1
         self._sync_buttons()
 
@@ -94,7 +96,7 @@ class PlayersPaginationView(ui.View):
         embed = discord.Embed(
             title=title,
             description=body,
-            colour=discord.Colour.from_rgb(235, 88, 22),
+            colour=self.accent_colour,
         )
         embed.set_footer(
             text=f"Page {self.page}/{total_pages} • {len(self.players)} player{'s' if len(self.players) != 1 else ''}"
@@ -283,6 +285,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
             players,
             author_id=interaction.user.id,
             team_filter=cleaned_team,
+            accent_colour=resolve_embed_colour(config),
         )
         await interaction.edit_original_response(embed=view.build_embed(), view=view)
 
@@ -326,7 +329,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
 
         embed = discord.Embed(
             title=f"🌐 {server_name}",
-            colour=discord.Colour.from_rgb(235, 88, 22),
+            colour=resolve_embed_colour(config),
         )
         embed.add_field(name="Owner", value=owner_name, inline=True)
         embed.add_field(
@@ -463,7 +466,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
         embed = discord.Embed(
             title="🚨 Recent ER:LC Mod Calls",
             description="\n".join(lines),
-            colour=discord.Colour.gold(),
+            colour=resolve_embed_colour(config, discord.Colour.gold()),
         )
         await interaction.edit_original_response(embed=embed)
 
@@ -634,7 +637,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
         embed = discord.Embed(
             title=f"🚗 Active Vehicles ({len(vehicles)})",
             description="\n".join(lines)[:4096],
-            colour=discord.Colour.from_rgb(235, 88, 22),
+            colour=resolve_embed_colour(config),
         )
         if len(vehicles) > 25:
             embed.set_footer(text=f"Showing first 25 of {len(vehicles)} spawned vehicles")
@@ -681,7 +684,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
         embed = discord.Embed(
             title=f"🔨 ER:LC Server Bans ({total})",
             description="\n".join(entries)[:4096],
-            colour=discord.Colour.red(),
+            colour=resolve_embed_colour(config, discord.Colour.red()),
         )
         if total > 25:
             embed.set_footer(text=f"Showing first 25 of {total} banned players")

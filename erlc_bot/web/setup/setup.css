@@ -595,11 +595,15 @@ textarea:disabled {
 .menu {
   position: absolute;
   left: 0;
-  right: 0;
+  right: auto;
+  min-width: min(max(100%, 340px), calc(100vw - 32px));
+  max-width: min(520px, calc(100vw - 32px));
+  width: max-content;
   top: calc(100% + 6px);
   z-index: 30;
   max-height: 280px;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   background: rgba(14, 14, 19, 0.96);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
@@ -637,6 +641,20 @@ textarea:disabled {
   padding: 8px 10px;
   border-radius: 8px;
   cursor: pointer;
+  white-space: nowrap;
+}
+
+.menu .opt > span:not(.k):not(.rdot):not(.hint) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.menu .opt .hint {
+  margin-left: auto;
+  padding-left: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .menu .opt:hover,
@@ -1644,6 +1662,21 @@ textarea:disabled {
   border-color: #ffffff;
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
   transform: scale(1.1);
+}
+
+.accent-hex-input {
+  width: 108px !important;
+  padding: 7px 10px !important;
+  font-family: var(--font-mono) !important;
+  font-size: 12.5px !important;
+  text-transform: uppercase;
+}
+
+.accent-preview {
+  margin-top: 12px;
+  border-left-width: 4px;
+  border-left-style: solid;
+  transition: border-left-color 0.15s ease;
 }
 
 .bm-autofill {

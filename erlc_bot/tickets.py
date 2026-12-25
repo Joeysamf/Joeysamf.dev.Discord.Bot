@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord import app_commands, ui
 
-from erlc_bot.config import GuildConfig
+from erlc_bot.config import DEFAULT_EMBED_ACCENT_COLOUR, GuildConfig, resolve_embed_colour
 from erlc_bot.emojis import btn_emoji, em
 from erlc_bot.permissions import is_erlc_mod, is_mod_manager
 from erlc_bot.transcripts import build_transcript_url
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-TICKET_ACCENT_COLOUR = discord.Colour.from_rgb(235, 88, 22)
+TICKET_ACCENT_COLOUR = DEFAULT_EMBED_ACCENT_COLOUR
 
 _TICKET_OWNER_RE = re.compile(r"ticket_owner:(?P<owner_id>\d+)")
 _TICKET_CATEGORY_RE = re.compile(r"category:(?P<category>[a-z0-9_-]+)")
@@ -379,6 +379,7 @@ def build_ticket_welcome_embed(
     roblox_username: str | None = None,
     subject: str | None = None,
     details: str | None = None,
+    config: GuildConfig | None = None,
 ) -> discord.Embed:
     extra_hint = (
         "\n\nPlease include your **order info, usernames, and proof** so Senior High Ranks can review your request."
@@ -391,7 +392,7 @@ def build_ticket_welcome_embed(
             f"Welcome {user.mention}! Thank you for contacting **{server_name}** support.\n"
             f"Please describe your issue in detail and a staff member will assist you shortly.{extra_hint}"
         ),
-        colour=TICKET_ACCENT_COLOUR,
+        colour=resolve_embed_colour(config, TICKET_ACCENT_COLOUR),
         timestamp=datetime.now(timezone.utc),
     )
     if icon_url and is_valid_http_url(icon_url):
@@ -533,6 +534,7 @@ async def create_ticket_for_interaction(
             roblox_username=roblox_username,
             subject=subject,
             details=details,
+            config=config,
         )
         controls = TicketControlsView(guild_id=guild.id)
 
@@ -867,7 +869,7 @@ async def _log_ticket_closure(
 
     embed = discord.Embed(
         title="🎫 Ticket Closed",
-        colour=TICKET_ACCENT_COLOUR,
+        colour=resolve_embed_colour(config, TICKET_ACCENT_COLOUR),
         timestamp=now,
     )
     embed.add_field(name="Channel", value=f"`#{channel_name}`", inline=True)
@@ -941,7 +943,7 @@ async def _dm_ticket_transcript(
             f"Your **{category_display}** ticket (`#{channel_name}`) in **{server_name}** has been closed.\n\n"
             f"📄 **[View Ticket Transcript]({transcript_url})**{count_note}"
         ),
-        colour=TICKET_ACCENT_COLOUR,
+        colour=resolve_embed_colour(config, TICKET_ACCENT_COLOUR),
         timestamp=now,
     )
     embed.add_field(name="Closed By", value=f"`{closed_by}`", inline=True)
@@ -1310,14 +1312,16 @@ class TicketPanelView(ui.LayoutView):
             else getattr(config, "ticket_logo_url", None)
         )
 
-        # 1. Optional top banner card (orange accent)
+        panel_accent = resolve_embed_colour(config, TICKET_ACCENT_COLOUR)
+
+        # 1. Optional top banner card
         if is_valid_http_url(resolved_banner):
             self.add_item(
                 ui.Container(
                     ui.MediaGallery(
                         discord.MediaGalleryItem(str(resolved_banner).strip())
                     ),
-                    accent_colour=TICKET_ACCENT_COLOUR,
+                    accent_colour=panel_accent,
                 )
             )
 
@@ -1355,7 +1359,7 @@ class TicketPanelView(ui.LayoutView):
             )
 
         self.add_item(
-            ui.Container(*main_children, accent_colour=TICKET_ACCENT_COLOUR)
+            ui.Container(*main_children, accent_colour=panel_accent)
         )
 
         # 3. Persistent category select menu underneath
@@ -2078,7 +2082,7 @@ async def escalate_ticket_for_interaction(
     esc_embed = discord.Embed(
         title="Ticket Escalated",
         description="\n".join(desc_lines),
-        colour=TICKET_ACCENT_COLOUR,
+        colour=resolve_embed_colour(config, TICKET_ACCENT_COLOUR),
         timestamp=datetime.now(timezone.utc),
     )
     await interaction.edit_original_response(

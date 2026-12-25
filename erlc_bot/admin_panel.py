@@ -1749,7 +1749,7 @@ class OwnerAdminPanel:
         embed = discord.Embed(
             title=f"🚀 Bot Update — {title[:200]}",
             description=preview[:3500],
-            colour=discord.Colour.from_rgb(235, 88, 22),
+            colour=discord.Colour.from_rgb(40, 31, 26),
             timestamp=datetime.now(timezone.utc),
         )
         if action_required:

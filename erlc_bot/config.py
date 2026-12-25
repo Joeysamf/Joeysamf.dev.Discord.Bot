@@ -5,6 +5,7 @@ import errno
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,6 +47,45 @@ DEFAULT_STATUS_FOOTER = (
     "Make sure to read through our Game Rules before joining any session. "
     "Sessions are hosted when staff are available, so do not ping staff to request one."
 )
+DEFAULT_EMBED_ACCENT_HEX = "#281F1A"
+DEFAULT_EMBED_ACCENT_COLOUR = discord.Colour.from_rgb(40, 31, 26)
+_HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
+
+
+def normalize_hex_color(value: object) -> str | None:
+    """Normalize a 6-digit hex color string to ``#RRGGBB``, or return ``None``."""
+    if not isinstance(value, str):
+        return None
+    match = _HEX_COLOR_RE.fullmatch(value.strip())
+    if not match:
+        return None
+    return f"#{match.group(1).upper()}"
+
+
+def resolve_embed_colour(
+    config: GuildConfig | None,
+    fallback: discord.Colour | None = None,
+) -> discord.Colour:
+    """Return the guild's custom embed accent colour if configured, else ``fallback``."""
+    if config is not None:
+        normalized = normalize_hex_color(getattr(config, "embed_accent_color", None))
+        if normalized is not None:
+            return discord.Colour(int(normalized[1:], 16))
+    return fallback if fallback is not None else DEFAULT_EMBED_ACCENT_COLOUR
+
+
+def guild_embed_colour(
+    bot: Any,
+    guild_id: int | None,
+    fallback: discord.Colour | None = None,
+) -> discord.Colour:
+    """Look up a guild's configured embed accent colour from ``bot.config_store``."""
+    config: GuildConfig | None = None
+    if bot is not None and guild_id is not None:
+        store = getattr(bot, "config_store", None)
+        if store is not None and hasattr(store, "get"):
+            config = store.get(guild_id)
+    return resolve_embed_colour(config, fallback)
 
 
 def get_global_erlc_authorization() -> str:
@@ -261,6 +301,7 @@ class GuildConfig:
     active_mod_scene_vc_ids: list[int] = field(default_factory=list)
     bot_nickname: str | None = None
     bot_avatar_url: str | None = None
+    embed_accent_color: str | None = None
     dj_role_ids: list[int] = field(default_factory=list)
     erlc_log_channel_id: int | None = None
     erlc_log_feeds: list[str] = field(default_factory=list)
@@ -367,6 +408,7 @@ class GuildConfig:
             active_mod_scene_vc_ids=_as_int_list(data.get("active_mod_scene_vc_ids")),
             bot_nickname=_as_optional_str(data.get("bot_nickname")),
             bot_avatar_url=_as_optional_str(data.get("bot_avatar_url")),
+            embed_accent_color=normalize_hex_color(data.get("embed_accent_color")),
             dj_role_ids=_as_int_list(data.get("dj_role_ids")),
             erlc_log_channel_id=_as_optional_int(data.get("erlc_log_channel_id")),
             erlc_log_feeds=_as_str_list(
@@ -457,6 +499,7 @@ class GuildConfig:
             "mod_scene_lobby_vc_id": self.mod_scene_lobby_vc_id,
             "bot_nickname": self.bot_nickname,
             "bot_avatar_url": self.bot_avatar_url,
+            "embed_accent_color": normalize_hex_color(self.embed_accent_color),
             "erlc_log_channel_id": self.erlc_log_channel_id,
             "reaction_role_channel_id": self.reaction_role_channel_id,
             "reaction_role_message_id": self.reaction_role_message_id,

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import discord
 
-from erlc_bot.config import GuildConfig
+from erlc_bot.config import DEFAULT_EMBED_ACCENT_COLOUR, GuildConfig, resolve_embed_colour
 from erlc_bot.utils import resolve_text_channel
 
 if TYPE_CHECKING:
@@ -45,7 +45,12 @@ def _entry_timestamp(entry: dict[str, Any]) -> datetime:
     return datetime.now(timezone.utc)
 
 
-def build_log_feed_embed(feed: str, entry: dict[str, Any]) -> discord.Embed:
+def build_log_feed_embed(
+    feed: str,
+    entry: dict[str, Any],
+    *,
+    config: GuildConfig | None = None,
+) -> discord.Embed:
     """Build a Discord embed for a single ER:LC v2 log event."""
     dt = _entry_timestamp(entry)
     ts = int(dt.timestamp())
@@ -56,7 +61,9 @@ def build_log_feed_embed(feed: str, entry: dict[str, Any]) -> discord.Embed:
         embed = discord.Embed(
             title="🟢 Player Joined" if joined else "🔴 Player Left",
             description=f"{player} {'joined' if joined else 'left'} the ER:LC server.",
-            colour=discord.Colour.green() if joined else discord.Colour.red(),
+            colour=resolve_embed_colour(
+                config, discord.Colour.green() if joined else discord.Colour.red()
+            ),
             timestamp=dt,
         )
         embed.add_field(name="Time", value=f"<t:{ts}:F> (<t:{ts}:R>)", inline=False)
@@ -68,7 +75,7 @@ def build_log_feed_embed(feed: str, entry: dict[str, Any]) -> discord.Embed:
         embed = discord.Embed(
             title="💀 Kill Log",
             description=f"{killer} killed {killed}",
-            colour=discord.Colour.dark_red(),
+            colour=resolve_embed_colour(config, discord.Colour.dark_red()),
             timestamp=dt,
         )
         embed.add_field(name="Time", value=f"<t:{ts}:F> (<t:{ts}:R>)", inline=False)
@@ -79,7 +86,7 @@ def build_log_feed_embed(feed: str, entry: dict[str, Any]) -> discord.Embed:
         cmd = str(entry.get("Command") or "").replace("`", "'")
         embed = discord.Embed(
             title="⚙️ In-Game Command Log",
-            colour=discord.Colour.from_rgb(235, 88, 22),
+            colour=resolve_embed_colour(config, DEFAULT_EMBED_ACCENT_COLOUR),
             timestamp=dt,
         )
         embed.add_field(name="Player", value=player, inline=True)
@@ -92,7 +99,7 @@ def build_log_feed_embed(feed: str, entry: dict[str, Any]) -> discord.Embed:
     moderator = _clean_player(entry.get("Moderator")) if entry.get("Moderator") else "Unclaimed"
     embed = discord.Embed(
         title="🚨 Mod Call",
-        colour=discord.Colour.gold(),
+        colour=resolve_embed_colour(config, discord.Colour.gold()),
         timestamp=dt,
     )
     embed.add_field(name="Caller", value=caller, inline=True)
@@ -117,6 +124,8 @@ async def _maybe_post_high_risk_alert(
     feed: str,
     entry: dict[str, Any],
     alert_channel: discord.TextChannel,
+    *,
+    config: GuildConfig | None = None,
 ) -> None:
     if feed != "commandlogs":
         return
@@ -131,7 +140,7 @@ async def _maybe_post_high_risk_alert(
     embed = discord.Embed(
         title="⚠️ High-Risk In-Game Command Alert",
         description=f"{player} executed `{safe_cmd}`",
-        colour=discord.Colour.dark_orange(),
+        colour=resolve_embed_colour(config, discord.Colour.dark_orange()),
         timestamp=dt,
     )
     embed.add_field(name="Time", value=f"<t:{ts}:F> (<t:{ts}:R>)", inline=False)
@@ -206,7 +215,7 @@ async def poll_guild_erlc_logs(
             continue
 
         for entry in new_entries[-MAX_ENTRIES_PER_POLL:]:
-            embed = build_log_feed_embed(feed, entry)
+            embed = build_log_feed_embed(feed, entry, config=config)
             try:
                 await channel.send(
                     embed=embed,
@@ -221,7 +230,7 @@ async def poll_guild_erlc_logs(
                     exc,
                 )
                 break
-            await _maybe_post_high_risk_alert(feed, entry, channel)
+            await _maybe_post_high_risk_alert(feed, entry, channel, config=config)
 
         await bot.db.run(bot.db.set_log_cursor, guild_id, feed, keys[-1])
 

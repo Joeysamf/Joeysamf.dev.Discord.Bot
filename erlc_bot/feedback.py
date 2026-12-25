@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord import app_commands, ui
 
-from erlc_bot.config import GuildConfig
+from erlc_bot.config import DEFAULT_EMBED_ACCENT_COLOUR, GuildConfig, resolve_embed_colour
 from erlc_bot.emojis import btn_emoji, em
 from erlc_bot.permissions import is_erlc_mod, is_mod_manager
 from erlc_bot.utils import is_bot_owner
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-FEEDBACK_ACCENT_COLOUR = discord.Colour.from_rgb(235, 88, 22)
+FEEDBACK_ACCENT_COLOUR = DEFAULT_EMBED_ACCENT_COLOUR
 SPAM_ACCENT_COLOUR = discord.Colour.from_rgb(218, 55, 60)
 
 PANEL_TITLE = "Staff Feedback"
@@ -122,7 +122,7 @@ def build_staff_feedback_panel_embed(
     embed = discord.Embed(
         title=PANEL_TITLE,
         description=PANEL_DESCRIPTION,
-        colour=FEEDBACK_ACCENT_COLOUR,
+        colour=resolve_embed_colour(config, FEEDBACK_ACCENT_COLOUR),
     )
     icon_url = _resolve_guild_icon_url(guild, config)
     embed.set_footer(text=PANEL_FOOTER, icon_url=icon_url)
@@ -245,6 +245,8 @@ def build_staff_review_embed(
     reviewer: discord.abc.User,
     rating: int,
     review: str | None,
+    *,
+    config: GuildConfig | None = None,
 ) -> discord.Embed:
     """Build a Staff Review card embed for a submitted staff feedback entry."""
     clamped_rating = max(1, min(5, int(rating)))
@@ -267,7 +269,7 @@ def build_staff_review_embed(
     embed = discord.Embed(
         title=REVIEW_TITLE,
         description=description,
-        colour=FEEDBACK_ACCENT_COLOUR,
+        colour=resolve_embed_colour(config, FEEDBACK_ACCENT_COLOUR),
     )
 
     staff_avatar = getattr(staff_member, "display_avatar", None)
@@ -382,7 +384,7 @@ class SpamReportButton(
             if existing_embed is not None
             else discord.Embed(title=REVIEW_TITLE)
         )
-        embed.colour = SPAM_ACCENT_COLOUR
+        embed.colour = resolve_embed_colour(config, SPAM_ACCENT_COLOUR)
 
         spam_note = (
             f"{em('thumbsdown', '⚠️')} **Marked as Spam** by {interaction.user.mention} "
@@ -517,6 +519,7 @@ def build_staff_group(bot: ErlcBot) -> app_commands.Group:
             reviewer=interaction.user,
             rating=rating,
             review=review,
+            config=config,
         )
         view = StaffReviewView(interaction.guild.id)
         allowed_mentions = discord.AllowedMentions(

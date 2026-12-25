@@ -30,7 +30,7 @@ from erlc_bot.cogs import (
     register_session_commands,
 )
 from erlc_bot.cogs.erlc_commands import normalize_erlc_command
-from erlc_bot.config import ConfigStore, GuildConfig
+from erlc_bot.config import ConfigStore, GuildConfig, resolve_embed_colour
 from erlc_bot.dashboard import TicketDashboardServer
 from erlc_bot.database import BotDatabase
 from erlc_bot.emojis import em, load_application_emojis
@@ -443,7 +443,7 @@ class ErlcBot(commands.Bot):
                 f"Here's a quick overview of what **{bot_name}** can do for your ER:LC server "
                 "and how to get started."
             ),
-            colour=discord.Colour.from_rgb(235, 88, 22),
+            colour=resolve_embed_colour(self.config_store.get(guild.id)),
         )
         embed.add_field(
             name=f"{em('giftbox', '✨')} What This Bot Can Do",
@@ -824,7 +824,7 @@ class ErlcBot(commands.Bot):
 
         embed = discord.Embed(
             title="🛡️ In-Game Command",
-            colour=discord.Colour.from_rgb(235, 88, 22),
+            colour=resolve_embed_colour(config),
             timestamp=now,
         )
         embed.add_field(

@@ -20,6 +20,7 @@ from erlc_bot.config import (
     GuildConfig,
     _as_ticket_categories,
     get_global_erlc_authorization,
+    normalize_hex_color,
 )
 from erlc_bot.utils import is_valid_http_url
 
@@ -160,6 +161,7 @@ def config_to_web(config: GuildConfig | None) -> dict[str, Any]:
         "has_authorization": bool(cfg.authorization),
         "uses_global_authorization": bool(get_global_erlc_authorization()),
         "server_name": cfg.server_name,
+        "embed_accent_color": normalize_hex_color(cfg.embed_accent_color),
         "configured": bool(cfg.enabled_features or cfg.server_key or cfg.status_channel_id),
     }
     for name in ROLE_LIST_FIELDS + USER_LIST_FIELDS + CHANNEL_LIST_FIELDS:
@@ -315,6 +317,19 @@ async def apply_setup_payload(
             setattr(config, name, _clean_text(payload[name], limit))
         except ValueError:
             errors.append(f"{name}: invalid text.")
+
+    if "embed_accent_color" in payload:
+        raw_color = payload["embed_accent_color"]
+        if raw_color in (None, ""):
+            config.embed_accent_color = None
+        else:
+            normalized_color = normalize_hex_color(raw_color)
+            if normalized_color is None:
+                errors.append(
+                    "Embed accent color must be a valid 6-digit hex color (e.g. #281F1A)."
+                )
+            else:
+                config.embed_accent_color = normalized_color
 
     if "vote_threshold" in payload:
         try:
@@ -516,7 +531,15 @@ async def apply_setup_payload(
             warnings.append(f"Couldn't apply the bot profile picture: {exc}")
 
     # Reaction-role panel.
-    if post_reaction_panel and config.reaction_role_channel_id and config.reaction_role_mappings:
+    accent_changed = (
+        existing is not None
+        and normalize_hex_color(existing.embed_accent_color)
+        != normalize_hex_color(config.embed_accent_color)
+    )
+    should_refresh_reaction_panel = (
+        post_reaction_panel or (accent_changed and config.reaction_role_message_id is not None)
+    )
+    if should_refresh_reaction_panel and config.reaction_role_channel_id and config.reaction_role_mappings:
         channel = guild.get_channel(config.reaction_role_channel_id)
         if isinstance(channel, discord.abc.Messageable):
             try:

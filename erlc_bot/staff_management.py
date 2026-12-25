@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord import app_commands
 
+from erlc_bot.config import resolve_embed_colour
 from erlc_bot.emojis import em
 from erlc_bot.utils import is_bot_owner, resolve_text_channel, safe_http_url
 
@@ -330,12 +331,13 @@ def build_promotion_embed(
     new_role: discord.Role | Any,
     reason: str,
     case_number: int,
+    config: GuildConfig | None = None,
 ) -> discord.Embed:
     """Build a Birb-style Staff Promotion embed."""
     guild_name = getattr(guild, "name", None) or "Staff Management"
     embed = discord.Embed(
         title="Staff Promotion",
-        colour=PROMOTION_COLOUR,
+        colour=resolve_embed_colour(config, PROMOTION_COLOUR),
         timestamp=datetime.now(timezone.utc),
     )
 
@@ -385,12 +387,13 @@ def build_demotion_embed(
     new_role: discord.Role | None = None,
     reason: str,
     case_number: int,
+    config: GuildConfig | None = None,
 ) -> discord.Embed:
     """Build a Birb-style Staff Demotion embed."""
     guild_name = getattr(guild, "name", None) or "Staff Management"
     embed = discord.Embed(
         title="Staff Demotion",
-        colour=DEMOTION_COLOUR,
+        colour=resolve_embed_colour(config, DEMOTION_COLOUR),
         timestamp=datetime.now(timezone.utc),
     )
 
@@ -443,13 +446,14 @@ def build_infraction_embed(
     reason: str,
     notes: str | None = None,
     case_number: int,
+    config: GuildConfig | None = None,
 ) -> discord.Embed:
     """Build a Birb-style Staff Infraction embed coloured by severity."""
     canonical_type = _normalize_infraction_type(action_type) or action_type.strip() or "Warning"
     guild_name = getattr(guild, "name", None) or "Staff Management"
     embed = discord.Embed(
         title=f"Staff Infraction — {canonical_type}",
-        colour=get_infraction_colour(canonical_type),
+        colour=resolve_embed_colour(config, get_infraction_colour(canonical_type)),
         timestamp=datetime.now(timezone.utc),
     )
 
@@ -498,6 +502,7 @@ def build_history_embed(
     infractions: list[dict[str, Any]],
     rank_changes: list[dict[str, Any]],
     include_voided: bool = True,
+    config: GuildConfig | None = None,
 ) -> discord.Embed:
     """Build a clean Staff Record embed combining infractions and rank changes."""
     guild_name = getattr(guild, "name", None) or "Staff Management"
@@ -517,7 +522,7 @@ def build_history_embed(
             f"Staff history for {_format_user_label(target)}\n"
             + " • ".join(summary_parts)
         ),
-        colour=HISTORY_COLOUR,
+        colour=resolve_embed_colour(config, HISTORY_COLOUR),
         timestamp=datetime.now(timezone.utc),
     )
 
@@ -809,6 +814,7 @@ def build_infraction_group(bot: ErlcBot) -> app_commands.Group:
             reason=cleaned_reason,
             notes=cleaned_notes,
             case_number=case_number,
+            config=config,
         )
 
         infraction_channel_id = (
@@ -922,6 +928,7 @@ def build_infraction_group(bot: ErlcBot) -> app_commands.Group:
             infractions=infractions,
             rank_changes=rank_changes,
             include_voided=include_voided,
+            config=config,
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -1104,6 +1111,7 @@ def register_staff_management_commands(bot: ErlcBot) -> None:
             new_role=new_role,
             reason=cleaned_reason,
             case_number=case_number,
+            config=config,
         )
 
         promo_channel_id = (
@@ -1281,6 +1289,7 @@ def register_staff_management_commands(bot: ErlcBot) -> None:
             new_role=new_role,
             reason=cleaned_reason,
             case_number=case_number,
+            config=config,
         )
 
         promo_channel_id = (
