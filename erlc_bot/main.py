@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import signal
 import sys
 import time
 from collections import defaultdict
@@ -48,6 +49,17 @@ from erlc_bot.licensing import (
     LicenseGate,
     LicenseValidationError,
     feature_for_command,
+)
+from erlc_bot.lifecycle import (
+    META_LAST_COMMIT_SHA,
+    META_LAST_SHUTDOWN_AT,
+    META_LAST_STATE,
+    CommitInfo,
+    build_lifecycle_webhook_payload,
+    classify_startup_event,
+    enrich_commit_message,
+    read_local_git_commit,
+    send_lifecycle_webhook,
 )
 from erlc_bot.mod_scenes import ModSceneManager
 from erlc_bot.music import MusicManager
@@ -167,6 +179,7 @@ class ErlcBot(commands.Bot):
         db_path: Path | None = None,
         transcripts_dir: Path | None = None,
         enable_dashboard: bool = True,
+        enable_lifecycle_webhooks: bool | None = None,
         license_mode: str | None = None,
         license_owner_ids: set[int] | None = None,
         license_exempt_guild_ids: set[int] | None = None,
@@ -213,6 +226,15 @@ class ErlcBot(commands.Bot):
         self.command_delete_delay: float = COMMAND_DELETE_DELAY_SECONDS
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._commands_registered: bool = False
+        self._started_at: float = time.monotonic()
+        self._enable_lifecycle_webhooks: bool = (
+            (not bool(os.getenv("PYTEST_CURRENT_TEST")))
+            if enable_lifecycle_webhooks is None
+            else bool(enable_lifecycle_webhooks)
+        )
+        self._lifecycle_ready_notified: bool = False
+        self._lifecycle_shutdown_notified: bool = False
+        self._commit_info: CommitInfo | None = None
 
     def _compute_command_tree_hash(self) -> str:
         payload = [cmd.to_dict(self.tree) for cmd in self.tree.get_commands()]
@@ -307,7 +329,102 @@ class ErlcBot(commands.Bot):
         except discord.HTTPException:
             pass
 
+    async def _resolve_commit_info(self) -> CommitInfo:
+        if self._commit_info is None:
+            info = await asyncio.to_thread(read_local_git_commit)
+            if info.sha and not info.message and self._enable_lifecycle_webhooks:
+                info = await enrich_commit_message(info)
+            self._commit_info = info
+        return self._commit_info
+
+    async def _notify_lifecycle_startup(self) -> None:
+        if self._lifecycle_ready_notified:
+            return
+        self._lifecycle_ready_notified = True
+        if not self._enable_lifecycle_webhooks:
+            return
+
+        commit = await self._resolve_commit_info()
+        previous_sha = await self.db.run(self.db.get_meta, META_LAST_COMMIT_SHA)
+        previous_state = await self.db.run(self.db.get_meta, META_LAST_STATE)
+        raw_shutdown_at = await self.db.run(self.db.get_meta, META_LAST_SHUTDOWN_AT)
+        try:
+            last_shutdown_at = float(raw_shutdown_at) if raw_shutdown_at else None
+        except ValueError:
+            last_shutdown_at = None
+
+        event, note = classify_startup_event(
+            previous_sha=previous_sha,
+            current_sha=commit.sha,
+            previous_state=previous_state,
+            last_shutdown_at=last_shutdown_at,
+        )
+
+        if commit.sha:
+            await self.db.run(self.db.set_meta, META_LAST_COMMIT_SHA, commit.sha)
+        await self.db.run(self.db.set_meta, META_LAST_STATE, "running")
+
+        webhook_url = safe_http_url(os.getenv("ERROR_WEBHOOK_URL", ""))
+        if not webhook_url:
+            return
+        bot_name = getattr(getattr(self, "user", None), "display_name", None) or "Vector"
+        bot_id = getattr(getattr(self, "user", None), "id", None)
+        payload = build_lifecycle_webhook_payload(
+            event=event,
+            commit=commit,
+            bot_name=bot_name,
+            bot_id=bot_id,
+            guild_count=len(self.guilds),
+            previous_sha=previous_sha,
+            note=note,
+        )
+        await send_lifecycle_webhook(webhook_url, payload)
+
+    async def _notify_lifecycle_shutdown(self) -> None:
+        if self._lifecycle_shutdown_notified or not self._lifecycle_ready_notified:
+            return
+        self._lifecycle_shutdown_notified = True
+        if not self._enable_lifecycle_webhooks:
+            return
+
+        now_ts = time.time()
+        try:
+            await self.db.run(self.db.set_meta, META_LAST_STATE, "stopped")
+            await self.db.run(self.db.set_meta, META_LAST_SHUTDOWN_AT, str(now_ts))
+        except Exception:
+            logger.debug("Could not persist shutdown lifecycle state", exc_info=True)
+
+        webhook_url = safe_http_url(os.getenv("ERROR_WEBHOOK_URL", ""))
+        if not webhook_url:
+            return
+        commit = await self._resolve_commit_info()
+        bot_name = getattr(getattr(self, "user", None), "display_name", None) or "Vector"
+        bot_id = getattr(getattr(self, "user", None), "id", None)
+        payload = build_lifecycle_webhook_payload(
+            event="shutdown",
+            commit=commit,
+            bot_name=bot_name,
+            bot_id=bot_id,
+            guild_count=len(self.guilds),
+            uptime_seconds=time.monotonic() - self._started_at,
+        )
+        await send_lifecycle_webhook(webhook_url, payload)
+
+    async def _handle_sigterm(self) -> None:
+        logger.info("Received SIGTERM; shutting down gracefully.")
+        await self.close()
+
     async def setup_hook(self) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+            if hasattr(signal, "SIGTERM"):
+                loop.add_signal_handler(
+                    signal.SIGTERM,
+                    lambda: asyncio.create_task(self._handle_sigterm()),
+                )
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
+
         await load_application_emojis(self)
         await self.license.startup_validate()
 
@@ -343,6 +460,10 @@ class ErlcBot(commands.Bot):
         await self.sync_commands_if_needed()
 
     async def close(self) -> None:
+        try:
+            await self._notify_lifecycle_shutdown()
+        except Exception:
+            logger.debug("Shutdown lifecycle webhook failed", exc_info=True)
         if self.status_loop.is_running():
             self.status_loop.cancel()
         if self.erlc_logs_loop.is_running():
@@ -404,6 +525,7 @@ class ErlcBot(commands.Bot):
         pruned = await self.config_store.prune_soft_deleted_async()
         if pruned:
             logger.info("Pruned %d expired soft-deleted guild config(s).", len(pruned))
+        await self._notify_lifecycle_startup()
 
     async def on_guild_remove(self, guild: discord.Guild) -> None:
         if await self.config_store.soft_delete_async(guild.id):
