@@ -85,6 +85,15 @@ from erlc_bot.stats_channels import (
     update_join_code_channel,
     update_member_count_channel,
 )
+from erlc_bot.status_monitor import (
+    META_STATUS_WEBHOOK_MESSAGE_ID,
+    META_STATUS_WEBHOOK_URL_HASH,
+    build_live_status_webhook_payload,
+    resolve_status_interval_seconds,
+    resolve_status_webhook_url,
+    upsert_status_webhook_message,
+    webhook_url_hash,
+)
 from erlc_bot.suggestions import (
     SUGGESTIONS_DYNAMIC_ITEMS,
     register_suggestions_commands,
@@ -470,6 +479,15 @@ class ErlcBot(commands.Bot):
             self.panel_refresh_loop.start()
         if not self.v5_scheduler_loop.is_running():
             self.v5_scheduler_loop.start()
+        if (
+            self._enable_lifecycle_webhooks
+            and resolve_status_webhook_url()
+            and not self.live_status_webhook_loop.is_running()
+        ):
+            self.live_status_webhook_loop.change_interval(
+                seconds=resolve_status_interval_seconds()
+            )
+            self.live_status_webhook_loop.start()
         if not self.license.is_disabled and not self.license_heartbeat_loop.is_running():
             self.license_heartbeat_loop.start()
 
@@ -482,6 +500,15 @@ class ErlcBot(commands.Bot):
         await self.sync_commands_if_needed()
 
     async def close(self) -> None:
+        if self.live_status_webhook_loop.is_running():
+            self.live_status_webhook_loop.cancel()
+        try:
+            await self._push_live_status_webhook(
+                state="restarting",
+                reason="Bot is shutting down or restarting gracefully.",
+            )
+        except Exception:
+            logger.debug("Shutdown live status webhook update failed", exc_info=True)
         try:
             await self._notify_lifecycle_shutdown()
         except Exception:
@@ -1162,6 +1189,81 @@ class ErlcBot(commands.Bot):
             await self.refresh_ticket_panel(after.id, config)
         if config.feedback_panel_channel_id:
             await self.refresh_feedback_panel(after.id, config)
+
+    async def _push_live_status_webhook(
+        self,
+        *,
+        state: str = "online",
+        reason: str | None = None,
+    ) -> bool:
+        """Create or edit the live bot status Discord webhook embed in place."""
+        if not self._enable_lifecycle_webhooks:
+            return False
+        webhook_url = resolve_status_webhook_url()
+        if not webhook_url:
+            return False
+
+        interval = resolve_status_interval_seconds()
+        current_hash = webhook_url_hash(webhook_url)
+        saved_hash = await self.db.run(self.db.get_meta, META_STATUS_WEBHOOK_URL_HASH)
+        message_id: str | None = None
+        if saved_hash == current_hash:
+            saved_id = await self.db.run(self.db.get_meta, META_STATUS_WEBHOOK_MESSAGE_ID)
+            if saved_id and saved_id.isdigit():
+                message_id = saved_id
+
+        latency_ms = (
+            int(round(self.latency * 1000))
+            if self.latency is not None and self.latency >= 0
+            else None
+        )
+        member_count = sum(
+            int(getattr(g, "member_count", 0) or 0) for g in self.guilds
+        )
+        active_voice = sum(
+            1
+            for p in getattr(self.music, "_players", {}).values()
+            if getattr(p, "voice_client", None) is not None
+            and getattr(p.voice_client, "is_connected", lambda: False)()
+        )
+        commit = self._commit_info or read_local_git_commit()
+        bot_name = getattr(self.user, "display_name", None) or getattr(self.user, "name", None) or "Vector"
+
+        effective_state = state
+        if state == "online" and self.is_closed():
+            effective_state = "offline"
+
+        payload = build_live_status_webhook_payload(
+            state=effective_state,
+            bot_name=bot_name,
+            guild_count=len(self.guilds),
+            member_count=member_count,
+            latency_ms=latency_ms,
+            active_voice_players=active_voice,
+            uptime_seconds=max(0.0, time.monotonic() - self._started_at),
+            commit_sha=commit.sha,
+            commit_url=commit.commit_url,
+            interval_seconds=interval,
+            reason=reason,
+        )
+        ok, returned_id = await upsert_status_webhook_message(
+            webhook_url, payload, message_id=message_id
+        )
+        if ok and returned_id and (returned_id != message_id or saved_hash != current_hash):
+            await self.db.run(self.db.set_meta, META_STATUS_WEBHOOK_MESSAGE_ID, returned_id)
+            await self.db.run(self.db.set_meta, META_STATUS_WEBHOOK_URL_HASH, current_hash)
+        return ok
+
+    @tasks.loop(seconds=10)
+    async def live_status_webhook_loop(self) -> None:
+        try:
+            await self._push_live_status_webhook(state="online")
+        except Exception:
+            logger.debug("Live status webhook tick failed", exc_info=True)
+
+    @live_status_webhook_loop.before_loop
+    async def before_live_status_webhook_loop(self) -> None:
+        await self.wait_until_ready()
 
     @tasks.loop(seconds=60)
     async def v5_scheduler_loop(self) -> None:
