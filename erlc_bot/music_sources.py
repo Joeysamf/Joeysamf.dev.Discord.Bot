@@ -73,6 +73,20 @@ _LIVE_YT_EXTRACTOR_ARGS: dict[str, dict[str, list[str]]] = {
 }
 
 
+def _resolve_ytdlp_cookies_file() -> str | None:
+    """Return the configured yt-dlp cookies file path if it exists on disk."""
+    cookies_path = os.getenv("YTDLP_COOKIES_FILE", "").strip()
+    if not cookies_path:
+        return None
+    if Path(cookies_path).is_file():
+        return cookies_path
+    logger.warning(
+        "YTDLP_COOKIES_FILE is set to %r, but the file does not exist.",
+        cookies_path,
+    )
+    return None
+
+
 class _DownloadCancelled(Exception):
     """Internal sentinel raised inside yt-dlp hooks when a preparation is cancelled."""
 
@@ -985,6 +999,9 @@ class MusicSourceResolver:
                 "default_search": "ytsearch1",
                 "source_address": "0.0.0.0",
             }
+            cookies_file = _resolve_ytdlp_cookies_file()
+            if cookies_file:
+                base_opts["cookiefile"] = cookies_file
             is_flat_target = (
                 is_search
                 or target.startswith("ytsearch")
@@ -993,7 +1010,7 @@ class MusicSourceResolver:
             )
             attempts: list[dict[str, Any] | None] = (
                 [None]
-                if is_flat_target
+                if is_flat_target or cookies_file is not None
                 else [_FAST_YT_EXTRACTOR_ARGS, _LIVE_YT_EXTRACTOR_ARGS, None]
             )
             last_error: Exception | None = None
@@ -1132,8 +1149,14 @@ class MusicSourceResolver:
                 "default_search": "ytsearch1",
                 "source_address": "0.0.0.0",
             }
+            cookies_file = _resolve_ytdlp_cookies_file()
+            if cookies_file:
+                base_opts["cookiefile"] = cookies_file
+            attempts: tuple[dict[str, Any] | None, ...] = (
+                (None,) if cookies_file is not None else (_LIVE_YT_EXTRACTOR_ARGS, None)
+            )
             last_error: Exception | None = None
-            for extractor_args in (_LIVE_YT_EXTRACTOR_ARGS, None):
+            for extractor_args in attempts:
                 opts = dict(base_opts)
                 if extractor_args is not None:
                     opts["extractor_args"] = extractor_args
@@ -1221,6 +1244,7 @@ class MusicSourceResolver:
 
         def _run_attempt(
             extractor_args: dict[str, Any] | None,
+            cookies_file: str | None,
         ) -> tuple[dict[str, Any], Path | None]:
             import yt_dlp
 
@@ -1264,9 +1288,8 @@ class MusicSourceResolver:
             }
             if extractor_args is not None:
                 opts["extractor_args"] = extractor_args
-            cookies_path = os.getenv("YTDLP_COOKIES_FILE", "").strip()
-            if cookies_path and Path(cookies_path).is_file():
-                opts["cookiefile"] = cookies_path
+            if cookies_file:
+                opts["cookiefile"] = cookies_file
 
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(target, download=True)
@@ -1318,10 +1341,11 @@ class MusicSourceResolver:
                 return entry, local_path
 
         def _extract_and_buffer() -> tuple[dict[str, Any], Path | None]:
+            cookies_file = _resolve_ytdlp_cookies_file()
             attempts: tuple[dict[str, Any] | None, ...] = (
-                _FAST_YT_EXTRACTOR_ARGS,
-                _LIVE_YT_EXTRACTOR_ARGS,
-                None,
+                (None,)
+                if cookies_file is not None
+                else (_FAST_YT_EXTRACTOR_ARGS, _LIVE_YT_EXTRACTOR_ARGS, None)
             )
             last_error: Exception | None = None
             try:
@@ -1329,7 +1353,7 @@ class MusicSourceResolver:
                     if cancel_event.is_set():
                         raise _DownloadCancelled()
                     try:
-                        entry, local_path = _run_attempt(extractor_args)
+                        entry, local_path = _run_attempt(extractor_args, cookies_file)
                         if cancel_event.is_set():
                             raise _DownloadCancelled()
                         # Ensure we either buffered a local file or have a playable URL

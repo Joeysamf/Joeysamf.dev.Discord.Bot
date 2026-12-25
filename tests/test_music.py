@@ -973,3 +973,97 @@ def test_music_loop_modes_dj_roles_queue_pagination_and_cache_cleanup(tmp_path: 
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_ytdlp_cookies_file_applied_across_all_extractors(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cookies_file = tmp_path / "cookies.txt"
+    cookies_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
+    async def _run() -> None:
+        resolver = MusicSourceResolver()
+        captured_opts: list[dict[str, object]] = []
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.params = dict(opts)
+                captured_opts.append(dict(opts))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, target, download=False):
+                if download:
+                    outtmpl = self.params["outtmpl"]
+                    filepath = Path(outtmpl.replace("%(ext)s", "webm"))
+                    filepath.write_bytes(b"audio-bytes")
+                    return {
+                        "title": "Cookie Track",
+                        "duration": 120,
+                        "webpage_url": "https://www.youtube.com/watch?v=cookie1",
+                        "requested_downloads": [{"filepath": str(filepath)}],
+                    }
+                return {
+                    "title": "Cookie Track",
+                    "uploader": "Artist",
+                    "duration": 120,
+                    "webpage_url": "https://www.youtube.com/watch?v=cookie1",
+                    "url": "https://rr1.googlevideo.com/audio",
+                    "http_headers": {"User-Agent": "TestUA/1.0"},
+                }
+
+            def prepare_filename(self, entry):
+                return entry["requested_downloads"][0]["filepath"]
+
+        fake_yt_dlp = SimpleNamespace(YoutubeDL=FakeYDL)
+        track = Track(
+            title="Cookie Track",
+            webpage_url="https://www.youtube.com/watch?v=cookie1",
+        )
+
+        # 1. Existing cookies file is applied to all 3 yt-dlp paths and skips visionos
+        monkeypatch.setenv("YTDLP_COOKIES_FILE", str(cookies_file))
+        with (
+            patch("erlc_bot.music_sources.AUDIO_CACHE_DIR", tmp_path),
+            patch.dict("sys.modules", {"yt_dlp": fake_yt_dlp}),
+        ):
+            resolved = await resolver._resolve_youtube(
+                "https://www.youtube.com/watch?v=cookie1"
+            )
+            assert len(resolved.tracks) == 1
+            stream_url, _headers = await resolver.resolve_stream(track)
+            assert stream_url == "https://rr1.googlevideo.com/audio"
+            _src, _h, temp_path = await resolver.prepare_audio(track)
+            assert temp_path is not None and temp_path.exists()
+            temp_path.unlink(missing_ok=True)
+
+        assert len(captured_opts) == 3
+        for opts in captured_opts:
+            assert opts.get("cookiefile") == str(cookies_file)
+            assert "extractor_args" not in opts
+
+        # 2. Missing cookies file is ignored and fast/live client profiles remain active
+        captured_opts.clear()
+        monkeypatch.setenv("YTDLP_COOKIES_FILE", str(tmp_path / "missing.txt"))
+        with (
+            patch("erlc_bot.music_sources.AUDIO_CACHE_DIR", tmp_path),
+            patch.dict("sys.modules", {"yt_dlp": fake_yt_dlp}),
+        ):
+            await resolver._resolve_youtube("https://www.youtube.com/watch?v=cookie1")
+            await resolver.resolve_stream(track)
+            _src, _h, temp_path = await resolver.prepare_audio(track)
+            assert temp_path is not None and temp_path.exists()
+            temp_path.unlink(missing_ok=True)
+
+        assert len(captured_opts) == 3
+        for opts in captured_opts:
+            assert "cookiefile" not in opts
+            assert "extractor_args" in opts
+
+        await resolver.close()
+
+    asyncio.run(_run())
