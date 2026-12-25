@@ -729,7 +729,11 @@ def test_livestream_fallback_works_with_prefetch(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
-def test_prepare_audio_single_pass_and_fallback(tmp_path: Path) -> None:
+def test_prepare_audio_single_pass_and_fallback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("YTDLP_COOKIES_FILE", raising=False)
+
     async def _run() -> None:
         resolver = MusicSourceResolver()
         extract_calls: list[tuple[bool, dict | None]] = []

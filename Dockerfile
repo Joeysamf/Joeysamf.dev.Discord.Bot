@@ -13,6 +13,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg curl \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
+
 WORKDIR /app
 
 COPY pyproject.toml README.md LICENSE.md ./
@@ -20,7 +22,7 @@ COPY bot.py ./
 COPY erlc_bot ./erlc_bot
 
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -e .
+    && pip install --no-cache-dir -e . "yt-dlp[default]"
 
 RUN useradd --create-home --shell /usr/sbin/nologin botuser \
     && mkdir -p /app/data/transcripts/assets \
