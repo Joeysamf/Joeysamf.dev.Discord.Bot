@@ -4,7 +4,7 @@ import asyncio
 import re
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -40,6 +40,7 @@ from erlc_bot.staff_apps import (
     build_weekly_quota_digest_embed,
     count_active_infractions,
     create_infraction_with_expiry,
+    ensure_app_forms_columns,
     ensure_infraction_expiry_column,
     init_staff_ops_tables,
     is_infraction_active,
@@ -61,6 +62,7 @@ def _make_member(
     role_ids: list[int] | None = None,
     manage_guild: bool = False,
     administrator: bool = False,
+    joined_at: datetime | None = None,
 ) -> discord.Member:
     member = MagicMock(spec=discord.Member)
     member.id = user_id
@@ -68,6 +70,7 @@ def _make_member(
     member.display_name = name
     member.mention = f"<@{user_id}>"
     member.bot = False
+    member.joined_at = joined_at
     member.display_avatar = SimpleNamespace(
         url=f"https://cdn.discordapp.com/avatars/{user_id}/avatar.png"
     )
@@ -79,6 +82,7 @@ def _make_member(
     member.__str__ = MagicMock(return_value=name)
     member.send = AsyncMock()
     member.add_roles = AsyncMock()
+    member.remove_roles = AsyncMock()
     return member
 
 
@@ -1028,6 +1032,502 @@ def test_infraction_expiry_and_strike_escalation(tmp_path: Path) -> None:
         )
         assert sent_fb is not None
         fallback_channel.send.assert_awaited_once()
+
+        await bot.close()
+
+    asyncio.run(_run())
+
+
+# ----------------------------------------------------------------------
+# 7. Form Studio Schema Upgrade, Pickers, 9 Question Types & Web Review
+# ----------------------------------------------------------------------
+
+
+def test_app_forms_idempotent_column_migration_and_legacy_questions(
+    tmp_path: Path,
+) -> None:
+    db_file = tmp_path / "legacy_forms.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.row_factory = sqlite3.Row
+    # Legacy app_forms table without form_type, submission_message, settings_json
+    conn.execute(
+        """
+        CREATE TABLE app_forms (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            questions_json TEXT NOT NULL,
+            review_channel_id TEXT,
+            accepted_role_id TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO app_forms (
+            guild_id, name, description, questions_json,
+            review_channel_id, accepted_role_id, enabled, created_at
+        ) VALUES ('42', 'Legacy Mod', 'Old form', '["Why join?", "Timezone?"]', '777', '888', 1, 1700000000.0)
+        """
+    )
+    conn.commit()
+
+    added = ensure_app_forms_columns(conn)
+    assert set(added) == {"form_type", "submission_message", "settings_json"}
+    assert ensure_app_forms_columns(conn) == []
+    init_staff_ops_tables(conn)
+    conn.close()
+
+    db = BotDatabase(db_file)
+    store = StaffOpsStore(db)
+    form = store.get_form(1)
+    assert form is not None
+    assert form["form_type"] == "application"
+    assert form["questions"] == ["Why join?", "Timezone?"]
+    assert len(form["question_items"]) == 2
+    assert form["question_items"][0]["title"] == "Why join?"
+    assert form["settings"]["give_roles_approve"] == ["888"]
+    db.close()
+
+
+def test_form_studio_pickers_nine_question_types_share_and_web_decisions(
+    tmp_path: Path,
+) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        bot.config_store.set(
+            42,
+            GuildConfig(
+                allowed_role_ids=[100],
+                mod_manager_role_ids=[200],
+            ),
+        )
+        store = StaffOpsStore(bot.db)
+
+        manager = _make_member(9001, "StudioAdmin", role_ids=[200], manage_guild=True)
+        shared_reviewer = _make_member(9002, "SharedReviewer", role_ids=[555])
+        applicant_ok = _make_member(
+            3001,
+            "QualifiedAlice",
+            role_ids=[601, 603],
+            joined_at=datetime.now(timezone.utc) - timedelta(days=30),
+        )
+        applicant_new = _make_member(
+            3002,
+            "BrandNewBob",
+            role_ids=[601],
+            joined_at=datetime.now(timezone.utc) - timedelta(days=1),
+        )
+        applicant_blacklisted = _make_member(
+            3003,
+            "BlockedCharlie",
+            role_ids=[601, 605],
+            joined_at=datetime.now(timezone.utc) - timedelta(days=30),
+        )
+        applicant_no_req = _make_member(
+            3004,
+            "NoRoleDana",
+            role_ids=[],
+            joined_at=datetime.now(timezone.utc) - timedelta(days=30),
+        )
+        applicant_deny = _make_member(
+            3005,
+            "DeniedEve",
+            role_ids=[601, 603],
+            joined_at=datetime.now(timezone.utc) - timedelta(days=20),
+        )
+
+        members_map = {
+            9001: manager,
+            9002: shared_reviewer,
+            3001: applicant_ok,
+            3002: applicant_new,
+            3003: applicant_blacklisted,
+            3004: applicant_no_req,
+            3005: applicant_deny,
+        }
+
+        role_everyone = SimpleNamespace(
+            id=42, name="@everyone", position=0, colour=SimpleNamespace(value=0), is_default=lambda: True
+        )
+        role_trial = SimpleNamespace(
+            id=888, name="Trial Mod", position=5, colour=SimpleNamespace(value=0x10B981), is_default=lambda: False
+        )
+        role_applicant = SimpleNamespace(
+            id=603, name="Applicant Pending", position=3, colour=SimpleNamespace(value=0xF59E0B), is_default=lambda: False
+        )
+        role_verified = SimpleNamespace(
+            id=601, name="Verified Citizen", position=2, colour=SimpleNamespace(value=0x3B82F6), is_default=lambda: False
+        )
+        role_denied_tag = SimpleNamespace(
+            id=604, name="Application Cooldown", position=2, colour=SimpleNamespace(value=0xEF4444), is_default=lambda: False
+        )
+        role_blacklisted = SimpleNamespace(
+            id=605, name="App Blacklisted", position=1, colour=SimpleNamespace(value=0x991B1B), is_default=lambda: False
+        )
+        role_reviewer = SimpleNamespace(
+            id=555, name="App Reviewers", position=4, colour=SimpleNamespace(value=0x8B5CF6), is_default=lambda: False
+        )
+        roles_list = [
+            role_everyone,
+            role_trial,
+            role_applicant,
+            role_verified,
+            role_denied_tag,
+            role_blacklisted,
+            role_reviewer,
+        ]
+        roles_by_id = {r.id: r for r in roles_list}
+
+        review_msg_mock = SimpleNamespace(edit=AsyncMock())
+        review_channel = SimpleNamespace(
+            id=777,
+            name="app-reviews",
+            position=1,
+            type=discord.ChannelType.text,
+            category=SimpleNamespace(name="Staff", position=0),
+            send=AsyncMock(return_value=SimpleNamespace(id=55501)),
+            get_partial_message=lambda mid: review_msg_mock,
+        )
+        results_channel = SimpleNamespace(
+            id=778,
+            name="app-results",
+            position=2,
+            type=discord.ChannelType.text,
+            category=SimpleNamespace(name="Staff", position=0),
+            send=AsyncMock(return_value=SimpleNamespace(id=55502)),
+        )
+        news_channel = SimpleNamespace(
+            id=779,
+            name="announcements",
+            position=0,
+            type=discord.ChannelType.news,
+            category=SimpleNamespace(name="Info", position=0),
+            send=AsyncMock(),
+        )
+        channels_by_id = {777: review_channel, 778: results_channel, 779: news_channel}
+
+        guild = SimpleNamespace(
+            id=42,
+            name="Liberty County RP",
+            icon=None,
+            text_channels=[review_channel, results_channel],
+            channels=[review_channel, results_channel, news_channel],
+            roles=roles_list,
+            get_channel=lambda cid: channels_by_id.get(cid),
+            get_role=lambda rid: roles_by_id.get(rid),
+            get_member=lambda uid: members_map.get(uid),
+        )
+        bot.get_guild = lambda gid: guild if gid == 42 else None  # type: ignore[method-assign]
+
+        server = TicketDashboardServer(
+            bot, host="127.0.0.1", port=0, base_url="https://vector.joeysamf.dev"
+        )
+
+        def _make_sess(uid: int, uname: str, *, owner: bool = False, perms: int = 0) -> tuple[DashboardSession, dict[str, str]]:
+            s = DashboardSession(
+                session_id=f"sess-{uid}",
+                user_id=uid,
+                username=uname.lower(),
+                global_name=uname,
+                avatar_url=None,
+                guilds=[{"id": "42", "name": "Liberty County RP", "owner": owner, "permissions": perms}],
+                expires_at=time.time() + 3600,
+            )
+            server._sessions[s.session_id] = s
+            return s, {SESSION_COOKIE_NAME: server._sign_token(s.session_id)}
+
+        mgr_sess, mgr_cookie = _make_sess(9001, "StudioAdmin", owner=True, perms=0x20)
+        rev_sess, rev_cookie = _make_sess(9002, "SharedReviewer")
+        ok_sess, ok_cookie = _make_sess(3001, "QualifiedAlice")
+        _new_sess, new_cookie = _make_sess(3002, "BrandNewBob")
+        _blk_sess, blk_cookie = _make_sess(3003, "BlockedCharlie")
+        _noreq_sess, noreq_cookie = _make_sess(3004, "NoRoleDana")
+        deny_sess, deny_cookie = _make_sess(3005, "DeniedEve")
+
+        async with TestClient(TestServer(server.app)) as client:
+            # 1. Overview page renders Create Application modal with zero Melonly branding & zero raw ID inputs
+            ov_resp = await client.get("/dashboard/42/applications", cookies=mgr_cookie)
+            assert ov_resp.status == 200
+            ov_html = await ov_resp.text()
+            assert "Create Application" in ov_html
+            assert "ER:LC Ban Appeal" in ov_html
+            assert "melonly" not in ov_html.lower()
+            assert "Channel ID" not in ov_html
+            assert "Role ID" not in ov_html
+
+            # 2. Create form from Studio modal (empty initial questions + form_type)
+            create_res = await client.post(
+                "/api/dashboard/42/applications/forms",
+                cookies=mgr_cookie,
+                headers={"X-CSRF-Token": mgr_sess.csrf_token},
+                json={
+                    "action": "create",
+                    "name": "Staff Application",
+                    "form_type": "application",
+                    "allow_empty_questions": True,
+                },
+            )
+            assert create_res.status == 201
+            fid = (await create_res.json())["form"]["id"]
+
+            # 3. Form Studio page shows real Discord #channels and @roles (no @everyone, no raw ID inputs, no Melonly)
+            studio_resp = await client.get(
+                f"/dashboard/42/applications/{fid}", cookies=mgr_cookie
+            )
+            assert studio_resp.status == 200
+            studio_html = await studio_resp.text()
+            assert "Up to date" in studio_html
+            assert "Open form submission page" in studio_html
+            assert "Submission Message" in studio_html
+            assert "Manage Application Access" in studio_html
+            assert "#app-reviews" in studio_html
+            assert "#app-results" in studio_html
+            assert "📢 #announcements" in studio_html
+            assert "@Trial Mod" in studio_html
+            assert "@App Reviewers" in studio_html
+            assert "@everyone" not in studio_html
+            assert "Channel ID" not in studio_html
+            assert "Role ID" not in studio_html
+            assert "123456789012345678" not in studio_html
+            assert "melonly" not in studio_html.lower()
+
+            # 4. PUT /api/dashboard/42/applications/forms/{fid} saves all 9 question types + Discord settings + Share access
+            nine_questions = [
+                {"id": "q1", "title": "Discord Handle", "type": "short_text", "required": True},
+                {"id": "q2", "title": "Why join?", "type": "paragraph", "required": True},
+                {"id": "q3", "title": "Age", "type": "number", "required": True},
+                {
+                    "id": "q4",
+                    "title": "Primary Shift",
+                    "type": "multiple_choice",
+                    "required": True,
+                    "options": ["Morning", "Evening"],
+                },
+                {
+                    "id": "q5",
+                    "title": "Departments",
+                    "type": "checkbox",
+                    "required": True,
+                    "options": ["PD", "FD", "DOT"],
+                },
+                {
+                    "id": "q6",
+                    "title": "Timezone",
+                    "type": "dropdown",
+                    "required": True,
+                    "options": ["EST", "PST", "UTC"],
+                },
+                {
+                    "id": "q7",
+                    "title": "Activity Rating",
+                    "type": "linear_scale",
+                    "required": True,
+                    "scale_min": 1,
+                    "scale_max": 5,
+                    "scale_min_label": "Low",
+                    "scale_max_label": "High",
+                },
+                {"id": "q8", "title": "Available Start Date", "type": "date", "required": True},
+                {"id": "q9", "title": "Preferred Interview Time", "type": "time", "required": False},
+            ]
+
+            put_no_csrf = await client.put(
+                f"/api/dashboard/42/applications/forms/{fid}",
+                cookies=mgr_cookie,
+                json={"name": "Blocked"},
+            )
+            assert put_no_csrf.status == 403
+
+            put_res = await client.put(
+                f"/api/dashboard/42/applications/forms/{fid}",
+                cookies=mgr_cookie,
+                headers={"X-CSRF-Token": mgr_sess.csrf_token},
+                json={
+                    "name": "Senior Mod Application",
+                    "description": "Full 9-type form",
+                    "form_type": "application",
+                    "enabled": True,
+                    "submission_message": "Thanks! Reviewers will respond within 48h.",
+                    "review_channel_id": "777",
+                    "questions": nine_questions,
+                    "settings": {
+                        "send_copy_dm": True,
+                        "stage_responses": True,
+                        "cooldown_days": 7,
+                        "allow_multiple": False,
+                        "accent_color": "#3b82f6",
+                        "require_discord_member": True,
+                        "min_member_age_days": 7,
+                        "give_roles_approve": ["888"],
+                        "remove_roles_approve": ["603"],
+                        "give_roles_deny": ["604"],
+                        "remove_roles_deny": ["603"],
+                        "required_roles": ["601"],
+                        "blacklisted_roles": ["605"],
+                        "results_channel_id": "778",
+                        "approved_dm": "Welcome {user} to {form} on {server}! Note: {note}",
+                        "denied_dm": "Sorry {user}, your {form} was denied. Reason: {note}",
+                        "access": {
+                            "general": "restricted",
+                            "general_role": "reviewer",
+                            "shared_roles": [{"role_id": "555", "access": "reviewer"}],
+                        },
+                    },
+                },
+            )
+            assert put_res.status == 200
+            put_data = await put_res.json()
+            assert put_data["ok"] is True
+            saved_form = put_data["form"]
+            assert saved_form["accepted_role_id"] == "888"
+            assert len(saved_form["question_items"]) == 9
+            assert saved_form["settings"]["access"]["shared_roles"] == [
+                {"role_id": "555", "access": "reviewer"}
+            ]
+
+            # 5. Shared Reviewer can view Form Studio, cannot PUT edits
+            rev_view = await client.get(
+                f"/dashboard/42/applications/{fid}", cookies=rev_cookie
+            )
+            assert rev_view.status == 200
+            rev_put = await client.put(
+                f"/api/dashboard/42/applications/forms/{fid}",
+                cookies=rev_cookie,
+                headers={"X-CSRF-Token": rev_sess.csrf_token},
+                json={"name": "Unauthorized Edit"},
+            )
+            assert rev_put.status == 403
+
+            # 6. Public /apply eligibility checks: blacklisted, required_roles, min_member_age_days
+            assert (await client.get(f"/apply/42/{fid}", cookies=blk_cookie)).status == 403
+            assert (await client.get(f"/apply/42/{fid}", cookies=noreq_cookie)).status == 403
+            assert (await client.get(f"/apply/42/{fid}", cookies=new_cookie)).status == 403
+
+            # 7. Qualified applicant sees all 9 question input types on GET /apply/42/{fid}
+            pub_get = await client.get(f"/apply/42/{fid}", cookies=ok_cookie)
+            assert pub_get.status == 200
+            pub_html = await pub_get.text()
+            for expected in (
+                'type="text"',
+                "<textarea",
+                'type="number"',
+                'type="radio"',
+                'type="checkbox"',
+                "<select",
+                'type="date"',
+                'type="time"',
+                "Low",
+                "High",
+            ):
+                assert expected in pub_html
+
+            # 8. Submit all 9 question types (multi-checkbox + optional blank q_8)
+            from aiohttp import FormData
+
+            fd = FormData()
+            fd.add_field("csrf_token", ok_sess.csrf_token)
+            fd.add_field("q_0", "alice#0001")
+            fd.add_field("q_1", "I have 2 years of ER:LC moderation experience.")
+            fd.add_field("q_2", "19")
+            fd.add_field("q_3", "Evening")
+            fd.add_field("q_4", "PD")
+            fd.add_field("q_4", "DOT")
+            fd.add_field("q_5", "EST")
+            fd.add_field("q_6", "5")
+            fd.add_field("q_7", "2026-12-30")
+            fd.add_field("q_8", "")
+
+            pub_post = await client.post(f"/apply/42/{fid}", cookies=ok_cookie, data=fd)
+            assert pub_post.status == 200
+            post_html = await pub_post.text()
+            assert "Thanks! Reviewers will respond within 48h." in post_html
+            # send_copy_dm sent a DM copy to applicant_ok!
+            applicant_ok.send.assert_awaited_once()
+
+            subs = store.list_submissions(42, form_id=fid)
+            assert len(subs) == 1
+            sub1 = subs[0]
+            assert sub1["answers"][4]["answer"] == "PD, DOT"
+
+            # allow_multiple=False blocks second submission while pending
+            dup_get = await client.get(f"/apply/42/{fid}", cookies=ok_cookie)
+            assert dup_get.status == 409
+
+            # 9. Web Approve via shared reviewer -> roles added/removed, results channel posted, custom DM sent, review msg edited!
+            decide_ok = await client.post(
+                f"/api/dashboard/42/applications/submissions/{sub1['id']}/decide",
+                cookies=rev_cookie,
+                headers={"X-CSRF-Token": rev_sess.csrf_token},
+                json={"action": "accept", "note": "Great answers!"},
+            )
+            assert decide_ok.status == 200
+            dec_data = await decide_ok.json()
+            assert dec_data["ok"] is True
+            assert dec_data["submission"]["status"] == "accepted"
+            assert dec_data["results_posted"] is True
+            assert dec_data["dm_sent"] is True
+
+            applicant_ok.add_roles.assert_awaited_once()
+            assert applicant_ok.add_roles.call_args.args[0] is role_trial
+            applicant_ok.remove_roles.assert_awaited_once()
+            assert applicant_ok.remove_roles.call_args.args[0] is role_applicant
+            results_channel.send.assert_awaited_once()
+            review_msg_mock.edit.assert_awaited_once()
+            assert applicant_ok.send.await_count == 2
+            dm_embed = applicant_ok.send.call_args.kwargs["embed"]
+            assert "Welcome <@3001> to Senior Mod Application on Liberty County RP! Note: Great answers!" in (
+                dm_embed.description or ""
+            )
+
+            # cooldown_days=7 blocks applicant_ok from immediately re-applying after review
+            cool_get = await client.get(f"/apply/42/{fid}", cookies=ok_cookie)
+            assert cool_get.status == 429
+
+            # 10. Second applicant submits and is Denied via web endpoint -> deny roles + custom denied_dm!
+            fd2 = FormData()
+            fd2.add_field("csrf_token", deny_sess.csrf_token)
+            fd2.add_field("q_0", "eve#0002")
+            fd2.add_field("q_1", "Short answer")
+            fd2.add_field("q_2", "18")
+            fd2.add_field("q_3", "Morning")
+            fd2.add_field("q_4", "FD")
+            fd2.add_field("q_5", "UTC")
+            fd2.add_field("q_6", "3")
+            fd2.add_field("q_7", "2026-12-31")
+            fd2.add_field("q_8", "14:00")
+            post2 = await client.post(f"/apply/42/{fid}", cookies=deny_cookie, data=fd2)
+            assert post2.status == 200
+            sub2 = store.list_submissions(42, form_id=fid, user_id=3005)[0]
+
+            decide_deny = await client.post(
+                f"/api/dashboard/42/applications/submissions/{sub2['id']}/decide",
+                cookies=mgr_cookie,
+                headers={"X-CSRF-Token": mgr_sess.csrf_token},
+                json={"action": "deny", "note": "Needs more experience"},
+            )
+            assert decide_deny.status == 200
+            assert (await decide_deny.json())["submission"]["status"] == "denied"
+            applicant_deny.add_roles.assert_awaited_once()
+            assert applicant_deny.add_roles.call_args.args[0] is role_denied_tag
+            applicant_deny.remove_roles.assert_awaited_once()
+            assert applicant_deny.remove_roles.call_args.args[0] is role_applicant
+            deny_dm_embed = applicant_deny.send.call_args.kwargs["embed"]
+            assert "Sorry <@3005>, your Senior Mod Application was denied. Reason: Needs more experience" in (
+                deny_dm_embed.description or ""
+            )
+
+            # 11. DELETE /api/dashboard/42/applications/forms/{fid}
+            del_res = await client.delete(
+                f"/api/dashboard/42/applications/forms/{fid}",
+                cookies=mgr_cookie,
+                headers={"X-CSRF-Token": mgr_sess.csrf_token},
+            )
+            assert del_res.status == 200
+            assert store.get_form(fid) is None
 
         await bot.close()
 
