@@ -65,6 +65,101 @@ DEFAULT_BOT_INVITE_PERMISSIONS = 281612805074000
 DEFAULT_BOT_INVITE_URL = "https://invite.joeysamf.dev"
 TRANSCRIPTS_PER_PAGE = 20
 BOT_ICON_ASSET_PATH = Path(__file__).resolve().parent / "assets" / "bot_icon.jpg"
+PWA_ICON_192_PATH = Path(__file__).resolve().parent / "assets" / "icon-192.png"
+PWA_ICON_512_PATH = Path(__file__).resolve().parent / "assets" / "icon-512.png"
+PWA_APPLE_ICON_PATH = Path(__file__).resolve().parent / "assets" / "apple-touch-icon.png"
+PWA_SERVICE_WORKER_JS = """\
+const CACHE_NAME = 'vector-pwa-v1';
+const STATIC_ASSETS = [
+  '/static/shared/theme.css?v=3',
+  '/static/shared/fx.js?v=4',
+  '/assets/icon-192.png',
+  '/assets/icon-512.png',
+  '/assets/bot-icon.jpg',
+];
+
+const OFFLINE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#050507">
+  <title>Vector — Offline</title>
+  <style>
+    body{margin:0;min-height:100vh;display:grid;place-items:center;background:#050507;color:#f4f4f6;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center;}
+    .box{max-width:420px;padding:32px 26px;border-radius:16px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);}
+    h1{margin:0 0 10px;font-size:20px;}
+    p{margin:0 0 18px;color:#a1a1aa;font-size:14px;line-height:1.5;}
+    button{background:#eb5816;color:#fff;border:0;border-radius:10px;padding:10px 18px;font-weight:600;cursor:pointer;}
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>You're offline</h1>
+    <p>Vector needs an internet connection to load live ER:LC telemetry, tickets, and server settings.</p>
+    <button type="button" onclick="location.reload()">Try again</button>
+  </div>
+</body>
+</html>`;
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)).catch(() => {})
+  );
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    )
+  );
+  self.clients.claim();
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  // Never cache OAuth, API endpoints, uploads, or authenticated mutations
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/auth/') ||
+    url.pathname.startsWith('/uploads/')
+  ) {
+    return;
+  }
+
+  // Network-first for HTML navigations with clean offline fallback
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req).catch(
+        () => new Response(OFFLINE_HTML, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+      )
+    );
+    return;
+  }
+
+  // Cache-first for static assets & icons
+  if (url.pathname.startsWith('/static/') || url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(req).then((cached) => {
+        if (cached) return cached;
+        return fetch(req).then((resp) => {
+          if (resp && resp.status === 200) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+          }
+          return resp;
+        });
+      })
+    );
+  }
+});
+"""
 SHARED_WEB_DIR = Path(__file__).resolve().parent / "web" / "shared"
 _SHARED_STATIC_MIME: dict[str, str] = {
     ".css": "text/css; charset=utf-8",
@@ -328,6 +423,7 @@ def _layout_page(
         nav_right = f"""
         <div class="nav-user">
           <span class="user-chip">{avatar}<span>{html.escape(session.global_name)}</span></span>
+          <button type="button" class="btn btn-sm btn-ghost" data-pwa-install="1" hidden>⬇ Install App</button>
           {invite_btn}
           {owner_btn}
           <a class="btn btn-sm btn-ghost" href="/dashboard">Servers</a>
@@ -337,6 +433,7 @@ def _layout_page(
     else:
         nav_right = f"""
         <div class="nav-user">
+          <button type="button" class="btn btn-sm btn-ghost" data-pwa-install="1" hidden>⬇ Install App</button>
           {invite_btn}
           <a class="btn btn-sm btn-primary" href="/auth/login">Log in with Discord</a>
         </div>
@@ -348,7 +445,14 @@ def _layout_page(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#050507">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Vector">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
   <link rel="icon" type="image/jpeg" href="/assets/bot-icon.jpg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -389,7 +493,7 @@ def _layout_page(
       <a href="{html.escape(portfolio_url)}/privacy-policy">Privacy Policy</a>
     </nav>
   </footer>
-  <script src="/static/shared/fx.js?v=3" defer></script>
+  <script src="/static/shared/fx.js?v=4" defer></script>
 </body>
 </html>"""
 
@@ -549,6 +653,12 @@ class TicketDashboardServer:
         app.router.add_get("/health/details", self.handle_health_details)
         app.router.add_get("/favicon.ico", self.handle_bot_icon)
         app.router.add_get("/assets/bot-icon.jpg", self.handle_bot_icon)
+        app.router.add_get("/manifest.webmanifest", self.handle_pwa_manifest)
+        app.router.add_get("/sw.js", self.handle_service_worker)
+        app.router.add_get("/assets/icon-192.png", self.handle_pwa_icon_192)
+        app.router.add_get("/assets/icon-512.png", self.handle_pwa_icon_512)
+        app.router.add_get("/assets/apple-touch-icon.png", self.handle_apple_touch_icon)
+        app.router.add_get("/apple-touch-icon.png", self.handle_apple_touch_icon)
         app.router.add_get("/static/shared/{name}", self.handle_shared_static)
         app.router.add_get("/uploads/{guild_id}/{filename}", self.handle_upload)
         app.router.add_get("/auth/login", self.handle_login)
@@ -672,6 +782,89 @@ class TicketDashboardServer:
             content_type="image/jpeg",
             headers={"Cache-Control": "public, max-age=86400"},
         )
+
+    async def handle_pwa_manifest(self, request: web.Request) -> web.StreamResponse:
+        manifest = {
+            "name": "Vector — ER:LC Dashboard",
+            "short_name": "Vector",
+            "description": (
+                "Manage your ER:LC server, live telemetry, support tickets, "
+                "staff applications, shifts, and announcements."
+            ),
+            "id": "/dashboard",
+            "start_url": "/dashboard",
+            "scope": "/",
+            "display": "standalone",
+            "orientation": "any",
+            "background_color": "#050507",
+            "theme_color": "#050507",
+            "categories": ["games", "utilities", "productivity"],
+            "icons": [
+                {
+                    "src": "/assets/icon-192.png",
+                    "sizes": "192x192",
+                    "type": "image/png",
+                    "purpose": "any",
+                },
+                {
+                    "src": "/assets/icon-512.png",
+                    "sizes": "512x512",
+                    "type": "image/png",
+                    "purpose": "any",
+                },
+                {
+                    "src": "/assets/icon-512.png",
+                    "sizes": "512x512",
+                    "type": "image/png",
+                    "purpose": "maskable",
+                },
+            ],
+            "shortcuts": [
+                {
+                    "name": "Servers Dashboard",
+                    "short_name": "Dashboard",
+                    "url": "/dashboard",
+                },
+                {
+                    "name": "Home",
+                    "short_name": "Home",
+                    "url": "/",
+                },
+            ],
+        }
+        return web.json_response(
+            manifest,
+            content_type="application/manifest+json",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    async def handle_service_worker(self, request: web.Request) -> web.StreamResponse:
+        return web.Response(
+            text=PWA_SERVICE_WORKER_JS,
+            content_type="application/javascript",
+            headers={
+                "Cache-Control": "no-cache",
+                "Service-Worker-Allowed": "/",
+            },
+        )
+
+    def _serve_png_asset(self, path: Path) -> web.Response:
+        if not path.is_file():
+            raise web.HTTPNotFound(text="Icon not found.")
+        return web.Response(
+            body=path.read_bytes(),
+            content_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    async def handle_pwa_icon_192(self, request: web.Request) -> web.StreamResponse:
+        return self._serve_png_asset(PWA_ICON_192_PATH)
+
+    async def handle_pwa_icon_512(self, request: web.Request) -> web.StreamResponse:
+        return self._serve_png_asset(PWA_ICON_512_PATH)
+
+    async def handle_apple_touch_icon(self, request: web.Request) -> web.StreamResponse:
+        return self._serve_png_asset(PWA_APPLE_ICON_PATH)
 
     async def handle_upload(self, request: web.Request) -> web.StreamResponse:
         guild_id = request.match_info["guild_id"]

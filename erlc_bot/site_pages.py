@@ -1454,6 +1454,7 @@ def render_bot_home_page(
         nav_right = f"""
         <div class="nav-user">
           <span class="user-chip">{avatar_html}<span>{html.escape(logged_in_user)}</span></span>
+          <button type="button" class="btn btn-sm btn-ghost" data-pwa-install="1" hidden>⬇ Install App</button>
           {owner_btn}
           <a class="btn btn-sm btn-ghost" href="{html.escape(invite_url)}" target="_blank" rel="noopener noreferrer">Invite Vector ↗</a>
           <a class="btn btn-sm btn-primary" href="/dashboard">Open Dashboard →</a>
@@ -1466,6 +1467,7 @@ def render_bot_home_page(
     else:
         nav_right = f"""
         <div class="nav-user">
+          <button type="button" class="btn btn-sm btn-ghost" data-pwa-install="1" hidden>⬇ Install App</button>
           <a class="btn btn-sm btn-ghost" href="{html.escape(invite_url)}" target="_blank" rel="noopener noreferrer">Invite Vector ↗</a>
           <a class="btn btn-sm btn-primary" href="/auth/login">{_ICON_DISCORD} Log in</a>
         </div>
@@ -1485,8 +1487,15 @@ def render_bot_home_page(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#050507">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Vector">
   <meta name="description" content="Vector ER:LC Discord Bot & web dashboard — live server telemetry, support tickets, archived transcripts, and browser-based setup.">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
   <link rel="icon" type="image/jpeg" href="/assets/bot-icon.jpg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -1991,7 +2000,7 @@ def render_bot_home_page(
     </nav>
   </footer>
 
-  <script src="/static/shared/fx.js?v=3" defer></script>
+  <script src="/static/shared/fx.js?v=4" defer></script>
   <script src="/static/shared/landing.js?v=2" defer></script>
 </body>
 </html>"""

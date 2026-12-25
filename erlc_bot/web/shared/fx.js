@@ -280,4 +280,64 @@
   } else {
     vectorFormatLocalTimes(document);
   }
+
+  // Progressive Web App (PWA) service worker & install prompt
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+  }
+
+  const installButtons = Array.from(document.querySelectorAll('[data-pwa-install="1"]'));
+  if (installButtons.length) {
+    const isStandalone =
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+      window.navigator.standalone === true;
+    const ua = navigator.userAgent || '';
+    const isIosSafari = /iPad|iPhone|iPod/.test(ua) && /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS/i.test(ua);
+    let deferredPrompt = null;
+
+    function showInstallButtons() {
+      if (isStandalone) return;
+      installButtons.forEach((btn) => { btn.hidden = false; });
+    }
+
+    function hideInstallButtons() {
+      installButtons.forEach((btn) => { btn.hidden = true; });
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      showInstallButtons();
+    });
+
+    window.addEventListener('appinstalled', () => {
+      deferredPrompt = null;
+      hideInstallButtons();
+    });
+
+    if (isIosSafari && !isStandalone) {
+      showInstallButtons();
+    }
+
+    installButtons.forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (deferredPrompt) {
+          deferredPrompt.prompt();
+          try {
+            const choice = await deferredPrompt.userChoice;
+            if (choice && choice.outcome === 'accepted') {
+              hideInstallButtons();
+            }
+          } catch (_) {}
+          deferredPrompt = null;
+          return;
+        }
+        if (isIosSafari) {
+          window.alert('To install Vector on iPhone/iPad: tap the Share button in Safari, then tap "Add to Home Screen".');
+        }
+      });
+    });
+  }
 })();
