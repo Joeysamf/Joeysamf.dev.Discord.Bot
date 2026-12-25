@@ -54,6 +54,11 @@ SETUP_FEATURE_META: dict[str, tuple[str, str, str]] = {
         "🎮",
         "API server key, status/session channel, command logs, live ER:LC feeds",
     ),
+    "erlc_automation": (
+        "In-Game Auto Messages & Hints",
+        "⚡",
+        "Auto welcome PM when players join ER:LC, plus pre-configured :h hints, :m announcements & staff alerts",
+    ),
     "sessions": (
         "Session Hosting & SSU Reminders",
         "📢",

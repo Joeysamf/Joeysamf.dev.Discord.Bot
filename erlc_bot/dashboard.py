@@ -20,7 +20,12 @@ import aiohttp
 from aiohttp import web
 import discord
 
-from erlc_bot.config import GuildConfig, VALID_ERLC_LOG_FEEDS
+from erlc_bot.config import (
+    DEFAULT_AUTO_HINT_MESSAGES,
+    DEFAULT_AUTO_JOIN_PM_MESSAGE,
+    VALID_ERLC_LOG_FEEDS,
+    GuildConfig,
+)
 from erlc_bot.erlc_api import build_join_url
 from erlc_bot.permissions import is_erlc_mod
 from erlc_bot.site_pages import DEFAULT_PORTFOLIO_URL, render_bot_home_page
@@ -1538,10 +1543,13 @@ class TicketDashboardServer:
         )
 
         quota_digest_checked = "checked" if config.quota_digest_enabled else ""
+        auto_join_pm_checked = "checked" if config.auto_join_pm_enabled else ""
+        auto_join_pm_text = config.auto_join_pm_message or ""
         auto_hint_checked = "checked" if config.auto_hint_enabled else ""
         auto_hint_mode_hint_sel = "selected" if config.auto_hint_mode != "message" else ""
         auto_hint_mode_msg_sel = "selected" if config.auto_hint_mode == "message" else ""
         auto_hint_messages_text = "\n".join(config.auto_hint_messages or [])
+        auto_hint_placeholder = "\n".join(DEFAULT_AUTO_HINT_MESSAGES)
         staff_ratio_checked = "checked" if config.staff_ratio_alert_enabled else ""
         ticket_ratings_checked = "checked" if config.ticket_ratings_enabled else ""
 
@@ -1674,13 +1682,24 @@ class TicketDashboardServer:
             </div>
 
             <div class="field">
-              <label>ER:LC Auto-Hints</label>
+              <label>ER:LC In-Game Welcome PM (On Join)</label>
               <div class="checks" style="margin-bottom:8px;">
-                <label><input type="checkbox" name="auto_hint_enabled" value="1" {auto_hint_checked}> Enable rotating in-game auto-hints while server is active</label>
+                <label><input type="checkbox" name="auto_join_pm_enabled" value="1" {auto_join_pm_checked}> Send an automatic in-game Private Message (<code>:pm</code>) when a player joins your ER:LC server</label>
+              </div>
+              <div class="field">
+                <label for="cfg-auto-join-pm-msg">Welcome PM Message (placeholders: <code>{{server}}</code>, <code>{{code}}</code>, <code>{{player}}</code>)</label>
+                <textarea class="input" id="cfg-auto-join-pm-msg" rows="3" maxlength="400" name="auto_join_pm_message" placeholder="{html.escape(DEFAULT_AUTO_JOIN_PM_MESSAGE)}">{html.escape(auto_join_pm_text)}</textarea>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>ER:LC Rotating Auto-Hints &amp; Messages (:h / :m)</label>
+              <div class="checks" style="margin-bottom:8px;">
+                <label><input type="checkbox" name="auto_hint_enabled" value="1" {auto_hint_checked}> Enable rotating in-game <code>:h</code> hints and <code>:m</code> announcements while server is active</label>
               </div>
               <div class="form-grid">
                 <div class="field">
-                  <label for="cfg-auto-hint-mode">Delivery Mode</label>
+                  <label for="cfg-auto-hint-mode">Default Delivery Mode (when a line has no :h / :m prefix)</label>
                   <select class="input" id="cfg-auto-hint-mode" name="auto_hint_mode">
                     <option value="hint" {auto_hint_mode_hint_sel}>Hint (:h)</option>
                     <option value="message" {auto_hint_mode_msg_sel}>Announcement (:m)</option>
@@ -1691,8 +1710,8 @@ class TicketDashboardServer:
                   <input class="input" id="cfg-auto-hint-interval" type="number" min="1" max="1440" name="auto_hint_interval_minutes" value="{config.auto_hint_interval_minutes}">
                 </div>
                 <div class="field" style="grid-column:1 / -1;">
-                  <label for="cfg-auto-hint-messages">Rotating Hint Messages (one per line, max 25)</label>
-                  <textarea class="input" id="cfg-auto-hint-messages" rows="4" name="auto_hint_messages" placeholder="Follow all RP rules!&#10;Join our Discord for updates!">{html.escape(auto_hint_messages_text)}</textarea>
+                  <label for="cfg-auto-hint-messages">Rotating Messages (one per line, max 25 — prefix lines with <code>:m </code> or <code>:h </code>, supports <code>{{server}}</code> &amp; <code>{{code}}</code>)</label>
+                  <textarea class="input" id="cfg-auto-hint-messages" rows="5" name="auto_hint_messages" placeholder="{html.escape(auto_hint_placeholder)}">{html.escape(auto_hint_messages_text)}</textarea>
                 </div>
               </div>
             </div>
@@ -2380,6 +2399,10 @@ class TicketDashboardServer:
             config.auto_hint_mode = parsed_hint_mode
 
         config.quota_digest_enabled = _parse_checkbox(form, "quota_digest_enabled")
+        config.auto_join_pm_enabled = _parse_checkbox(form, "auto_join_pm_enabled")
+        if "auto_join_pm_message" in form:
+            raw_pm = " ".join(str(form.get("auto_join_pm_message", "")).split())[:400]
+            config.auto_join_pm_message = raw_pm or None
         config.auto_hint_enabled = _parse_checkbox(form, "auto_hint_enabled")
         config.staff_ratio_alert_enabled = _parse_checkbox(form, "staff_ratio_alert_enabled")
 

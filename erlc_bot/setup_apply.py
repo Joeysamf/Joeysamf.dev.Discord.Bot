@@ -16,6 +16,8 @@ import discord
 
 from erlc_bot.config import (
     ALL_SETUP_FEATURES,
+    DEFAULT_AUTO_HINT_MESSAGES,
+    DEFAULT_AUTO_JOIN_PM_MESSAGE,
     VALID_ERLC_LOG_FEEDS,
     GuildConfig,
     _as_ticket_categories,
@@ -65,6 +67,7 @@ CHANNEL_FIELDS = (
     "welcome_channel_id",
     "member_count_channel_id",
     "join_code_channel_id",
+    "staff_ratio_alert_channel_id",
 )
 CHANNEL_LIST_FIELDS = ("command_channel_ids",)
 URL_FIELDS = (
@@ -86,8 +89,15 @@ TEXT_FIELDS: dict[str, int] = {
     "member_count_format": 100,
     "join_code_format": 100,
     "bot_nickname": 32,
+    "auto_join_pm_message": 400,
 }
-BOOL_FIELDS = ("ticket_per_category_limit", "ticket_require_modal")
+BOOL_FIELDS = (
+    "ticket_per_category_limit",
+    "ticket_require_modal",
+    "auto_join_pm_enabled",
+    "auto_hint_enabled",
+    "staff_ratio_alert_enabled",
+)
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -141,6 +151,15 @@ def config_to_web(config: GuildConfig | None) -> dict[str, Any]:
         "shift_quota_minutes": cfg.shift_quota_minutes,
         "ticket_auto_close_hours": cfg.ticket_auto_close_hours,
         "erlc_log_feeds": list(cfg.erlc_log_feeds),
+        "auto_hint_mode": cfg.auto_hint_mode,
+        "auto_hint_interval_minutes": cfg.auto_hint_interval_minutes,
+        "auto_hint_messages": list(cfg.auto_hint_messages),
+        "staff_ratio_min_players": cfg.staff_ratio_min_players,
+        "staff_ratio_min_staff": cfg.staff_ratio_min_staff,
+        "staff_ratio_cooldown_minutes": cfg.staff_ratio_cooldown_minutes,
+        "staff_ratio_alert_role_id": s(cfg.staff_ratio_alert_role_id),
+        "default_auto_join_pm_message": DEFAULT_AUTO_JOIN_PM_MESSAGE,
+        "default_auto_hint_messages": list(DEFAULT_AUTO_HINT_MESSAGES),
         "ticket_categories": [
             {
                 **c,
@@ -374,6 +393,56 @@ async def apply_setup_payload(
         config.erlc_log_feeds = [
             f for f in VALID_ERLC_LOG_FEEDS if f in {str(x) for x in payload["erlc_log_feeds"]}
         ]
+
+    # ---- ER:LC in-game automation ------------------------------------------
+    if "auto_hint_mode" in payload:
+        raw_mode = str(payload["auto_hint_mode"] or "hint").strip().lower()
+        if raw_mode in {"hint", "message"}:
+            config.auto_hint_mode = raw_mode
+        else:
+            errors.append("Auto-hint mode must be 'hint' or 'message'.")
+
+    for int_field, lo, hi, label in (
+        ("auto_hint_interval_minutes", 1, 1440, "Auto-hint interval"),
+        ("staff_ratio_min_players", 1, 100, "Staff-ratio min players"),
+        ("staff_ratio_min_staff", 1, 50, "Staff-ratio min staff"),
+        ("staff_ratio_cooldown_minutes", 1, 1440, "Staff-ratio alert cooldown"),
+    ):
+        if int_field not in payload:
+            continue
+        try:
+            val = int(payload[int_field])
+            if not lo <= val <= hi:
+                raise ValueError
+            setattr(config, int_field, val)
+        except (TypeError, ValueError):
+            errors.append(f"{label} must be between {lo} and {hi}.")
+
+    if "auto_hint_messages" in payload:
+        raw_hints = payload["auto_hint_messages"]
+        if isinstance(raw_hints, str):
+            raw_list: list[Any] = raw_hints.splitlines()
+        elif isinstance(raw_hints, list):
+            raw_list = raw_hints
+        else:
+            raw_list = []
+        cleaned_hints = [
+            " ".join(str(line).split())[:300]
+            for line in raw_list
+            if isinstance(line, str) and line.strip()
+        ][:25]
+        config.auto_hint_messages = cleaned_hints
+
+    if "staff_ratio_alert_role_id" in payload:
+        raw_role = payload["staff_ratio_alert_role_id"]
+        if raw_role in (None, ""):
+            config.staff_ratio_alert_role_id = None
+        else:
+            rid = to_id(raw_role)
+            if rid is None or not role_ok(rid):
+                errors.append("staff_ratio_alert_role_id: unknown or invalid role.")
+            else:
+                config.staff_ratio_alert_role_id = rid
 
     # ---- ticket types -------------------------------------------------------
     if "ticket_categories" in payload:

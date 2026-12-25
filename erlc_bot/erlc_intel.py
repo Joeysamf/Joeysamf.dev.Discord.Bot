@@ -22,6 +22,7 @@ from aiohttp import web
 from discord import app_commands
 
 from erlc_bot.config import (
+    DEFAULT_AUTO_JOIN_PM_MESSAGE,
     DEFAULT_EMBED_ACCENT_COLOUR,
     GuildConfig,
     guild_embed_colour,
@@ -851,18 +852,68 @@ def summarize_telemetry_series(points: list[dict[str, Any]]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+_JOIN_PM_COOLDOWN_SECONDS = 300.0
+_MAX_JOIN_PMS_PER_TICK = 5
+
+
+def _extract_player_identity(entry: dict[str, Any]) -> tuple[str, str] | None:
+    """Return ``(stable_key, target_username)`` from an ER:LC Players API entry."""
+    raw = entry.get("Player")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    parts = raw.strip().split(":", 1)
+    username = parts[0].strip()
+    if not username or not _SAFE_TARGET_RE.fullmatch(username):
+        return None
+    stable_key = parts[1].strip() if len(parts) == 2 and parts[1].strip() else username.lower()
+    return stable_key, username
+
+
+def _render_ingame_template(
+    template: str,
+    *,
+    server_name: str,
+    join_code: str,
+    player_name: str = "",
+) -> str:
+    """Expand ``{server}``, ``{code}``, and ``{player}`` placeholders into a single safe line."""
+    rendered = (
+        template.replace("{server}", server_name)
+        .replace("{code}", join_code or "N/A")
+        .replace("{player}", player_name or "Player")
+    )
+    return _clean_single_line(rendered)[:MAX_CONSOLE_MESSAGE_LEN]
+
+
+def _resolve_hint_command(raw_line: str, default_mode: str) -> tuple[str, str]:
+    """Return ``(prefix, body)`` supporting optional per-line ``:m `` or ``:h `` prefixes."""
+    cleaned = _clean_single_line(raw_line)
+    lower = cleaned.lower()
+    if lower.startswith(":m "):
+        return ":m", cleaned[3:].strip()
+    if lower.startswith(":h "):
+        return ":h", cleaned[3:].strip()
+    prefix = ":m" if default_mode == "message" else ":h"
+    return prefix, cleaned
+
+
 class ErlcAutomationEngine:
-    """Per-guild runtime state for rotating auto-hints and staff-ratio alert cooldowns."""
+    """Per-guild runtime state for join welcome PMs, rotating :h/:m hints, and staff alerts."""
 
     def __init__(self) -> None:
         self._last_hint_at: dict[int, float] = {}
         self._hint_cursor: dict[int, int] = defaultdict(int)
         self._last_ratio_alert_at: dict[int, float] = {}
+        self._known_players: dict[int, set[str]] = {}
+        self._last_join_pm_at: dict[tuple[int, str], float] = {}
 
     def reset_guild(self, guild_id: int) -> None:
         self._last_hint_at.pop(guild_id, None)
         self._hint_cursor.pop(guild_id, None)
         self._last_ratio_alert_at.pop(guild_id, None)
+        self._known_players.pop(guild_id, None)
+        for key in [k for k in self._last_join_pm_at if k[0] == guild_id]:
+            self._last_join_pm_at.pop(key, None)
 
     async def tick(
         self,
@@ -910,11 +961,81 @@ class ErlcAutomationEngine:
             or player_count > 0
         )
 
+        server_name = cfg.resolve_server_name(server_info)
+        join_key = cfg.resolve_join_key(server_info) or ""
+
+        join_pms_sent: list[str] = []
         hint_sent = False
         hint_command: str | None = None
         ratio_alert_sent = False
 
-        # --- Auto-Hints ---
+        # --- Auto Welcome PM on Player Join ---
+        current_identities: dict[str, str] = {}
+        for p in player_list:
+            ident = _extract_player_identity(p)
+            if ident is not None:
+                current_identities[ident[0]] = ident[1]
+        current_keys = set(current_identities.keys())
+        prev_keys = self._known_players.get(guild.id)
+        self._known_players[guild.id] = current_keys
+
+        auto_join_pm_enabled = bool(getattr(cfg, "auto_join_pm_enabled", False))
+        if (
+            prev_keys is not None
+            and auto_join_pm_enabled
+            and current_keys
+            and cfg.has_credentials()
+        ):
+            new_keys = [k for k in current_identities if k not in prev_keys]
+            if new_keys:
+                erlc_client = _get_erlc_client(bot)
+                pm_template = (
+                    str(getattr(cfg, "auto_join_pm_message", "") or "").strip()
+                    or DEFAULT_AUTO_JOIN_PM_MESSAGE
+                )
+                if erlc_client is not None:
+                    sent_count = 0
+                    for pkey in new_keys:
+                        if sent_count >= _MAX_JOIN_PMS_PER_TICK:
+                            break
+                        last_pm = self._last_join_pm_at.get((guild.id, pkey))
+                        if last_pm is not None and (ts_now - last_pm) < _JOIN_PM_COOLDOWN_SECONDS:
+                            continue
+                        username = current_identities[pkey]
+                        rendered_pm = _render_ingame_template(
+                            pm_template,
+                            server_name=server_name,
+                            join_code=join_key,
+                            player_name=username,
+                        )
+                        if not rendered_pm:
+                            continue
+                        cmd = f":pm {username} {rendered_pm}"
+                        try:
+                            ok, err = await erlc_client.run_command(
+                                cfg.resolve_authorization(), cfg.server_key, cmd
+                            )
+                        except Exception:
+                            logger.warning(
+                                "Auto join PM command raised for guild %s (%s)",
+                                guild.id,
+                                username,
+                                exc_info=True,
+                            )
+                            ok, err = False, "exception"
+                        if ok:
+                            self._last_join_pm_at[(guild.id, pkey)] = ts_now
+                            join_pms_sent.append(username)
+                            sent_count += 1
+                        else:
+                            logger.debug(
+                                "Auto join PM failed for guild %s (%s): %s",
+                                guild.id,
+                                username,
+                                err,
+                            )
+
+        # --- Auto-Hints / Rotating :m and :h Messages ---
         auto_hint_enabled = bool(getattr(cfg, "auto_hint_enabled", False))
         raw_messages = getattr(cfg, "auto_hint_messages", None)
         hint_messages = (
@@ -935,12 +1056,16 @@ class ErlcAutomationEngine:
             last_sent = self._last_hint_at.get(guild.id)
             if last_sent is None or (ts_now - last_sent) >= interval_sec:
                 idx = self._hint_cursor[guild.id] % len(hint_messages)
-                msg_text = hint_messages[idx][:MAX_CONSOLE_MESSAGE_LEN]
                 mode = str(getattr(cfg, "auto_hint_mode", "hint") or "hint").strip().lower()
-                prefix = ":m" if mode == "message" else ":h"
+                prefix, raw_body = _resolve_hint_command(hint_messages[idx], mode)
+                msg_text = _render_ingame_template(
+                    raw_body,
+                    server_name=server_name,
+                    join_code=join_key,
+                )
                 cmd = f"{prefix} {msg_text}"
                 erlc_client = _get_erlc_client(bot)
-                if erlc_client is not None:
+                if erlc_client is not None and msg_text:
                     try:
                         ok, err = await erlc_client.run_command(
                             cfg.resolve_authorization(), cfg.server_key, cmd
@@ -983,8 +1108,6 @@ class ErlcAutomationEngine:
                 if last_alert is None or (ts_now - last_alert) >= cooldown_sec:
                     channel = resolve_text_channel(guild, alert_channel_id, bot=bot)
                     if channel is not None:
-                        server_name = cfg.resolve_server_name(server_info)
-                        join_key = cfg.resolve_join_key(server_info)
                         embed = discord.Embed(
                             title="⚠️ Low Staff-to-Player Ratio Alert",
                             description=(
@@ -1028,6 +1151,7 @@ class ErlcAutomationEngine:
                             )
 
         return {
+            "join_pms_sent": join_pms_sent,
             "hint_sent": hint_sent,
             "hint_command": hint_command,
             "ratio_alert_sent": ratio_alert_sent,
@@ -1790,6 +1914,11 @@ def build_ssu_schedule_group(bot: ErlcBot) -> app_commands.Group:
         if changed:
             await bot.config_store.save_async(interaction.guild.id)
 
+        cur_join_pm_on = bool(getattr(config, "auto_join_pm_enabled", False))
+        cur_join_pm_msg = (
+            str(getattr(config, "auto_join_pm_message", "") or "").strip()
+            or DEFAULT_AUTO_JOIN_PM_MESSAGE
+        )
         cur_hints_on = bool(getattr(config, "auto_hint_enabled", False))
         cur_interval = int(getattr(config, "auto_hint_interval_minutes", 15) or 15)
         cur_mode = str(getattr(config, "auto_hint_mode", "hint") or "hint")
@@ -1809,6 +1938,14 @@ def build_ssu_schedule_group(bot: ErlcBot) -> app_commands.Group:
             "\n".join(f"{i + 1}. {m}" for i, m in enumerate(cur_msgs[:5]))
             if cur_msgs
             else "*None configured*"
+        )
+        embed.add_field(
+            name="In-Game Welcome PM (On Join)",
+            value=(
+                f"Status: **{'Enabled' if cur_join_pm_on else 'Disabled'}**\n"
+                f"Message: {cur_join_pm_msg[:300]}"
+            ),
+            inline=False,
         )
         embed.add_field(
             name="Auto-Hints",

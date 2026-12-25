@@ -948,3 +948,84 @@ def test_embed_accent_color_setup_and_embeds(tmp_path: Path) -> None:
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_web_setup_erlc_automation_feature_and_presets(tmp_path: Path) -> None:
+    """Web setup exposes erlc_automation with pre-configured PM & :m/:h presets and persists them."""
+    from erlc_bot.setup_apply import apply_setup_payload, config_to_web
+
+    async def _run() -> None:
+        bot = ErlcBot(
+            config_path=tmp_path / "guilds.json",
+            enable_dashboard=False,
+            license_mode="disabled",
+        )
+        guild, refs = _make_guild(7003)
+        bot.get_guild = MagicMock(side_effect=lambda gid: guild if gid == 7003 else None)  # type: ignore[method-assign]
+        server = TicketDashboardServer(bot, uploads_dir=tmp_path / "uploads")
+        adm_cookie, _adm_csrf = _make_session(server, user_id=1001, name="ServerAdmin")
+
+        async with TestClient(TestServer(server.app)) as client:
+            r_boot = await client.get(
+                "/api/setup/7003/bootstrap",
+                cookies={SESSION_COOKIE_NAME: adm_cookie},
+            )
+            assert r_boot.status == 200
+            boot = await r_boot.json()
+            feat_keys = [f["key"] for f in boot["features"]]
+            assert "erlc_automation" in feat_keys
+            assert "{server}" in boot["default_auto_join_pm_message"]
+            assert any(m.startswith(":m ") for m in boot["default_auto_hint_messages"])
+            assert any(m.startswith(":h ") for m in boot["default_auto_hint_messages"])
+
+            r_js = await client.get("/static/setup/setup.js")
+            assert r_js.status == 200
+            js_text = await r_js.text()
+            assert "STEP_RENDER.erlc_automation" in js_text
+            assert "Private Message From [REMOTE SERVER MANAGEMENT]:" in js_text
+
+        res = await apply_setup_payload(
+            bot,
+            guild,
+            {
+                "enabled_features": ["erlc", "erlc_automation"],
+                "auto_join_pm_enabled": True,
+                "auto_join_pm_message": "Welcome to {server}! Code is {code}",
+                "auto_hint_enabled": True,
+                "auto_hint_mode": "hint",
+                "auto_hint_interval_minutes": 12,
+                "auto_hint_messages": [
+                    ":m Welcome to {server}!",
+                    ":h Need help? Type !mod in-game.",
+                ],
+                "staff_ratio_alert_enabled": True,
+                "staff_ratio_alert_channel_id": str(refs["text_ch"].id),
+                "staff_ratio_alert_role_id": str(refs["mod_role"].id),
+                "staff_ratio_min_players": 12,
+                "staff_ratio_min_staff": 3,
+                "staff_ratio_cooldown_minutes": 20,
+            },
+            can_edit_privileged=True,
+            actor_label="ServerAdmin",
+        )
+        assert res.ok, res.errors
+        assert res.config is not None
+        assert "erlc_automation" in res.config.enabled_features
+        assert res.config.auto_join_pm_enabled is True
+        assert res.config.auto_join_pm_message == "Welcome to {server}! Code is {code}"
+        assert res.config.auto_hint_enabled is True
+        assert res.config.auto_hint_interval_minutes == 12
+        assert res.config.auto_hint_messages == [
+            ":m Welcome to {server}!",
+            ":h Need help? Type !mod in-game.",
+        ]
+        assert res.config.staff_ratio_alert_channel_id == refs["text_ch"].id
+        assert res.config.staff_ratio_alert_role_id == refs["mod_role"].id
+
+        web_cfg = config_to_web(res.config)
+        assert web_cfg["auto_join_pm_enabled"] is True
+        assert web_cfg["staff_ratio_alert_role_id"] == str(refs["mod_role"].id)
+
+        await bot.close()
+
+    asyncio.run(_run())

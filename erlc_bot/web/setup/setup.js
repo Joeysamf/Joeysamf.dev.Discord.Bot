@@ -1050,6 +1050,170 @@
     return wrap;
   };
 
+  STEP_RENDER.erlc_automation = () => {
+    const c = S.cfg;
+    const defPm = S.boot.default_auto_join_pm_message ||
+      "Thank you for joining {server}! We're excited to have you here. Be sure to check out our community to learn more about upcoming roleplays and activities. Our community code is {code}";
+    const defHints = Array.isArray(S.boot.default_auto_hint_messages) && S.boot.default_auto_hint_messages.length
+      ? S.boot.default_auto_hint_messages
+      : [
+          ':m Welcome to {server}! Please read our rules and keep roleplay realistic at all times.',
+          ':h Need help or witnessing a rulebreaker? Type !mod in-game to alert online staff.',
+          ':h Enjoying {server}? Invite friends with join code {code} and check Discord for upcoming SSUs!',
+          ':m Reminder: Respect all players and staff. RDM, VDM, and Fail Roleplay are strictly prohibited.',
+        ];
+    if (!Array.isArray(c.auto_hint_messages)) c.auto_hint_messages = [];
+
+    const pmPreviewEl = h('div');
+    const hintPreviewEl = h('div');
+
+    const expandTpl = (txt) => String(txt || '')
+      .replace(/\{server\}/g, c.server_name || S.boot.guild.name || 'Your Roleplay Server')
+      .replace(/\{code\}/g, 'yourcode')
+      .replace(/\{player\}/g, S.boot.user.name || 'Player');
+
+    const paintPreviews = () => {
+      const pmText = expandTpl((c.auto_join_pm_message || '').trim() || defPm);
+      pmPreviewEl.replaceChildren(
+        h('div', { class: 'erlc-pm-preview' },
+          h('div', { class: 'erlc-pm-head', text: 'Private Message From [REMOTE SERVER MANAGEMENT]:' }),
+          h('div', { class: 'erlc-pm-body', text: pmText }),
+          h('div', { class: 'erlc-pm-ok', 'aria-hidden': 'true' },
+            h('span', { class: 'erlc-pm-x', text: 'X' }),
+            h('span', { text: 'OK' })))
+      );
+
+      const lines = (c.auto_hint_messages && c.auto_hint_messages.length) ? c.auto_hint_messages : defHints;
+      const sampleM = lines.find((l) => l.trim().toLowerCase().startsWith(':m ')) ||
+        (c.auto_hint_mode === 'message' ? lines[0] : null);
+      const sampleH = lines.find((l) => l.trim().toLowerCase().startsWith(':h ')) ||
+        (c.auto_hint_mode !== 'message' ? lines[0] : null);
+      const stripPfx = (l) => l.replace(/^:(?:m|h)\s+/i, '');
+      const kids = [];
+      if (sampleH) {
+        kids.push(h('div', { class: 'erlc-hint-bar' },
+          h('span', { class: 'erlc-cmd-tag', text: ':h HINT' }),
+          h('span', { text: expandTpl(stripPfx(sampleH)) })));
+      }
+      if (sampleM) {
+        kids.push(h('div', { class: 'erlc-msg-banner' },
+          h('div', { class: 'erlc-msg-head', text: 'Server Message From [REMOTE SERVER MANAGEMENT]:' }),
+          h('div', { class: 'erlc-msg-body', text: expandTpl(stripPfx(sampleM)) })));
+      }
+      hintPreviewEl.replaceChildren(...kids);
+    };
+
+    const pmArea = h('textarea', {
+      rows: 3, maxLength: 400, value: c.auto_join_pm_message || '', placeholder: defPm,
+      oninput: (e) => { c.auto_join_pm_message = e.target.value; touch(); paintPreviews(); }
+    });
+    const hintsArea = h('textarea', {
+      rows: 5,
+      value: (c.auto_hint_messages || []).join('\n'),
+      placeholder: defHints.join('\n'),
+      oninput: (e) => {
+        c.auto_hint_messages = e.target.value.split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 25);
+        touch(); paintPreviews();
+      }
+    });
+
+    const pmToggleInput = h('input', {
+      type: 'checkbox', checked: !!c.auto_join_pm_enabled,
+      onchange: (e) => {
+        c.auto_join_pm_enabled = e.target.checked;
+        if (c.auto_join_pm_enabled && !(c.auto_join_pm_message || '').trim()) {
+          c.auto_join_pm_message = defPm;
+          pmArea.value = defPm;
+        }
+        touch(); paintPreviews();
+      }
+    });
+
+    const hintsToggleInput = h('input', {
+      type: 'checkbox', checked: !!c.auto_hint_enabled,
+      onchange: (e) => {
+        c.auto_hint_enabled = e.target.checked;
+        if (c.auto_hint_enabled && (!c.auto_hint_messages || !c.auto_hint_messages.length)) {
+          c.auto_hint_messages = [...defHints];
+          hintsArea.value = defHints.join('\n');
+        }
+        touch(); paintPreviews();
+      }
+    });
+
+    const modeSelect = h('select', {
+      onchange: (e) => { c.auto_hint_mode = e.target.value; touch(); paintPreviews(); }
+    },
+      h('option', { value: 'hint', selected: c.auto_hint_mode !== 'message', text: 'Hint (:h — top bar)' }),
+      h('option', { value: 'message', selected: c.auto_hint_mode === 'message', text: 'Message (:m — full overlay)' }));
+
+    const singleRoleField = (key, label, hintText) => field(label, combo({
+      single: true,
+      options: () => roleOptions(),
+      placeholder: 'None (no ping)…',
+      values: () => (c[key] ? [c[key]] : []),
+      onChange: (ids) => { c[key] = ids[0] || null; touch(); }
+    }), hintText);
+
+    paintPreviews();
+
+    return h('div', {},
+      section('Welcome Private Message on Join (:pm)',
+        h('div', { class: 'grid cols-2' },
+          h('div', { class: 'grid' },
+            h('label', { class: 'toggle' }, pmToggleInput, h('div', {},
+              h('div', { style: { fontWeight: 600 }, text: 'Auto-send in-game Welcome PM when someone joins' }),
+              h('div', { class: 'hint', text: 'Automatically sends a :pm to each new player joining your ER:LC server (won’t spam players already online on restart).' }))),
+            field('Welcome PM Message', pmArea, 'Placeholders: {server} {code} {player} — max 400 chars.'),
+            h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+              h('button', {
+                class: 'btn btn-sm', type: 'button', text: 'Load Pre-Configured Welcome PM',
+                onclick: () => {
+                  c.auto_join_pm_enabled = true;
+                  pmToggleInput.checked = true;
+                  c.auto_join_pm_message = defPm;
+                  pmArea.value = defPm;
+                  touch(); paintPreviews();
+                }
+              }))),
+          h('div', {},
+            h('h3', { class: 'section-title', text: 'In-Game Preview' }),
+            pmPreviewEl))),
+      section('Rotating In-Game :m Messages & :h Hints',
+        h('div', { class: 'grid cols-2' },
+          h('div', { class: 'grid' },
+            h('label', { class: 'toggle' }, hintsToggleInput, h('div', {},
+              h('div', { style: { fontWeight: 600 }, text: 'Auto-rotate periodic :h hints and :m announcements' }),
+              h('div', { class: 'hint', text: 'Runs while your server is active. Prefix any line with ":m " for a full-screen announcement or ":h " for a top hint.' }))),
+            h('div', { class: 'grid cols-2' },
+              field('Interval (minutes)', textInput('auto_hint_interval_minutes', { type: 'number', placeholder: '15', transform: (v) => Math.max(1, Number(v) || 15) }), 'How often to send the next message.'),
+              field('Default mode (if no prefix)', modeSelect, 'Used when a line does not start with :m or :h.')),
+            field('Pre-configured messages (one per line, max 25)', hintsArea, 'Supports {server} and {code}. Prefix lines with ":m " or ":h " to mix both!'),
+            h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+              h('button', {
+                class: 'btn btn-sm', type: 'button', text: 'Load Recommended :m / :h Presets',
+                onclick: () => {
+                  c.auto_hint_enabled = true;
+                  hintsToggleInput.checked = true;
+                  c.auto_hint_messages = [...defHints];
+                  hintsArea.value = defHints.join('\n');
+                  touch(); paintPreviews();
+                }
+              }))),
+          h('div', {},
+            h('h3', { class: 'section-title', text: 'In-Game :h / :m Preview' }),
+            hintPreviewEl))),
+      section('Low Staff-Ratio Alerts (Optional)',
+        toggle('staff_ratio_alert_enabled', 'Alert Discord when player count is high and staff online is low', 'Helps keep active sessions staffed automatically.'),
+        h('div', { class: 'grid cols-2', style: { marginTop: '12px' } },
+          channelField('staff_ratio_alert_channel_id', 'Alert channel', ['text', 'news'], 'Where low-staff alerts are posted.'),
+          singleRoleField('staff_ratio_alert_role_id', 'Ping role (optional)', 'Role to ping when staff ratio drops below minimum.')),
+        h('div', { class: 'grid cols-3', style: { marginTop: '12px' } },
+          field('Min players online', textInput('staff_ratio_min_players', { type: 'number', placeholder: '10', transform: (v) => Math.max(1, Number(v) || 10) })),
+          field('Min staff online', textInput('staff_ratio_min_staff', { type: 'number', placeholder: '2', transform: (v) => Math.max(1, Number(v) || 2) })),
+          field('Cooldown (minutes)', textInput('staff_ratio_cooldown_minutes', { type: 'number', placeholder: '30', transform: (v) => Math.max(1, Number(v) || 30) })))));
+  };
+
   STEP_RENDER.sessions = () => h('div', {},
     section('Pings & voting', h('div', { class: 'grid cols-2' },
       roleField('ping_role_ids', 'Session ping roles', 'Pinged for /ssv votes, session starts and /su reminder.'),
@@ -1311,6 +1475,11 @@
       const chosen = [];
       const ch = (k) => { if (c[k]) chosen.push(labelFor(channelOptions(['text', 'news', 'voice', 'stage', 'category']), c[k]).label); };
       if (f.key === 'erlc') { ch('status_channel_id'); chosen.push(c.has_server_key || S.secrets.server_key ? 'connected' : 'NOT connected'); }
+      if (f.key === 'erlc_automation') {
+        if (c.auto_join_pm_enabled) chosen.push('join :pm ON');
+        if (c.auto_hint_enabled) chosen.push(`${count(c.auto_hint_messages)} :h/:m msg(s) / ${c.auto_hint_interval_minutes || 15}m`);
+        if (c.staff_ratio_alert_enabled) chosen.push('staff-ratio alerts ON');
+      }
       if (f.key === 'sessions') chosen.push(`${count(c.ping_role_ids)} ping role(s)`, `vote ${c.vote_threshold}`);
       if (f.key === 'tickets') { ch('ticket_panel_channel_id'); chosen.push(count(c.ticket_categories) ? `${count(c.ticket_categories)} custom types` : '3 default types'); }
       if (f.key === 'autoroles') chosen.push(`${count(c.join_role_ids)} join role(s)`, `${count(c.reaction_role_mappings)} reaction role(s)`);
@@ -1340,6 +1509,7 @@
   };
   const SUBTITLES = {
     erlc: 'Connect your private server and pick where live info appears.',
+    erlc_automation: 'Auto-greet players in-game with a :pm on join and rotate pre-configured :h hints and :m announcements.',
     sessions: 'Votes, reminders, schedules and banners for hosting sessions.',
     tickets: 'Ticket types, staff roles and panel look.',
     music: 'Who can DJ in voice channels.',
@@ -1507,7 +1677,7 @@
     } catch (_) { /* ignore corrupt draft */ }
     const savedFeats = FEATURE_ORDER.filter((k) => (S.cfg.enabled_features || []).includes(k));
     S.cfg.enabled_features = !hadDraft && !savedFeats.length ? [...FEATURE_ORDER] : savedFeats;
-    ['ticket_categories', 'reaction_role_mappings', 'erlc_log_feeds'].forEach((k) => { if (!Array.isArray(S.cfg[k])) S.cfg[k] = []; });
+    ['ticket_categories', 'reaction_role_mappings', 'erlc_log_feeds', 'auto_hint_messages'].forEach((k) => { if (!Array.isArray(S.cfg[k])) S.cfg[k] = []; });
 
     $('#brandName').textContent = `${boot.bot.name} Setup`;
     const exitBtn = $('#exitBtn');

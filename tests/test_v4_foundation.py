@@ -207,6 +207,7 @@ def test_can_run_erlc_command_enforces_mod_restrictions(
 def test_all_setup_features_constant() -> None:
     expected = (
         "erlc",
+        "erlc_automation",
         "sessions",
         "tickets",
         "music",

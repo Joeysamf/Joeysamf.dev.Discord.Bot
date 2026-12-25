@@ -32,6 +32,7 @@ GUILD_SOFT_DELETE_GRACE_SECONDS = 7 * 24 * 60 * 60  # 7 days
 VALID_ERLC_LOG_FEEDS = ("joinlogs", "killlogs", "commandlogs", "modcalls")
 ALL_SETUP_FEATURES: tuple[str, ...] = (
     "erlc",
+    "erlc_automation",
     "sessions",
     "tickets",
     "music",
@@ -42,6 +43,17 @@ ALL_SETUP_FEATURES: tuple[str, ...] = (
     "welcome",
     "stats_channels",
     "branding",
+)
+DEFAULT_AUTO_JOIN_PM_MESSAGE = (
+    "Thank you for joining {server}! We're excited to have you here. "
+    "Be sure to check out our community to learn more about upcoming roleplays "
+    "and activities. Our community code is {code}"
+)
+DEFAULT_AUTO_HINT_MESSAGES: tuple[str, ...] = (
+    ":m Welcome to {server}! Please read our rules and keep roleplay realistic at all times.",
+    ":h Need help or witnessing a rulebreaker? Type !mod in-game to alert online staff.",
+    ":h Enjoying {server}? Invite friends with join code {code} and check Discord for upcoming SSUs!",
+    ":m Reminder: Respect all players and staff. RDM, VDM, and Fail Roleplay are strictly prohibited.",
 )
 DEFAULT_STATUS_FOOTER = (
     "Make sure to read through our Game Rules before joining any session. "
@@ -323,6 +335,8 @@ class GuildConfig:
     shift_quota_minutes: int = 240
     ticket_auto_close_hours: int | None = None
     # v5 ER:LC automation
+    auto_join_pm_enabled: bool = False
+    auto_join_pm_message: str | None = None
     auto_hint_enabled: bool = False
     auto_hint_interval_minutes: int = 15
     auto_hint_messages: list[str] = field(default_factory=list)
@@ -469,6 +483,8 @@ class GuildConfig:
                 and raw_ac >= 1
                 else None
             ),
+            auto_join_pm_enabled=_as_bool(data.get("auto_join_pm_enabled"), False),
+            auto_join_pm_message=_as_optional_str(data.get("auto_join_pm_message")),
             auto_hint_enabled=_as_bool(data.get("auto_hint_enabled"), False),
             auto_hint_interval_minutes=(
                 max(1, raw_ahi)
@@ -602,6 +618,7 @@ class GuildConfig:
             "staff_infractions_channel_id": self.staff_infractions_channel_id,
             "staff_shifts_channel_id": self.staff_shifts_channel_id,
             "ticket_auto_close_hours": self.ticket_auto_close_hours,
+            "auto_join_pm_message": self.auto_join_pm_message,
             "staff_ratio_alert_channel_id": self.staff_ratio_alert_channel_id,
             "staff_ratio_alert_role_id": self.staff_ratio_alert_role_id,
             "quota_digest_channel_id": self.quota_digest_channel_id,
@@ -614,6 +631,8 @@ class GuildConfig:
                 payload[key] = value
         if self.shift_quota_minutes != 240:
             payload["shift_quota_minutes"] = self.shift_quota_minutes
+        if self.auto_join_pm_enabled:
+            payload["auto_join_pm_enabled"] = True
         if self.auto_hint_enabled:
             payload["auto_hint_enabled"] = True
         if self.auto_hint_interval_minutes != 15:

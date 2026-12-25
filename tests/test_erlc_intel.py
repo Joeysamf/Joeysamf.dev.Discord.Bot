@@ -1188,3 +1188,118 @@ def test_dashboard_erlc_schedule_pickers_and_crud_api(tmp_path: Path) -> None:
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_auto_join_pm_and_mixed_mh_prefix_hints(tmp_path: Path) -> None:
+    from erlc_bot.erlc_intel import ErlcAutomationEngine
+
+    async def _run() -> None:
+        engine = ErlcAutomationEngine()
+        ran_commands: list[str] = []
+
+        async def _fake_run_command(auth: str, key: str, cmd: str) -> tuple[bool, str]:
+            ran_commands.append(cmd)
+            return True, "ok"
+
+        bot = SimpleNamespace(erlc=SimpleNamespace(run_command=_fake_run_command))
+        guild = SimpleNamespace(id=77, name="Pinal County Roleplay", get_channel=lambda cid: None)
+        cfg = GuildConfig(
+            server_key="srv-key",
+            authorization="auth-key",
+            server_name="Pinal County Roleplay",
+            session_join_key="pcrp",
+            auto_join_pm_enabled=True,
+            auto_join_pm_message=(
+                "Thank you for joining {server}, {player}! Our community code is {code}"
+            ),
+            auto_hint_enabled=True,
+            auto_hint_interval_minutes=10,
+            auto_hint_mode="hint",
+            auto_hint_messages=[
+                ":m Welcome to {server}! Code: {code}",
+                ":h Type !mod if you need help!",
+                "Keep RP realistic in {server}!",
+            ],
+        )
+        server_info = {"CurrentPlayers": 1, "MaxPlayers": 40, "JoinKey": "pcrp"}
+
+        # Tick 1: seeds already-online player Alice (no join PM spam), sends first :m message
+        t0 = 10_000.0
+        res1 = await engine.tick(
+            bot,
+            guild,  # type: ignore[arg-type]
+            cfg,
+            server_info,
+            [{"Player": "Alice:101", "Permission": "Normal"}],
+            now=t0,
+        )
+        assert res1["join_pms_sent"] == []
+        assert res1["hint_sent"] is True
+        assert res1["hint_command"] == ":m Welcome to Pinal County Roleplay! Code: pcrp"
+
+        # Tick 2 (30s later): Bob joins -> gets :pm immediately; hint still on cooldown
+        res2 = await engine.tick(
+            bot,
+            guild,  # type: ignore[arg-type]
+            cfg,
+            {"CurrentPlayers": 2, "MaxPlayers": 40, "JoinKey": "pcrp"},
+            [
+                {"Player": "Alice:101", "Permission": "Normal"},
+                {"Player": "Bob_RP:202", "Permission": "Normal"},
+            ],
+            now=t0 + 30.0,
+        )
+        assert res2["join_pms_sent"] == ["Bob_RP"]
+        assert res2["hint_sent"] is False
+        assert ran_commands[-1] == (
+            ":pm Bob_RP Thank you for joining Pinal County Roleplay, Bob_RP! "
+            "Our community code is pcrp"
+        )
+
+        # Tick 3 (Bob leaves & rejoins within 5m cooldown -> no duplicate PM)
+        await engine.tick(
+            bot,
+            guild,  # type: ignore[arg-type]
+            cfg,
+            server_info,
+            [{"Player": "Alice:101", "Permission": "Normal"}],
+            now=t0 + 60.0,
+        )
+        res3 = await engine.tick(
+            bot,
+            guild,  # type: ignore[arg-type]
+            cfg,
+            {"CurrentPlayers": 2, "MaxPlayers": 40, "JoinKey": "pcrp"},
+            [
+                {"Player": "Alice:101", "Permission": "Normal"},
+                {"Player": "Bob_RP:202", "Permission": "Normal"},
+            ],
+            now=t0 + 90.0,
+        )
+        assert res3["join_pms_sent"] == []
+
+        # Tick 4 (+10m): sends second message (:h prefix)
+        res4 = await engine.tick(
+            bot,
+            guild,  # type: ignore[arg-type]
+            cfg,
+            server_info,
+            [{"Player": "Alice:101", "Permission": "Normal"}],
+            now=t0 + 601.0,
+        )
+        assert res4["hint_sent"] is True
+        assert res4["hint_command"] == ":h Type !mod if you need help!"
+
+        # Tick 5 (+20m): third message has no prefix -> falls back to default :h + expands {server}
+        res5 = await engine.tick(
+            bot,
+            guild,  # type: ignore[arg-type]
+            cfg,
+            server_info,
+            [{"Player": "Alice:101", "Permission": "Normal"}],
+            now=t0 + 1202.0,
+        )
+        assert res5["hint_sent"] is True
+        assert res5["hint_command"] == ":h Keep RP realistic in Pinal County Roleplay!"
+
+    asyncio.run(_run())

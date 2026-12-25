@@ -21,7 +21,12 @@ from urllib.parse import quote
 import discord
 from aiohttp import web
 
-from erlc_bot.config import ALL_SETUP_FEATURES, get_global_erlc_authorization
+from erlc_bot.config import (
+    ALL_SETUP_FEATURES,
+    DEFAULT_AUTO_HINT_MESSAGES,
+    DEFAULT_AUTO_JOIN_PM_MESSAGE,
+    get_global_erlc_authorization,
+)
 from erlc_bot.permissions import is_mod_manager
 from erlc_bot.setup_apply import apply_setup_payload, config_to_web
 from erlc_bot.transcripts import get_dashboard_base_url
@@ -344,6 +349,8 @@ class WebSetup:
             },
             "privileged": access.privileged,
             "uses_global_authorization": bool(get_global_erlc_authorization()),
+            "default_auto_join_pm_message": DEFAULT_AUTO_JOIN_PM_MESSAGE,
+            "default_auto_hint_messages": list(DEFAULT_AUTO_HINT_MESSAGES),
             "features": features,
             "upload_slots": list(ALLOWED_UPLOAD_SLOTS),
             "banner_backgrounds": [
