@@ -10,6 +10,7 @@ from erlc_bot.status_monitor import (
     META_STATUS_WEBHOOK_URL_HASH,
     BotStatusWatchdog,
     build_downtime_alert_payload,
+    build_downtime_email_html,
     build_live_status_webhook_payload,
     resolve_alert_email,
     resolve_alert_user_id,
@@ -123,6 +124,48 @@ def test_downtime_email_smtp_and_missing_config() -> None:
     fake_smtp.login.assert_called_once_with("alerts@example.com", "app-password")
     fake_smtp.send_message.assert_called_once()
 
+    # Verify dark HTML alert card renders both outage & recovery with HTML escaping
+    outage_html = build_downtime_email_html(
+        is_recovery=False,
+        bot_name="Vector",
+        reason="<urlopen error [Errno 111] Connection refused>",
+        health_url="http://127.0.0.1:8787/health",
+        consecutive_failures=2,
+        now=1798225200,
+    )
+    assert "OFFLINE" in outage_html
+    assert "#ED4245" in outage_html
+    assert "&lt;urlopen error" in outage_html
+    assert "https://vector.joeysamf.dev/dashboard" in outage_html
+    assert "https://vector.joeysamf.dev/admin" in outage_html
+
+    recovery_html = build_downtime_email_html(
+        is_recovery=True,
+        bot_name="Vector",
+        downtime_seconds=95,
+        now=1798225295,
+    )
+    assert "RECOVERED" in recovery_html
+    assert "#23A55A" in recovery_html
+    assert "1m 35s" in recovery_html
+
+    # Verify multipart HTML alternative attaches cleanly
+    fake_smtp_html = MagicMock()
+    fake_smtp_html.__enter__.return_value = fake_smtp_html
+    with patch("erlc_bot.status_monitor.smtplib.SMTP", return_value=fake_smtp_html):
+        ok_html, _ = send_downtime_email_alert(
+            to_email="oscarlocurto@gmail.com",
+            subject="[ALERT] Vector Down",
+            body_text="Bot is down",
+            html_body=outage_html,
+            env=env,
+        )
+    assert ok_html is True
+    sent_msg = fake_smtp_html.send_message.call_args.args[0]
+    assert sent_msg.is_multipart()
+    subtypes = [part.get_content_subtype() for part in sent_msg.walk()]
+    assert "plain" in subtypes and "html" in subtypes
+
 
 def test_watchdog_detects_outage_pings_emails_and_recovers(tmp_path: Path) -> None:
     webhook = "https://discord.com/api/webhooks/12345/status-token"
@@ -158,8 +201,9 @@ def test_watchdog_detects_outage_pings_emails_and_recovers(tmp_path: Path) -> No
         webhook_calls.append((method, url, payload))
         return 200, {"id": "88888"}
 
-    def fake_email(*, to_email, subject, body_text, env=None, timeout=12.0):
+    def fake_email(*, to_email, subject, body_text, html_body=None, env=None, timeout=12.0):
         emails_sent.append((to_email, subject))
+        assert html_body and "vector.joeysamf.dev/dashboard" in html_body
         return True, f"Sent to {to_email}"
 
     with (

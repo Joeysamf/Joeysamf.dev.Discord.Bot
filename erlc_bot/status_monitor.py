@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import html
 import json
 import logging
 import os
@@ -396,15 +397,179 @@ def send_webhook_alert_sync(
     return False
 
 
+def build_downtime_email_html(
+    *,
+    is_recovery: bool,
+    bot_name: str = "Vector",
+    reason: str = "Health check failed",
+    health_url: str = DEFAULT_HEALTH_URL,
+    consecutive_failures: int = 2,
+    downtime_seconds: float | None = None,
+    dashboard_base_url: str = "https://vector.joeysamf.dev",
+    is_preview: bool = False,
+    now: float | None = None,
+) -> str:
+    """Render a dark Vector-themed HTML alert card for downtime or recovery emails."""
+    ts = time.time() if now is None else float(now)
+    dt_utc = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%b %d, %Y at %H:%M:%S UTC")
+    base = (dashboard_base_url or "https://vector.joeysamf.dev").strip().rstrip("/")
+    icon_url = f"{base}/assets/icon-192.png"
+    dash_url = f"{base}/dashboard"
+    admin_url = f"{base}/admin"
+    live_health_url = f"{base}/health"
+
+    if is_recovery:
+        accent = "#23A55A"
+        badge_bg = "#123524"
+        badge_border = "#23A55A"
+        badge_text = "RECOVERED · BACK ONLINE"
+        headline = f"{bot_name} Is Back Online"
+        subline = (
+            f"{bot_name} has recovered and is passing health checks again."
+            if not is_preview
+            else f"Preview alert: {bot_name} recovery notification."
+        )
+        time_label = "Recovered At"
+        metric_label = "Total Downtime"
+        metric_val = _format_uptime(downtime_seconds) if downtime_seconds is not None else "—"
+        detail_label = "Health Endpoint"
+        detail_val = health_url
+    else:
+        accent = "#ED4245"
+        badge_bg = "#3A1417"
+        badge_border = "#ED4245"
+        badge_text = "OFFLINE · ACTION REQUIRED" if not is_preview else "OFFLINE PREVIEW · TEST ALERT"
+        headline = f"{bot_name} Is Down"
+        subline = (
+            f"{bot_name} failed {consecutive_failures} consecutive health checks and appears to be unreachable."
+            if not is_preview
+            else f"This is a test preview of your outage alert — {bot_name} is currently ONLINE and healthy."
+        )
+        time_label = "Detected At"
+        metric_label = "Failed Checks"
+        metric_val = f"{consecutive_failures} consecutive"
+        detail_label = "Error Details"
+        detail_val = reason or "Unreachable"
+
+    preview_banner = (
+        '<tr><td style="padding:0 28px 18px;">'
+        '<div style="background:#1e222b;border:1px solid #38bdf8;border-radius:10px;'
+        'padding:11px 14px;color:#bae6fd;font-size:13px;line-height:1.45;">'
+        "<strong>Preview Mode:</strong> Your live Vector bot is currently online and healthy. "
+        "This email shows the exact dark alert card sent during a real outage."
+        "</div></td></tr>"
+        if is_preview
+        else ""
+    )
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{html.escape(headline)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#07080b;color:#f4f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#07080b;padding:32px 14px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:580px;background-color:#111318;border:1px solid #232732;border-radius:16px;overflow:hidden;">
+          <tr>
+            <td style="height:6px;background-color:{accent};font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+          <tr>
+            <td style="padding:26px 28px 16px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td width="48" valign="middle">
+                    <img src="{html.escape(icon_url)}" width="40" height="40" alt="{html.escape(bot_name)}" style="display:block;border-radius:10px;border:1px solid #2b303d;">
+                  </td>
+                  <td valign="middle" style="padding-left:12px;">
+                    <div style="font-size:17px;font-weight:700;color:#ffffff;letter-spacing:-0.01em;">{html.escape(bot_name)}</div>
+                    <div style="font-size:12px;color:#8e94a4;">Status Watchdog Monitor</div>
+                  </td>
+                  <td align="right" valign="middle">
+                    <span style="display:inline-block;padding:5px 10px;border-radius:999px;background-color:{badge_bg};border:1px solid {badge_border};color:#ffffff;font-size:11px;font-weight:700;letter-spacing:0.04em;">{html.escape(badge_text)}</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:4px 28px 18px;">
+              <h1 style="margin:0 0 8px;font-size:23px;line-height:1.25;font-weight:700;color:#ffffff;">{html.escape(headline)}</h1>
+              <p style="margin:0;font-size:14.5px;line-height:1.55;color:#b8becb;">{html.escape(subline)}</p>
+            </td>
+          </tr>
+          {preview_banner}
+          <tr>
+            <td style="padding:0 28px 20px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#0b0d11;border:1px solid #20242e;border-radius:12px;">
+                <tr>
+                  <td style="padding:14px 16px;border-bottom:1px solid #1c2029;width:50%;">
+                    <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#7e8596;margin-bottom:4px;">{html.escape(time_label)}</div>
+                    <div style="font-size:13.5px;font-weight:600;color:#f4f4f6;">{html.escape(dt_utc)}</div>
+                  </td>
+                  <td style="padding:14px 16px;border-bottom:1px solid #1c2029;width:50%;">
+                    <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#7e8596;margin-bottom:4px;">{html.escape(metric_label)}</div>
+                    <div style="font-size:13.5px;font-weight:600;color:#f4f4f6;">{html.escape(metric_val)}</div>
+                  </td>
+                </tr>
+                <tr>
+                  <td colspan="2" style="padding:14px 16px;border-bottom:1px solid #1c2029;">
+                    <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#7e8596;margin-bottom:4px;">{html.escape(detail_label)}</div>
+                    <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12.5px;color:#e5e7eb;word-break:break-word;">{html.escape(detail_val[:500])}</div>
+                  </td>
+                </tr>
+                <tr>
+                  <td colspan="2" style="padding:12px 16px;">
+                    <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#7e8596;margin-bottom:4px;">Monitored Endpoint</div>
+                    <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;color:#9ca3af;">{html.escape(health_url)}</div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:0 28px 26px;">
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td style="padding-right:10px;">
+                    <a href="{html.escape(dash_url)}" style="display:inline-block;padding:10px 18px;border-radius:10px;background-color:#eb5816;color:#ffffff;font-size:13.5px;font-weight:700;text-decoration:none;">Open Dashboard</a>
+                  </td>
+                  <td style="padding-right:10px;">
+                    <a href="{html.escape(admin_url)}" style="display:inline-block;padding:10px 16px;border-radius:10px;background-color:#1b1f29;border:1px solid #2e3444;color:#f4f4f6;font-size:13.5px;font-weight:600;text-decoration:none;">Owner Admin</a>
+                  </td>
+                  <td>
+                    <a href="{html.escape(live_health_url)}" style="display:inline-block;padding:10px 16px;border-radius:10px;background-color:#1b1f29;border:1px solid #2e3444;color:#f4f4f6;font-size:13.5px;font-weight:600;text-decoration:none;">Check /health</a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:14px 28px;background-color:#0c0e13;border-top:1px solid #1d212b;font-size:12px;color:#757c8c;">
+              Sent automatically by <strong style="color:#c5cad6;">{html.escape(bot_name)} Out-of-Band Watchdog</strong> · Checks health every 10 seconds
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
+
+
 def send_downtime_email_alert(
     *,
     to_email: str | None,
     subject: str,
     body_text: str,
+    html_body: str | None = None,
     env: dict[str, str] | None = None,
     timeout: float = 12.0,
 ) -> tuple[bool, str]:
-    """Send a downtime or recovery alert email via SMTP (stdlib only)."""
+    """Send a downtime or recovery alert email via SMTP (plain-text + optional HTML card)."""
     if not to_email or "@" not in to_email:
         return False, "No valid recipient email configured."
 
@@ -427,6 +592,8 @@ def send_downtime_email_alert(
     msg["To"] = to_email
     msg["Subject"] = subject
     msg.set_content(body_text)
+    if html_body:
+        msg.add_alternative(html_body, subtype="html")
 
     try:
         if smtp_port == 465:
@@ -456,6 +623,7 @@ async def send_downtime_email_alert_async(
     to_email: str | None,
     subject: str,
     body_text: str,
+    html_body: str | None = None,
     env: dict[str, str] | None = None,
 ) -> tuple[bool, str]:
     return await asyncio.to_thread(
@@ -463,6 +631,7 @@ async def send_downtime_email_alert_async(
         to_email=to_email,
         subject=subject,
         body_text=body_text,
+        html_body=html_body,
         env=env,
     )
 
@@ -597,6 +766,15 @@ class BotStatusWatchdog:
                 )
                 email_ok = False
                 if alert_email:
+                    dash_base = str(env.get("DASHBOARD_BASE_URL", "")).strip() or "https://vector.joeysamf.dev"
+                    recovery_html = build_downtime_email_html(
+                        is_recovery=True,
+                        bot_name=self.bot_name,
+                        health_url=health_url,
+                        downtime_seconds=downtime_sec,
+                        dashboard_base_url=dash_base,
+                        now=ts,
+                    )
                     email_ok, _ = send_downtime_email_alert(
                         to_email=alert_email,
                         subject=f"[RECOVERED] {self.bot_name} Discord Bot is Back Online",
@@ -609,6 +787,7 @@ class BotStatusWatchdog:
                                 else ""
                             )
                         ),
+                        html_body=recovery_html,
                         env=env,
                     )
                 alert_payload = build_downtime_alert_payload(
@@ -635,6 +814,16 @@ class BotStatusWatchdog:
 
             email_ok = False
             if alert_email:
+                dash_base = str(env.get("DASHBOARD_BASE_URL", "")).strip() or "https://vector.joeysamf.dev"
+                outage_html = build_downtime_email_html(
+                    is_recovery=False,
+                    bot_name=self.bot_name,
+                    reason=detail,
+                    health_url=health_url,
+                    consecutive_failures=failures,
+                    dashboard_base_url=dash_base,
+                    now=ts,
+                )
                 email_ok, email_detail = send_downtime_email_alert(
                     to_email=alert_email,
                     subject=f"[ALERT] {self.bot_name} Discord Bot Is DOWN!",
@@ -645,6 +834,7 @@ class BotStatusWatchdog:
                         f"Error: {detail}\n"
                         f"Detected at: {datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()}\n"
                     ),
+                    html_body=outage_html,
                     env=env,
                 )
                 if not email_ok:
@@ -725,10 +915,25 @@ def main(argv: list[str] | None = None) -> int:
     if args.test_email:
         env = watchdog._effective_env()
         recipient = resolve_alert_email(env)
+        dash_base = str(env.get("DASHBOARD_BASE_URL", "")).strip() or "https://vector.joeysamf.dev"
+        health_url = watchdog._resolve_health_url(env)
+        preview_html = build_downtime_email_html(
+            is_recovery=False,
+            bot_name=watchdog.bot_name,
+            reason="<urlopen error [Errno 111] Connection refused>",
+            health_url=health_url,
+            consecutive_failures=watchdog.failure_threshold,
+            dashboard_base_url=dash_base,
+            is_preview=True,
+        )
         ok, detail = send_downtime_email_alert(
             to_email=recipient,
-            subject="[TEST] Vector Downtime Email Alert Configured",
-            body_text="This is a test alert from your Vector bot watchdog confirming email notifications work.",
+            subject="[ALERT] Vector Discord Bot Is DOWN! (HTML Preview)",
+            body_text=(
+                "Preview alert: Vector failed 2 consecutive health checks.\n"
+                "(This is a test preview — Vector is currently ONLINE and healthy.)"
+            ),
+            html_body=preview_html,
             env=env,
         )
         print(f"TEST_EMAIL_OK={ok}: {detail}")
