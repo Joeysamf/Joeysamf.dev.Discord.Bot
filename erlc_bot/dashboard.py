@@ -90,6 +90,145 @@ SECURITY_HEADERS = {
     ),
 }
 
+_WEEKDAY_LABELS: tuple[str, ...] = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
+
+
+def _safe_sequence(obj: object) -> list[Any]:
+    if isinstance(obj, (list, tuple, set)):
+        return list(obj)
+    return []
+
+
+def list_guild_text_channels(guild: discord.Guild) -> list[tuple[int, str]]:
+    """Return ``[(channel_id, name), ...]`` for text & announcement channels sorted by position."""
+    seen: dict[int, tuple[int, str, int]] = {}
+    allowed_types = {discord.ChannelType.text, discord.ChannelType.news}
+
+    def _add(ch: Any, *, require_explicit_type: bool) -> None:
+        cid = getattr(ch, "id", None)
+        cname = getattr(ch, "name", None)
+        if not isinstance(cid, int) or isinstance(cid, bool) or cid <= 0:
+            return
+        if not isinstance(cname, str) or not cname.strip():
+            return
+        ch_type = getattr(ch, "type", None)
+        if require_explicit_type:
+            is_text = isinstance(ch, discord.TextChannel) or ch_type in allowed_types
+            if not is_text:
+                return
+        elif ch_type is not None and ch_type not in allowed_types:
+            return
+        raw_pos = getattr(ch, "position", 0)
+        pos = raw_pos if isinstance(raw_pos, int) and not isinstance(raw_pos, bool) else 0
+        if cid not in seen:
+            seen[cid] = (pos, cname.strip(), cid)
+
+    for ch in _safe_sequence(getattr(guild, "text_channels", None)):
+        _add(ch, require_explicit_type=False)
+    for ch in _safe_sequence(getattr(guild, "channels", None)):
+        _add(ch, require_explicit_type=True)
+
+    ordered = sorted(seen.values(), key=lambda item: (item[0], item[1].lower(), item[2]))
+    return [(cid, name) for _pos, name, cid in ordered]
+
+
+def list_guild_selectable_roles(guild: discord.Guild) -> list[tuple[int, str]]:
+    """Return ``[(role_id, name), ...]`` for selectable guild roles (excluding ``@everyone``), sorted by position desc."""
+    seen: dict[int, tuple[int, str, int]] = {}
+    guild_id = getattr(guild, "id", None)
+    for role in _safe_sequence(getattr(guild, "roles", None)):
+        rid = getattr(role, "id", None)
+        rname = getattr(role, "name", None)
+        if not isinstance(rid, int) or isinstance(rid, bool) or rid <= 0:
+            continue
+        if not isinstance(rname, str) or not rname.strip():
+            continue
+        is_def_fn = getattr(role, "is_default", None)
+        if callable(is_def_fn):
+            try:
+                if is_def_fn() is True:
+                    continue
+            except Exception:
+                pass
+        if rname.strip() == "@everyone":
+            continue
+        if isinstance(guild_id, int) and not isinstance(guild_id, bool) and rid == guild_id:
+            continue
+        raw_pos = getattr(role, "position", 0)
+        pos = raw_pos if isinstance(raw_pos, int) and not isinstance(raw_pos, bool) else 0
+        if rid not in seen:
+            seen[rid] = (pos, rname.strip(), rid)
+
+    ordered = sorted(seen.values(), key=lambda item: (-item[0], item[1].lower(), item[2]))
+    return [(rid, name) for _pos, name, rid in ordered]
+
+
+def render_channel_select_options(
+    channels: list[tuple[int, str]],
+    selected_id: int | None,
+    *,
+    none_label: str = "(None)",
+) -> str:
+    """Render HTML ``<option>`` tags for guild text/announcement channels."""
+    opts: list[str] = [f'<option value="">{html.escape(none_label)}</option>']
+    found = False
+    for cid, cname in channels:
+        sel = ""
+        if selected_id is not None and cid == selected_id:
+            sel = " selected"
+            found = True
+        opts.append(f'<option value="{cid}"{sel}>#{html.escape(cname)}</option>')
+    if selected_id is not None and not found:
+        opts.append(
+            f'<option value="{selected_id}" selected>#unavailable-channel (saved)</option>'
+        )
+    return "".join(opts)
+
+
+def render_role_select_options(
+    roles: list[tuple[int, str]],
+    selected_id: int | None,
+    *,
+    none_label: str = "(None)",
+) -> str:
+    """Render HTML ``<option>`` tags for selectable guild roles."""
+    opts: list[str] = [f'<option value="">{html.escape(none_label)}</option>']
+    found = False
+    for rid, rname in roles:
+        sel = ""
+        if selected_id is not None and rid == selected_id:
+            sel = " selected"
+            found = True
+        opts.append(f'<option value="{rid}"{sel}>@{html.escape(rname)}</option>')
+    if selected_id is not None and not found:
+        opts.append(
+            f'<option value="{selected_id}" selected>@unavailable-role (saved)</option>'
+        )
+    return "".join(opts)
+
+
+def _parse_optional_snowflake(raw: str, label: str) -> tuple[int | None, str | None]:
+    cleaned = raw.strip()
+    if not cleaned:
+        return None, None
+    if cleaned.isascii() and cleaned.isdigit():
+        val = int(cleaned)
+        if val > 0:
+            return val, None
+    return None, f"{label} must be a valid server selection."
+
+
+def _parse_checkbox(form: Any, key: str) -> bool:
+    return str(form.get(key, "")).strip().lower() in {"1", "true", "on", "yes"}
+
 
 @dataclass
 class DashboardSession:
@@ -1331,9 +1470,18 @@ class TicketDashboardServer:
         {lb_html}
         """
 
+    @staticmethod
+    def _list_guild_text_channels(guild: discord.Guild) -> list[tuple[int, str]]:
+        return list_guild_text_channels(guild)
+
+    @staticmethod
+    def _list_guild_selectable_roles(guild: discord.Guild) -> list[tuple[int, str]]:
+        return list_guild_selectable_roles(guild)
+
     def _render_config_editor(
-        self, guild_id: int, config: GuildConfig | None, csrf_token: str
+        self, guild: discord.Guild, config: GuildConfig | None, csrf_token: str
     ) -> str:
+        guild_id = guild.id
         if config is None:
             return (
                 '<div class="card">'
@@ -1361,16 +1509,52 @@ class TicketDashboardServer:
         modal_checked = "checked" if config.ticket_require_modal else ""
         auto_close_val = str(config.ticket_auto_close_hours) if config.ticket_auto_close_hours else ""
 
+        guild_channels = self._list_guild_text_channels(guild)
+        guild_roles = self._list_guild_selectable_roles(guild)
+
+        suggestions_ch_opts = render_channel_select_options(
+            guild_channels, config.suggestions_channel_id
+        )
+        quota_ch_opts = render_channel_select_options(
+            guild_channels, config.quota_digest_channel_id
+        )
+        escalation_ch_opts = render_channel_select_options(
+            guild_channels, config.infraction_escalation_channel_id
+        )
+        ratio_ch_opts = render_channel_select_options(
+            guild_channels, config.staff_ratio_alert_channel_id
+        )
+        ratio_role_opts = render_role_select_options(
+            guild_roles, config.staff_ratio_alert_role_id
+        )
+
+        weekday_opts = "".join(
+            f'<option value="{idx}"{" selected" if config.quota_digest_weekday == idx else ""}>{label}</option>'
+            for idx, label in enumerate(_WEEKDAY_LABELS)
+        )
+        hour_opts = "".join(
+            f'<option value="{hr}"{" selected" if config.quota_digest_hour_utc == hr else ""}>{hr:02d}:00 UTC</option>'
+            for hr in range(24)
+        )
+
+        quota_digest_checked = "checked" if config.quota_digest_enabled else ""
+        auto_hint_checked = "checked" if config.auto_hint_enabled else ""
+        auto_hint_mode_hint_sel = "selected" if config.auto_hint_mode != "message" else ""
+        auto_hint_mode_msg_sel = "selected" if config.auto_hint_mode == "message" else ""
+        auto_hint_messages_text = "\n".join(config.auto_hint_messages or [])
+        staff_ratio_checked = "checked" if config.staff_ratio_alert_enabled else ""
+        ticket_ratings_checked = "checked" if config.ticket_ratings_enabled else ""
+
         return f"""
         <div class="card">
           <div class="section-head" style="margin:0;">
             <div>
               <h2>Server Configuration &amp; Banners</h2>
-              <div class="muted" style="font-size:13px;margin-top:3px;">Update session thresholds, banner artwork, ticket behavior, and live log feeds.</div>
+              <div class="muted" style="font-size:13px;margin-top:3px;">Update session thresholds, banner artwork, ticket behavior, live log feeds, and v5 automation.</div>
             </div>
             <a class="btn btn-sm btn-accent" href="/setup/{guild_id}">Full Web Setup Wizard ↗</a>
           </div>
-          <form method="post" action="/dashboard/{guild_id}/settings" style="display:flex;flex-direction:column;gap:16px;">
+          <form method="post" action="/dashboard/{guild_id}/settings" style="display:flex;flex-direction:column;gap:18px;">
             <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}">
             <div class="form-grid">
               <div class="field">
@@ -1429,12 +1613,123 @@ class TicketDashboardServer:
               <div class="checks">
                 <label><input type="checkbox" name="ticket_per_category_limit" value="1" {per_cat_checked}> Allow 1 open ticket per category</label>
                 <label><input type="checkbox" name="ticket_require_modal" value="1" {modal_checked}> Require pre-open intake modal</label>
+                <label><input type="checkbox" name="ticket_ratings_enabled" value="1" {ticket_ratings_checked}> Enable ticket close satisfaction rating DMs</label>
               </div>
             </div>
             <div class="field">
               <label>ER:LC Live Server Log Feeds</label>
               <div class="checks">{"".join(feed_checks)}</div>
             </div>
+
+            <hr style="border:0;border-top:1px solid var(--border);margin:4px 0;">
+            <div>
+              <h3 style="margin:0 0 4px 0;font-size:16px;">v5 Automation, Staff Ops &amp; Community Settings</h3>
+              <div class="muted" style="font-size:12.5px;">Configure community suggestions, weekly shift digests, infraction strike escalation, and ER:LC automation using your server's channels and roles.</div>
+            </div>
+
+            <div class="form-grid">
+              <div class="field">
+                <label for="cfg-suggestions-channel">Community Suggestions Channel</label>
+                <select class="input" id="cfg-suggestions-channel" name="suggestions_channel_id">
+                  {suggestions_ch_opts}
+                </select>
+              </div>
+              <div class="field">
+                <label for="cfg-escalation-threshold">Infraction Strike Escalation Threshold (0 = disabled)</label>
+                <input class="input" id="cfg-escalation-threshold" type="number" min="0" max="100" name="infraction_escalation_threshold" value="{config.infraction_escalation_threshold}">
+              </div>
+              <div class="field">
+                <label for="cfg-escalation-channel">Infraction Strike Escalation Channel</label>
+                <select class="input" id="cfg-escalation-channel" name="infraction_escalation_channel_id">
+                  {escalation_ch_opts}
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Weekly Quota Digest</label>
+              <div class="checks" style="margin-bottom:8px;">
+                <label><input type="checkbox" name="quota_digest_enabled" value="1" {quota_digest_checked}> Enable automatic weekly shift quota digest</label>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="cfg-quota-channel">Digest Channel</label>
+                  <select class="input" id="cfg-quota-channel" name="quota_digest_channel_id">
+                    {quota_ch_opts}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cfg-quota-weekday">Digest Day</label>
+                  <select class="input" id="cfg-quota-weekday" name="quota_digest_weekday">
+                    {weekday_opts}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cfg-quota-hour">Digest Time (UTC)</label>
+                  <select class="input" id="cfg-quota-hour" name="quota_digest_hour_utc">
+                    {hour_opts}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>ER:LC Auto-Hints</label>
+              <div class="checks" style="margin-bottom:8px;">
+                <label><input type="checkbox" name="auto_hint_enabled" value="1" {auto_hint_checked}> Enable rotating in-game auto-hints while server is active</label>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="cfg-auto-hint-mode">Delivery Mode</label>
+                  <select class="input" id="cfg-auto-hint-mode" name="auto_hint_mode">
+                    <option value="hint" {auto_hint_mode_hint_sel}>Hint (:h)</option>
+                    <option value="message" {auto_hint_mode_msg_sel}>Announcement (:m)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cfg-auto-hint-interval">Interval (Minutes, 1-1440)</label>
+                  <input class="input" id="cfg-auto-hint-interval" type="number" min="1" max="1440" name="auto_hint_interval_minutes" value="{config.auto_hint_interval_minutes}">
+                </div>
+                <div class="field" style="grid-column:1 / -1;">
+                  <label for="cfg-auto-hint-messages">Rotating Hint Messages (one per line, max 25)</label>
+                  <textarea class="input" id="cfg-auto-hint-messages" rows="4" name="auto_hint_messages" placeholder="Follow all RP rules!&#10;Join our Discord for updates!">{html.escape(auto_hint_messages_text)}</textarea>
+                </div>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>ER:LC Staff-Ratio Alerts</label>
+              <div class="checks" style="margin-bottom:8px;">
+                <label><input type="checkbox" name="staff_ratio_alert_enabled" value="1" {staff_ratio_checked}> Enable low staff-to-player ratio alerts</label>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="cfg-ratio-channel">Alert Channel</label>
+                  <select class="input" id="cfg-ratio-channel" name="staff_ratio_alert_channel_id">
+                    {ratio_ch_opts}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cfg-ratio-role">Alert Ping Role</label>
+                  <select class="input" id="cfg-ratio-role" name="staff_ratio_alert_role_id">
+                    {ratio_role_opts}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cfg-ratio-min-players">Min Players Online (1-100)</label>
+                  <input class="input" id="cfg-ratio-min-players" type="number" min="1" max="100" name="staff_ratio_min_players" value="{config.staff_ratio_min_players}">
+                </div>
+                <div class="field">
+                  <label for="cfg-ratio-min-staff">Min Staff Required (1-50)</label>
+                  <input class="input" id="cfg-ratio-min-staff" type="number" min="1" max="50" name="staff_ratio_min_staff" value="{config.staff_ratio_min_staff}">
+                </div>
+                <div class="field">
+                  <label for="cfg-ratio-cooldown">Alert Cooldown (Minutes, 1-1440)</label>
+                  <input class="input" id="cfg-ratio-cooldown" type="number" min="1" max="1440" name="staff_ratio_cooldown_minutes" value="{config.staff_ratio_cooldown_minutes}">
+                </div>
+              </div>
+            </div>
+
             <div>
               <button class="btn btn-primary" type="submit">Save Server Settings</button>
             </div>
@@ -1680,7 +1975,7 @@ class TicketDashboardServer:
         if is_staff:
             server_stats_html += await self._render_staff_ops_summary(guild)
         config_section = (
-            self._render_config_editor(guild.id, config, session.csrf_token)
+            self._render_config_editor(guild, config, session.csrf_token)
             if is_admin
             else ""
         )
@@ -2014,13 +2309,90 @@ class TicketDashboardServer:
 
         config.schedule_text = str(form.get("schedule_text", "")).strip()[:500] or None
         config.status_footer_text = str(form.get("status_footer_text", "")).strip()[:500] or None
-        config.ticket_per_category_limit = str(form.get("ticket_per_category_limit", "")) == "1"
-        config.ticket_require_modal = str(form.get("ticket_require_modal", "")) == "1"
+        config.ticket_per_category_limit = _parse_checkbox(form, "ticket_per_category_limit")
+        config.ticket_require_modal = _parse_checkbox(form, "ticket_require_modal")
+        config.ticket_ratings_enabled = _parse_checkbox(form, "ticket_ratings_enabled")
 
         raw_feeds = form.getall("erlc_log_feeds", []) if hasattr(form, "getall") else []
         config.erlc_log_feeds = [
             str(f) for f in raw_feeds if str(f) in VALID_ERLC_LOG_FEEDS
         ]
+
+        # v5 channel & role dropdown selections (validate positive int or None when blank)
+        snowflake_fields: tuple[tuple[str, str], ...] = (
+            ("suggestions_channel_id", "Community Suggestions Channel"),
+            ("quota_digest_channel_id", "Weekly Quota Digest Channel"),
+            ("infraction_escalation_channel_id", "Infraction Escalation Channel"),
+            ("staff_ratio_alert_channel_id", "Staff-Ratio Alert Channel"),
+            ("staff_ratio_alert_role_id", "Staff-Ratio Alert Role"),
+        )
+        parsed_snowflakes: dict[str, int | None] = {}
+        for attr, label in snowflake_fields:
+            if attr in form:
+                parsed_id, err = _parse_optional_snowflake(str(form.get(attr, "")), label)
+                if err is not None:
+                    raise web.HTTPFound(
+                        f"/dashboard/{guild.id}?tab=settings&error={quote(err)}"
+                    )
+                parsed_snowflakes[attr] = parsed_id
+
+        # Validate v5 numeric & enum fields before mutating config
+        parsed_ints: dict[str, int] = {}
+        int_specs: tuple[tuple[str, str, int, int, int | None], ...] = (
+            ("quota_digest_weekday", "Quota Digest Day", 0, 6, None),
+            ("quota_digest_hour_utc", "Quota Digest Time (UTC)", 0, 23, None),
+            ("infraction_escalation_threshold", "Infraction Escalation Threshold", 0, 100, 0),
+            ("auto_hint_interval_minutes", "Auto-Hint Interval", 1, 1440, None),
+            ("staff_ratio_min_players", "Staff-Ratio Min Players", 1, 100, None),
+            ("staff_ratio_min_staff", "Staff-Ratio Min Staff", 1, 50, None),
+            ("staff_ratio_cooldown_minutes", "Staff-Ratio Alert Cooldown", 1, 1440, None),
+        )
+        for attr, label, lo, hi, blank_default in int_specs:
+            if attr in form:
+                raw_num = str(form.get(attr, "")).strip()
+                if not raw_num and blank_default is not None:
+                    parsed_ints[attr] = blank_default
+                    continue
+                try:
+                    num = int(raw_num)
+                    if not lo <= num <= hi:
+                        raise ValueError
+                except ValueError:
+                    raise web.HTTPFound(
+                        f"/dashboard/{guild.id}?tab=settings&error={quote(f'{label} must be between {lo} and {hi}.')}"
+                    )
+                parsed_ints[attr] = num
+
+        parsed_hint_mode: str | None = None
+        if "auto_hint_mode" in form:
+            raw_mode = str(form.get("auto_hint_mode", "")).strip().lower()
+            if raw_mode not in {"hint", "message"}:
+                raise web.HTTPFound(
+                    f"/dashboard/{guild.id}?tab=settings&error={quote('Auto-Hint delivery mode must be hint or message.')}"
+                )
+            parsed_hint_mode = raw_mode
+
+        for attr, snowflake_val in parsed_snowflakes.items():
+            setattr(config, attr, snowflake_val)
+        for attr, int_val in parsed_ints.items():
+            setattr(config, attr, int_val)
+        if parsed_hint_mode is not None:
+            config.auto_hint_mode = parsed_hint_mode
+
+        config.quota_digest_enabled = _parse_checkbox(form, "quota_digest_enabled")
+        config.auto_hint_enabled = _parse_checkbox(form, "auto_hint_enabled")
+        config.staff_ratio_alert_enabled = _parse_checkbox(form, "staff_ratio_alert_enabled")
+
+        if "auto_hint_messages" in form:
+            raw_msgs = str(form.get("auto_hint_messages", ""))
+            cleaned_msgs: list[str] = []
+            for line in raw_msgs.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+                stripped = " ".join(line.split()).strip()[:200]
+                if stripped:
+                    cleaned_msgs.append(stripped)
+                if len(cleaned_msgs) >= 25:
+                    break
+            config.auto_hint_messages = cleaned_msgs
 
         await self.bot.config_store.save_async(guild.id)
         try:

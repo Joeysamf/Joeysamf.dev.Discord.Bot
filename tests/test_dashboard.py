@@ -615,3 +615,232 @@ def test_logged_in_home_shows_open_dashboard_without_redirect(tmp_path: Path) ->
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_v5_settings_channel_role_dropdowns_and_persistence(tmp_path: Path) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        bot.config_store.set(
+            42,
+            GuildConfig(
+                allowed_role_ids=[100],
+                server_key="srv-key",
+                authorization="auth-key",
+                server_name="Liberty County RP",
+            ),
+        )
+
+        ch_announce = SimpleNamespace(
+            id=501,
+            name="announcements",
+            type=discord.ChannelType.news,
+            position=0,
+        )
+        ch_suggest = SimpleNamespace(
+            id=502,
+            name="suggestions",
+            type=discord.ChannelType.text,
+            position=1,
+        )
+        ch_alerts = SimpleNamespace(
+            id=503,
+            name="staff-alerts",
+            type=discord.ChannelType.text,
+            position=2,
+        )
+        ch_voice = SimpleNamespace(
+            id=504,
+            name="patrol-vc",
+            type=discord.ChannelType.voice,
+            position=3,
+        )
+
+        role_everyone = SimpleNamespace(
+            id=42,
+            name="@everyone",
+            position=0,
+            is_default=lambda: True,
+        )
+        role_mod = SimpleNamespace(
+            id=901,
+            name="Moderators",
+            position=15,
+            is_default=lambda: False,
+        )
+        role_admin = SimpleNamespace(
+            id=902,
+            name="Administrators",
+            position=30,
+            is_default=lambda: False,
+        )
+
+        owner_member = _make_member(9000, "Owner", manage_guild=True)
+        guild42 = SimpleNamespace(
+            id=42,
+            name="Liberty County RP",
+            icon=None,
+            text_channels=[ch_suggest, ch_alerts],
+            channels=[ch_announce, ch_suggest, ch_alerts, ch_voice],
+            roles=[role_everyone, role_mod, role_admin],
+            get_member=lambda uid: owner_member if uid == 9000 else None,
+        )
+        bot.get_guild = lambda gid: guild42 if gid == 42 else None  # type: ignore[method-assign]
+
+        server_obj = TicketDashboardServer(
+            bot,
+            host="127.0.0.1",
+            port=0,
+            base_url="https://vector.joeysamf.dev",
+        )
+        admin_session = DashboardSession(
+            session_id="v5-settings-admin",
+            user_id=9000,
+            username="owner",
+            global_name="Owner",
+            avatar_url=None,
+            guilds=[
+                {
+                    "id": "42",
+                    "name": "Liberty County RP",
+                    "icon": None,
+                    "owner": True,
+                    "permissions": "8",
+                }
+            ],
+            expires_at=time.time() + 3600,
+        )
+        await server_obj._save_session(admin_session)
+        cookie = {SESSION_COOKIE_NAME: server_obj._sign_token(admin_session.session_id)}
+
+        async with TestClient(TestServer(server_obj.app)) as client:
+            # 1. GET settings tab renders real #channel and @role dropdowns (no raw ID inputs)
+            resp = await client.get("/dashboard/42?tab=settings", cookies=cookie)
+            assert resp.status == 200
+            html_body = await resp.text()
+            assert "v5 Automation, Staff Ops &amp; Community Settings" in html_body
+            assert 'name="suggestions_channel_id"' in html_body
+            assert 'name="quota_digest_channel_id"' in html_body
+            assert 'name="infraction_escalation_channel_id"' in html_body
+            assert 'name="staff_ratio_alert_channel_id"' in html_body
+            assert 'name="staff_ratio_alert_role_id"' in html_body
+            assert "#announcements" in html_body
+            assert "#suggestions" in html_body
+            assert "#staff-alerts" in html_body
+            assert "#patrol-vc" not in html_body
+            assert "@Administrators" in html_body
+            assert "@Moderators" in html_body
+            assert "@everyone" not in html_body
+            # Channel ordering by position asc; role ordering by position desc
+            assert html_body.index("#announcements") < html_body.index("#suggestions") < html_body.index("#staff-alerts")
+            assert html_body.index("@Administrators") < html_body.index("@Moderators")
+            # Ensure zero raw channel_id or role_id <input> elements
+            assert '<input' not in html_body.split('name="suggestions_channel_id"')[0][-60:]
+            assert '<input' not in html_body.split('name="staff_ratio_alert_role_id"')[0][-60:]
+
+            # 2. POST saves all new v5 settings cleanly
+            save_resp = await client.post(
+                "/dashboard/42/settings",
+                cookies=cookie,
+                data={
+                    "csrf_token": admin_session.csrf_token,
+                    "vote_threshold": "12",
+                    "suggestions_channel_id": "502",
+                    "quota_digest_enabled": "1",
+                    "quota_digest_channel_id": "503",
+                    "quota_digest_weekday": "2",
+                    "quota_digest_hour_utc": "14",
+                    "infraction_escalation_threshold": "3",
+                    "infraction_escalation_channel_id": "503",
+                    "auto_hint_enabled": "1",
+                    "auto_hint_mode": "message",
+                    "auto_hint_interval_minutes": "20",
+                    "auto_hint_messages": "Follow RP rules!\n\nJoin our Discord!  \n",
+                    "staff_ratio_alert_enabled": "1",
+                    "staff_ratio_alert_channel_id": "503",
+                    "staff_ratio_alert_role_id": "902",
+                    "staff_ratio_min_players": "15",
+                    "staff_ratio_min_staff": "3",
+                    "staff_ratio_cooldown_minutes": "45",
+                    "ticket_ratings_enabled": "1",
+                },
+                allow_redirects=False,
+            )
+            assert save_resp.status == 302
+            assert "saved=1" in save_resp.headers["Location"]
+
+            cfg = bot.config_store.get(42)
+            assert cfg is not None
+            assert cfg.suggestions_channel_id == 502
+            assert cfg.quota_digest_enabled is True
+            assert cfg.quota_digest_channel_id == 503
+            assert cfg.quota_digest_weekday == 2
+            assert cfg.quota_digest_hour_utc == 14
+            assert cfg.infraction_escalation_threshold == 3
+            assert cfg.infraction_escalation_channel_id == 503
+            assert cfg.auto_hint_enabled is True
+            assert cfg.auto_hint_mode == "message"
+            assert cfg.auto_hint_interval_minutes == 20
+            assert cfg.auto_hint_messages == ["Follow RP rules!", "Join our Discord!"]
+            assert cfg.staff_ratio_alert_enabled is True
+            assert cfg.staff_ratio_alert_channel_id == 503
+            assert cfg.staff_ratio_alert_role_id == 902
+            assert cfg.staff_ratio_min_players == 15
+            assert cfg.staff_ratio_min_staff == 3
+            assert cfg.staff_ratio_cooldown_minutes == 45
+            assert cfg.ticket_ratings_enabled is True
+
+            # 3. Invalid non-numeric channel ID is rejected without mutating saved config
+            bad_resp = await client.post(
+                "/dashboard/42/settings",
+                cookies=cookie,
+                data={
+                    "csrf_token": admin_session.csrf_token,
+                    "vote_threshold": "12",
+                    "suggestions_channel_id": "not-a-channel",
+                },
+                allow_redirects=False,
+            )
+            assert bad_resp.status == 302
+            assert "error=" in bad_resp.headers["Location"]
+            assert bot.config_store.get(42).suggestions_channel_id == 502  # type: ignore[union-attr]
+
+            # 4. Blank dropdowns clear channel/role IDs to None & omitted toggles turn off
+            clear_resp = await client.post(
+                "/dashboard/42/settings",
+                cookies=cookie,
+                data={
+                    "csrf_token": admin_session.csrf_token,
+                    "vote_threshold": "12",
+                    "suggestions_channel_id": "",
+                    "quota_digest_channel_id": "",
+                    "infraction_escalation_threshold": "0",
+                    "infraction_escalation_channel_id": "",
+                    "auto_hint_mode": "hint",
+                    "auto_hint_interval_minutes": "15",
+                    "auto_hint_messages": "   \n  ",
+                    "staff_ratio_alert_channel_id": "",
+                    "staff_ratio_alert_role_id": "",
+                },
+                allow_redirects=False,
+            )
+            assert clear_resp.status == 302
+            assert "saved=1" in clear_resp.headers["Location"]
+
+            cleared = bot.config_store.get(42)
+            assert cleared is not None
+            assert cleared.suggestions_channel_id is None
+            assert cleared.quota_digest_enabled is False
+            assert cleared.quota_digest_channel_id is None
+            assert cleared.infraction_escalation_threshold == 0
+            assert cleared.infraction_escalation_channel_id is None
+            assert cleared.auto_hint_enabled is False
+            assert cleared.auto_hint_mode == "hint"
+            assert cleared.auto_hint_messages == []
+            assert cleared.staff_ratio_alert_enabled is False
+            assert cleared.staff_ratio_alert_channel_id is None
+            assert cleared.staff_ratio_alert_role_id is None
+            assert cleared.ticket_ratings_enabled is False
+
+        await bot.close()
+
+    asyncio.run(_run())

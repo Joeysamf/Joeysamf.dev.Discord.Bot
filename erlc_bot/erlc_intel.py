@@ -1928,7 +1928,13 @@ def register_erlc_intel_routes(
     server: TicketDashboardServer, app: web.Application
 ) -> None:
     """Mount ER:LC Intelligence web console page and authenticated JSON APIs on *app*."""
-    from erlc_bot.dashboard import _layout_page
+    from erlc_bot.dashboard import (
+        _layout_page,
+        list_guild_selectable_roles,
+        list_guild_text_channels,
+        render_channel_select_options,
+        render_role_select_options,
+    )
 
     async def _authorize_erlc_staff(
         request: web.Request,
@@ -2133,6 +2139,17 @@ def register_erlc_intel_routes(
             else '<div class="empty">No players currently online (or ER:LC server is offline).</div>'
         )
 
+        guild_channels = list_guild_text_channels(guild)
+        guild_roles = list_guild_selectable_roles(guild)
+        channel_name_map = {str(cid): cname for cid, cname in guild_channels}
+        role_name_map = {str(rid): rname for rid, rname in guild_roles}
+        ssu_channel_opts = render_channel_select_options(
+            guild_channels, None, none_label="(Default session channel)"
+        )
+        ssu_role_opts = render_role_select_options(
+            guild_roles, None, none_label="(Default ping roles)"
+        )
+
         ssu_rows_html: list[str] = []
         for ssu in upcoming_ssus:
             dt_str = datetime.fromtimestamp(ssu.scheduled_at, tz=timezone.utc).strftime(
@@ -2144,25 +2161,39 @@ def register_erlc_intel_routes(
                 else '<span class="pill">One-time</span>'
             )
             ssv_pill = '<span class="pill pill-open">Auto-SSV</span>' if ssu.auto_ssv else ""
+            if ssu.channel_id and ssu.channel_id in channel_name_map:
+                ch_label = f"#{channel_name_map[ssu.channel_id]}"
+            elif ssu.channel_id:
+                ch_label = "Saved channel"
+            else:
+                ch_label = "Default channel"
+            if ssu.role_id and ssu.role_id in role_name_map:
+                role_label = f"@{role_name_map[ssu.role_id]}"
+            elif ssu.role_id:
+                role_label = "Saved role"
+            else:
+                role_label = "Default ping"
             ssu_rows_html.append(
-                f"<tr>"
+                f'<tr data-ssu-row="{ssu.id}">'
                 f'<td class="mono">#{ssu.id}</td>'
                 f"<td><strong>{html.escape(ssu.title)}</strong></td>"
                 f'<td class="mono">{html.escape(dt_str)}</td>'
+                f'<td class="muted">{html.escape(ch_label)} · {html.escape(role_label)}</td>'
                 f"<td>{rec_pill} {ssv_pill}</td>"
+                f'<td><button type="button" class="btn btn-sm btn-danger" data-cancel-ssu="{ssu.id}">Cancel</button></td>'
                 f"</tr>"
             )
         ssus_html = (
             f"""
-            <div class="table-wrap">
+            <div class="table-wrap" id="erlc-ssu-table-wrap">
               <table>
-                <thead><tr><th>ID</th><th>Session</th><th>Scheduled (UTC)</th><th>Options</th></tr></thead>
-                <tbody>{"".join(ssu_rows_html)}</tbody>
+                <thead><tr><th>ID</th><th>Session</th><th>Scheduled (UTC)</th><th>Channel / Ping</th><th>Options</th><th>Actions</th></tr></thead>
+                <tbody id="erlc-ssu-tbody">{"".join(ssu_rows_html)}</tbody>
               </table>
             </div>
             """
             if ssu_rows_html
-            else '<div class="empty">No upcoming scheduled SSUs. Use <code>/ssu schedule</code> in Discord to create one.</div>'
+            else '<div class="empty" id="erlc-ssu-empty">No upcoming scheduled SSUs. Schedule one below or use <code>/ssu schedule</code> in Discord.</div>'
         )
 
         chart_svg = _render_telemetry_svg(points_24h)
@@ -2171,6 +2202,8 @@ def register_erlc_intel_routes(
                 "guildId": str(guild.id),
                 "csrfToken": session.csrf_token,
                 "initialRange": "24h",
+                "channelNames": channel_name_map,
+                "roleNames": role_name_map,
             }
         )
 
@@ -2269,9 +2302,55 @@ def register_erlc_intel_routes(
 
           <div class="card">
             <div class="section-head" style="margin:0 0 12px 0;">
-              <h2 style="margin:0;">Upcoming Scheduled SSUs ({len(upcoming_ssus)})</h2>
+              <h2 style="margin:0;">Schedule SSU</h2>
+              <span class="muted" style="font-size:12.5px;">Creates automatic 30m/5m reminders and a Discord Scheduled Event when permitted</span>
             </div>
-            {ssus_html}
+            <div id="erlc-ssu-banner" class="alert" style="display:none;margin-bottom:12px;"></div>
+            <form id="erlc-ssu-form" method="post" action="/api/dashboard/{guild.id}/erlc/schedules" style="display:flex;flex-direction:column;gap:12px;">
+              <input type="hidden" name="csrf_token" value="{html.escape(session.csrf_token)}">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="erlc-ssu-title">Session Title</label>
+                  <input class="input" id="erlc-ssu-title" name="title" type="text" placeholder="Friday Night Patrol" maxlength="120" required>
+                </div>
+                <div class="field">
+                  <label for="erlc-ssu-when">When (e.g. 60m, 2h, or YYYY-MM-DD HH:MM UTC)</label>
+                  <input class="input" id="erlc-ssu-when" name="when" type="text" placeholder="60m" maxlength="64" required>
+                </div>
+                <div class="field">
+                  <label for="erlc-ssu-recurrence">Recurrence</label>
+                  <select class="input" id="erlc-ssu-recurrence" name="recurrence">
+                    <option value="none">One-time</option>
+                    <option value="weekly">Weekly</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="erlc-ssu-channel">Announcement Channel</label>
+                  <select class="input" id="erlc-ssu-channel" name="channel_id">
+                    {ssu_channel_opts}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="erlc-ssu-role">Ping Role</label>
+                  <select class="input" id="erlc-ssu-role" name="role_id">
+                    {ssu_role_opts}
+                  </select>
+                </div>
+              </div>
+              <div class="checks">
+                <label><input type="checkbox" id="erlc-ssu-auto-ssv" name="auto_ssv" value="1"> Auto-SSV (trigger SSV announcement at start time)</label>
+              </div>
+              <div>
+                <button class="btn btn-primary" type="submit">Schedule SSU</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="section-head" style="margin:0 0 12px 0;">
+              <h2 style="margin:0;">Upcoming Scheduled SSUs (<span id="erlc-ssu-count">{len(upcoming_ssus)}</span>)</h2>
+            </div>
+            <div id="erlc-ssu-list">{ssus_html}</div>
           </div>
         </div>
 
@@ -2432,6 +2511,172 @@ def register_erlc_intel_routes(
                 histResults.appendChild(ul);
               }} catch (_) {{
                 histResults.textContent = "Failed to load player history.";
+              }}
+            }});
+          }}
+
+          const ssuForm = document.getElementById("erlc-ssu-form");
+          const ssuBanner = document.getElementById("erlc-ssu-banner");
+          const ssuList = document.getElementById("erlc-ssu-list");
+          const ssuCount = document.getElementById("erlc-ssu-count");
+
+          function updateSsuCount() {{
+            if (!ssuCount) return;
+            const rows = document.querySelectorAll("[data-ssu-row]");
+            ssuCount.textContent = String(rows.length);
+            if (!rows.length && ssuList) {{
+              ssuList.innerHTML = '<div class="empty" id="erlc-ssu-empty">No upcoming scheduled SSUs. Schedule one above or use <code>/ssu schedule</code> in Discord.</div>';
+            }}
+          }}
+
+          function ensureSsuTbody() {{
+            let tbody = document.getElementById("erlc-ssu-tbody");
+            if (tbody) return tbody;
+            if (!ssuList) return null;
+            ssuList.innerHTML =
+              '<div class="table-wrap" id="erlc-ssu-table-wrap"><table>' +
+              '<thead><tr><th>ID</th><th>Session</th><th>Scheduled (UTC)</th><th>Channel / Ping</th><th>Options</th><th>Actions</th></tr></thead>' +
+              '<tbody id="erlc-ssu-tbody"></tbody></table></div>';
+            return document.getElementById("erlc-ssu-tbody");
+          }}
+
+          async function cancelSchedule(schedId, rowEl) {{
+            try {{
+              const resp = await fetch("/api/dashboard/" + CFG.guildId + "/erlc/schedules/" + encodeURIComponent(schedId), {{
+                method: "DELETE",
+                headers: {{ "X-CSRF-Token": CFG.csrfToken }}
+              }});
+              const data = await resp.json();
+              if (ssuBanner) ssuBanner.style.display = "block";
+              if (resp.ok && data.ok) {{
+                if (rowEl) rowEl.remove();
+                updateSsuCount();
+                if (ssuBanner) {{
+                  ssuBanner.className = "alert alert-ok";
+                  ssuBanner.textContent = "Cancelled scheduled SSU #" + schedId + ".";
+                }}
+              }} else if (ssuBanner) {{
+                ssuBanner.className = "alert";
+                ssuBanner.textContent = data.error || "Failed to cancel scheduled SSU.";
+              }}
+            }} catch (_) {{
+              if (ssuBanner) {{
+                ssuBanner.style.display = "block";
+                ssuBanner.className = "alert";
+                ssuBanner.textContent = "Network error while cancelling scheduled SSU.";
+              }}
+            }}
+          }}
+
+          function bindCancelButton(btn) {{
+            btn.addEventListener("click", () => {{
+              const sid = btn.getAttribute("data-cancel-ssu");
+              if (!sid) return;
+              cancelSchedule(sid, btn.closest("[data-ssu-row]"));
+            }});
+          }}
+
+          document.querySelectorAll("[data-cancel-ssu]").forEach(bindCancelButton);
+
+          if (ssuForm) {{
+            ssuForm.addEventListener("submit", async (ev) => {{
+              ev.preventDefault();
+              const payload = {{
+                title: document.getElementById("erlc-ssu-title").value,
+                when: document.getElementById("erlc-ssu-when").value,
+                recurrence: document.getElementById("erlc-ssu-recurrence").value,
+                channel_id: document.getElementById("erlc-ssu-channel").value,
+                role_id: document.getElementById("erlc-ssu-role").value,
+                auto_ssv: document.getElementById("erlc-ssu-auto-ssv").checked,
+                csrf_token: CFG.csrfToken
+              }};
+              try {{
+                const resp = await fetch("/api/dashboard/" + CFG.guildId + "/erlc/schedules", {{
+                  method: "POST",
+                  headers: {{
+                    "Content-Type": "application/json",
+                    "X-CSRF-Token": CFG.csrfToken
+                  }},
+                  body: JSON.stringify(payload)
+                }});
+                const data = await resp.json();
+                if (ssuBanner) ssuBanner.style.display = "block";
+                if (resp.ok && data.ok && data.schedule) {{
+                  const s = data.schedule;
+                  const tbody = ensureSsuTbody();
+                  if (tbody) {{
+                    const tr = document.createElement("tr");
+                    tr.setAttribute("data-ssu-row", String(s.id));
+
+                    const tdId = document.createElement("td");
+                    tdId.className = "mono";
+                    tdId.textContent = "#" + s.id;
+                    tr.appendChild(tdId);
+
+                    const tdTitle = document.createElement("td");
+                    const strong = document.createElement("strong");
+                    strong.textContent = s.title || "Scheduled SSU";
+                    tdTitle.appendChild(strong);
+                    tr.appendChild(tdTitle);
+
+                    const tdTime = document.createElement("td");
+                    tdTime.className = "mono";
+                    tdTime.textContent = new Date((s.scheduled_at || 0) * 1000).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+                    tr.appendChild(tdTime);
+
+                    const tdTarget = document.createElement("td");
+                    tdTarget.className = "muted";
+                    const chLbl = s.channel_id && CFG.channelNames && CFG.channelNames[String(s.channel_id)]
+                      ? "#" + CFG.channelNames[String(s.channel_id)]
+                      : "Default channel";
+                    const rLbl = s.role_id && CFG.roleNames && CFG.roleNames[String(s.role_id)]
+                      ? "@" + CFG.roleNames[String(s.role_id)]
+                      : "Default ping";
+                    tdTarget.textContent = chLbl + " · " + rLbl;
+                    tr.appendChild(tdTarget);
+
+                    const tdOpts = document.createElement("td");
+                    const recSpan = document.createElement("span");
+                    recSpan.className = s.recurrence === "weekly" ? "pill pill-accent" : "pill";
+                    recSpan.textContent = s.recurrence === "weekly" ? "Weekly" : "One-time";
+                    tdOpts.appendChild(recSpan);
+                    if (s.auto_ssv) {{
+                      tdOpts.appendChild(document.createTextNode(" "));
+                      const ssvSpan = document.createElement("span");
+                      ssvSpan.className = "pill pill-open";
+                      ssvSpan.textContent = "Auto-SSV";
+                      tdOpts.appendChild(ssvSpan);
+                    }}
+                    tr.appendChild(tdOpts);
+
+                    const tdAct = document.createElement("td");
+                    const cBtn = document.createElement("button");
+                    cBtn.type = "button";
+                    cBtn.className = "btn btn-sm btn-danger";
+                    cBtn.setAttribute("data-cancel-ssu", String(s.id));
+                    cBtn.textContent = "Cancel";
+                    bindCancelButton(cBtn);
+                    tdAct.appendChild(cBtn);
+                    tr.appendChild(tdAct);
+
+                    tbody.appendChild(tr);
+                    updateSsuCount();
+                  }}
+                  if (ssuBanner) {{
+                    ssuBanner.className = "alert alert-ok";
+                    ssuBanner.textContent = "Scheduled SSU #" + s.id + " (" + s.title + ").";
+                  }}
+                  ssuForm.reset();
+                }} else if (ssuBanner) {{
+                  ssuBanner.className = "alert";
+                  ssuBanner.textContent = data.error || "Could not schedule SSU.";
+                }}
+              }} catch (_) {{
+                if (ssuBanner) {{
+                  ssuBanner.style.display = "block";
+                  ssuBanner.className = "alert";
+                  ssuBanner.textContent = "Network error while scheduling SSU.";
+                }}
               }}
             }});
           }}
@@ -2625,7 +2870,175 @@ def register_erlc_intel_routes(
             status=502,
         )
 
+    async def handle_api_create_schedule(request: web.Request) -> web.StreamResponse:
+        payload: dict[str, Any]
+        ctype = (request.content_type or "").lower()
+        if "json" in ctype:
+            try:
+                raw_json = await request.json()
+            except ValueError:
+                return _json_err(400, "Invalid JSON request body.")
+            if not isinstance(raw_json, dict):
+                return _json_err(400, "JSON body must be an object.")
+            payload = raw_json
+        else:
+            form = await request.post()
+            payload = {k: str(v) for k, v in form.items()}
+
+        submitted_csrf = str(
+            request.headers.get("X-CSRF-Token") or payload.get("csrf_token") or ""
+        ).strip()
+
+        session, guild, _member, _config, err_resp = await _authorize_erlc_staff(
+            request, is_api=True, require_csrf=True, submitted_csrf=submitted_csrf
+        )
+        if err_resp is not None:
+            return err_resp
+        assert session is not None and guild is not None
+
+        raw_title = str(payload.get("title") or "")
+        title = _clean_single_line(raw_title)[:120]
+        if not title:
+            return _json_err(400, "Session title is required.")
+
+        raw_when = str(payload.get("when") or "").strip()
+        try:
+            scheduled_ts = parse_ssu_schedule_time(raw_when)
+        except ValueError as exc:
+            return _json_err(400, str(exc))
+
+        recurrence = str(payload.get("recurrence") or "none").strip().lower()
+        if recurrence not in VALID_RECURRENCES:
+            return _json_err(400, "Recurrence must be 'none' or 'weekly'.")
+
+        raw_auto_ssv = payload.get("auto_ssv", False)
+        if isinstance(raw_auto_ssv, bool):
+            auto_ssv = raw_auto_ssv
+        else:
+            auto_ssv = str(raw_auto_ssv).strip().lower() in {"1", "true", "on", "yes"}
+
+        def _parse_opt_id(val: Any, label: str) -> tuple[int | None, str | None]:
+            if val is None or val == "":
+                return None, None
+            if isinstance(val, int) and not isinstance(val, bool):
+                return (val, None) if val > 0 else (None, f"{label} must be a valid selection.")
+            s = str(val).strip()
+            if not s:
+                return None, None
+            if s.isascii() and s.isdigit() and int(s) > 0:
+                return int(s), None
+            return None, f"{label} must be a valid selection."
+
+        channel_id, ch_err = _parse_opt_id(payload.get("channel_id"), "Announcement Channel")
+        if ch_err is not None:
+            return _json_err(400, ch_err)
+        role_id, role_err = _parse_opt_id(payload.get("role_id"), "Ping Role")
+        if role_err is not None:
+            return _json_err(400, role_err)
+
+        host_label = session.global_name or session.username
+        discord_event_id = await create_discord_scheduled_event_best_effort(
+            guild,
+            title=title[:100],
+            scheduled_at=scheduled_ts,
+            description=f"Scheduled ER:LC SSU hosted by {host_label}",
+        )
+
+        store = get_erlc_intel_store(server.bot)
+        record: ScheduledSSU = await server.bot.db.run(
+            store.create_scheduled_ssu,
+            guild.id,
+            title,
+            session.user_id,
+            scheduled_ts,
+            recurrence=recurrence,
+            channel_id=channel_id,
+            role_id=role_id,
+            discord_event_id=discord_event_id,
+            auto_ssv=auto_ssv,
+        )
+
+        db = getattr(server.bot, "db", None)
+        if db is not None and hasattr(db, "add_license_audit"):
+            await db.run(
+                db.add_license_audit,
+                actor=f"discord:{session.user_id} ({session.username})",
+                action="dashboard_ssu_schedule_create",
+                guild_id=guild.id,
+                details={
+                    "schedule_id": record.id,
+                    "title": record.title,
+                    "recurrence": record.recurrence,
+                    "channel_id": record.channel_id,
+                    "role_id": record.role_id,
+                    "auto_ssv": record.auto_ssv,
+                },
+            )
+
+        return web.json_response(
+            {"ok": True, "schedule": record.to_dict()},
+            status=201,
+        )
+
+    async def handle_api_delete_schedule(request: web.Request) -> web.StreamResponse:
+        submitted_csrf = str(request.headers.get("X-CSRF-Token") or "").strip()
+        if not submitted_csrf and "json" in (request.content_type or "").lower():
+            try:
+                raw_json = await request.json()
+                if isinstance(raw_json, dict):
+                    submitted_csrf = str(raw_json.get("csrf_token") or "").strip()
+            except ValueError:
+                pass
+
+        session, guild, _member, _config, err_resp = await _authorize_erlc_staff(
+            request, is_api=True, require_csrf=True, submitted_csrf=submitted_csrf
+        )
+        if err_resp is not None:
+            return err_resp
+        assert session is not None and guild is not None
+
+        try:
+            schedule_id = int(request.match_info["schedule_id"])
+            if schedule_id <= 0:
+                raise ValueError
+        except (KeyError, ValueError):
+            return _json_err(400, "Invalid schedule ID.")
+
+        store = get_erlc_intel_store(server.bot)
+        cancelled: ScheduledSSU | None = await server.bot.db.run(
+            store.cancel_scheduled_ssu, guild.id, schedule_id
+        )
+        if cancelled is None:
+            return _json_err(404, f"Scheduled SSU #{schedule_id} was not found or is already cancelled.")
+
+        if cancelled.discord_event_id:
+            await delete_discord_scheduled_event_best_effort(
+                guild, cancelled.discord_event_id
+            )
+
+        db = getattr(server.bot, "db", None)
+        if db is not None and hasattr(db, "add_license_audit"):
+            await db.run(
+                db.add_license_audit,
+                actor=f"discord:{session.user_id} ({session.username})",
+                action="dashboard_ssu_schedule_cancel",
+                guild_id=guild.id,
+                details={
+                    "schedule_id": cancelled.id,
+                    "title": cancelled.title,
+                },
+            )
+
+        return web.json_response(
+            {"ok": True, "deleted": True, "schedule": cancelled.to_dict()}
+        )
+
     app.router.add_get("/dashboard/{guild_id}/erlc", handle_erlc_console_page)
     app.router.add_get("/api/dashboard/{guild_id}/erlc/telemetry", handle_api_telemetry)
     app.router.add_get("/api/dashboard/{guild_id}/erlc/history", handle_api_history)
     app.router.add_post("/api/dashboard/{guild_id}/erlc/action", handle_api_action)
+    app.router.add_post("/api/dashboard/{guild_id}/erlc/schedules", handle_api_create_schedule)
+    app.router.add_delete(
+        "/api/dashboard/{guild_id}/erlc/schedules/{schedule_id}",
+        handle_api_delete_schedule,
+    )

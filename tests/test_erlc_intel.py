@@ -949,3 +949,242 @@ def test_dashboard_erlc_intel_routes_auth_csrf_and_actions(tmp_path: Path) -> No
         await bot.close()
 
     asyncio.run(_run())
+
+
+def test_dashboard_erlc_schedule_pickers_and_crud_api(tmp_path: Path) -> None:
+    async def _run() -> None:
+        bot = ErlcBot(config_path=tmp_path / "guilds.json", enable_dashboard=False)
+        store = ErlcIntelStore(bot.db)
+        bot.erlc_intel_store = store  # type: ignore[attr-defined]
+
+        cfg = GuildConfig(
+            allowed_role_ids=[100],
+            mod_role_ids=[200],
+            server_key="srv-key",
+            authorization="auth-key",
+            server_name="Liberty County RP",
+        )
+        bot.config_store.set(42, cfg)
+        bot.erlc.fetch_server_status = AsyncMock(return_value=None)  # type: ignore[method-assign]
+
+        ch_ssu = SimpleNamespace(
+            id=601,
+            name="session-announcements",
+            type=discord.ChannelType.news,
+            position=0,
+        )
+        ch_gen = SimpleNamespace(
+            id=602,
+            name="general-chat",
+            type=discord.ChannelType.text,
+            position=1,
+        )
+        ch_vc = SimpleNamespace(
+            id=603,
+            name="patrol-vc",
+            type=discord.ChannelType.voice,
+            position=2,
+        )
+        role_everyone = SimpleNamespace(
+            id=42,
+            name="@everyone",
+            position=0,
+            is_default=lambda: True,
+        )
+        role_ping = SimpleNamespace(
+            id=801,
+            name="SSU Ping",
+            position=10,
+            is_default=lambda: False,
+        )
+        role_cmd = SimpleNamespace(
+            id=802,
+            name="Command Staff",
+            position=30,
+            is_default=lambda: False,
+        )
+
+        fake_event = SimpleNamespace(id=77001, delete=AsyncMock())
+        staff_member = _make_member(4001, "StaffOne", role_ids=[200])
+        regular_member = _make_member(4002, "RegularOne")
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 42
+        guild.name = "Liberty County RP"
+        guild.me = SimpleNamespace(guild_permissions=SimpleNamespace(manage_events=True))
+        guild.text_channels = [ch_gen]
+        guild.channels = [ch_ssu, ch_gen, ch_vc]
+        guild.roles = [role_everyone, role_ping, role_cmd]
+        guild.create_scheduled_event = AsyncMock(return_value=fake_event)
+        guild.get_scheduled_event = MagicMock(
+            side_effect=lambda eid: fake_event if eid == 77001 else None
+        )
+        guild.get_member = MagicMock(
+            side_effect=lambda uid: staff_member if uid == 4001 else (regular_member if uid == 4002 else None)
+        )
+        bot.get_guild = MagicMock(return_value=guild)  # type: ignore[method-assign]
+
+        server = TicketDashboardServer(
+            bot,
+            host="127.0.0.1",
+            port=0,
+            base_url="https://vector.joeysamf.dev",
+        )
+        register_erlc_intel_routes(server, server.app)
+
+        now = time.time()
+        staff_session = DashboardSession(
+            session_id="sess-ssu-staff",
+            user_id=4001,
+            username="staffone",
+            global_name="StaffOne",
+            avatar_url=None,
+            guilds=[{"id": "42", "name": "Liberty County RP", "owner": False, "permissions": 0}],
+            expires_at=now + 3600,
+        )
+        member_session = DashboardSession(
+            session_id="sess-ssu-member",
+            user_id=4002,
+            username="regularone",
+            global_name="RegularOne",
+            avatar_url=None,
+            guilds=[{"id": "42", "name": "Liberty County RP", "owner": False, "permissions": 0}],
+            expires_at=now + 3600,
+        )
+        server._sessions[staff_session.session_id] = staff_session
+        server._sessions[member_session.session_id] = member_session
+        staff_cookie = {SESSION_COOKIE_NAME: server._sign_token(staff_session.session_id)}
+        member_cookie = {SESSION_COOKIE_NAME: server._sign_token(member_session.session_id)}
+
+        async with TestClient(TestServer(server.app)) as client:
+            # 1. GET /dashboard/42/erlc renders Schedule SSU dropdowns with real #channels & @roles
+            r_page = await client.get("/dashboard/42/erlc", cookies=staff_cookie)
+            assert r_page.status == 200
+            html_body = await r_page.text()
+            assert "Schedule SSU" in html_body
+            assert "(Default session channel)" in html_body
+            assert "(Default ping roles)" in html_body
+            assert "#session-announcements" in html_body
+            assert "#general-chat" in html_body
+            assert "#patrol-vc" not in html_body
+            assert "@Command Staff" in html_body
+            assert "@SSU Ping" in html_body
+            assert "@everyone" not in html_body
+            assert html_body.index("#session-announcements") < html_body.index("#general-chat")
+            assert html_body.index("@Command Staff") < html_body.index("@SSU Ping")
+
+            # 2. Unauthenticated, non-staff, and bad CSRF rejected on POST
+            r_unauth = await client.post(
+                "/api/dashboard/42/erlc/schedules",
+                json={"title": "Patrol", "when": "60m"},
+            )
+            assert r_unauth.status == 401
+
+            r_forbid = await client.post(
+                "/api/dashboard/42/erlc/schedules",
+                cookies=member_cookie,
+                headers={"X-CSRF-Token": member_session.csrf_token},
+                json={"title": "Patrol", "when": "60m"},
+            )
+            assert r_forbid.status == 403
+
+            r_bad_csrf = await client.post(
+                "/api/dashboard/42/erlc/schedules",
+                cookies=staff_cookie,
+                headers={"X-CSRF-Token": "wrong"},
+                json={"title": "Patrol", "when": "60m"},
+            )
+            assert r_bad_csrf.status == 403
+
+            # 3. Validation errors return 400
+            r_bad_time = await client.post(
+                "/api/dashboard/42/erlc/schedules",
+                cookies=staff_cookie,
+                headers={"X-CSRF-Token": staff_session.csrf_token},
+                json={"title": "Patrol", "when": "not-a-time"},
+            )
+            assert r_bad_time.status == 400
+
+            r_bad_ch = await client.post(
+                "/api/dashboard/42/erlc/schedules",
+                cookies=staff_cookie,
+                headers={"X-CSRF-Token": staff_session.csrf_token},
+                json={"title": "Patrol", "when": "60m", "channel_id": "invalid"},
+            )
+            assert r_bad_ch.status == 400
+
+            # 4. Valid POST creates scheduled SSU + Discord Scheduled Event
+            r_create = await client.post(
+                "/api/dashboard/42/erlc/schedules",
+                cookies=staff_cookie,
+                headers={"X-CSRF-Token": staff_session.csrf_token},
+                json={
+                    "title": "Friday Night Patrol",
+                    "when": "90m",
+                    "recurrence": "weekly",
+                    "auto_ssv": True,
+                    "channel_id": "601",
+                    "role_id": "801",
+                },
+            )
+            assert r_create.status == 201
+            created = await r_create.json()
+            assert created["ok"] is True
+            sched = created["schedule"]
+            sched_id = sched["id"]
+            assert sched["title"] == "Friday Night Patrol"
+            assert sched["recurrence"] == "weekly"
+            assert sched["auto_ssv"] is True
+            assert sched["channel_id"] == "601"
+            assert sched["role_id"] == "801"
+            assert sched["discord_event_id"] == "77001"
+            guild.create_scheduled_event.assert_awaited_once()
+
+            # Re-fetching page shows human-readable #channel and @role in upcoming list
+            r_page2 = await client.get("/dashboard/42/erlc", cookies=staff_cookie)
+            assert r_page2.status == 200
+            html_body2 = await r_page2.text()
+            assert "Friday Night Patrol" in html_body2
+            assert "#session-announcements · @SSU Ping" in html_body2
+
+            # 5. DELETE enforces auth & CSRF, then cancels scheduled SSU + deletes event
+            r_del_unauth = await client.delete(f"/api/dashboard/42/erlc/schedules/{sched_id}")
+            assert r_del_unauth.status == 401
+
+            r_del_member = await client.delete(
+                f"/api/dashboard/42/erlc/schedules/{sched_id}",
+                cookies=member_cookie,
+                headers={"X-CSRF-Token": member_session.csrf_token},
+            )
+            assert r_del_member.status == 403
+
+            r_del_csrf = await client.delete(
+                f"/api/dashboard/42/erlc/schedules/{sched_id}",
+                cookies=staff_cookie,
+                headers={"X-CSRF-Token": "wrong"},
+            )
+            assert r_del_csrf.status == 403
+
+            r_del_ok = await client.delete(
+                f"/api/dashboard/42/erlc/schedules/{sched_id}",
+                cookies=staff_cookie,
+                headers={"X-CSRF-Token": staff_session.csrf_token},
+            )
+            assert r_del_ok.status == 200
+            del_data = await r_del_ok.json()
+            assert del_data["ok"] is True
+            assert del_data["deleted"] is True
+            assert del_data["schedule"]["status"] == "cancelled"
+            fake_event.delete.assert_awaited_once()
+            assert store.list_upcoming_ssus(42) == []
+
+            # Cancelling again returns 404
+            r_del_again = await client.delete(
+                f"/api/dashboard/42/erlc/schedules/{sched_id}",
+                cookies=staff_cookie,
+                headers={"X-CSRF-Token": staff_session.csrf_token},
+            )
+            assert r_del_again.status == 404
+
+        await bot.close()
+
+    asyncio.run(_run())
