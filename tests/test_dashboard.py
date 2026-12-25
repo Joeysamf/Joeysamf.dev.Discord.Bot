@@ -161,11 +161,18 @@ def test_close_ticket_saves_transcript_archives_attachments_logs_link_and_dms_ow
         assert "2 messages" in fields["Transcript"]
         assert fields["Reason"] == "Order fulfilled"
 
-        # 3. Ticket creator received a DM with clickable transcript link + reason
-        owner.send.assert_awaited_once()
-        dm_embed = owner.send.call_args.kwargs["embed"]
-        assert expected_url in (dm_embed.description or "")
-        assert any(f.value == "Order fulfilled" for f in dm_embed.fields)
+        # 3. Ticket creator received a DM with clickable transcript link + reason (plus rating prompt)
+        assert owner.send.await_count == 2
+        dm_embeds = [
+            call.kwargs["embed"]
+            for call in owner.send.call_args_list
+            if "embed" in call.kwargs
+        ]
+        transcript_dm = next(
+            e for e in dm_embeds if expected_url in (e.description or "")
+        )
+        assert any(f.value == "Order fulfilled" for f in transcript_dm.fields)
+        assert any("Rate Your Support Experience" in (e.title or "") for e in dm_embeds)
 
         # 4. Rendered HTML escapes XSS payloads safely and points to local archived asset
         rendered = render_transcript_html(tr)

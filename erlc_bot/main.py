@@ -36,6 +36,11 @@ from erlc_bot.dashboard import TicketDashboardServer
 from erlc_bot.database import BotDatabase
 from erlc_bot.emojis import em, load_application_emojis
 from erlc_bot.erlc_api import ErlcClient
+from erlc_bot.erlc_intel import (
+    get_erlc_intel_store,
+    run_erlc_automation_tick,
+    run_scheduled_ssu_tick,
+)
 from erlc_bot.erlc_logs import poll_guild_erlc_logs
 from erlc_bot.feedback import (
     PANEL_TITLE as FEEDBACK_PANEL_TITLE,
@@ -65,6 +70,11 @@ from erlc_bot.mod_scenes import ModSceneManager
 from erlc_bot.music import MusicManager
 from erlc_bot.music_sources import cleanup_stale_audio_cache
 from erlc_bot.permissions import can_run_erlc_command, is_erlc_mod
+from erlc_bot.staff_apps import (
+    STAFF_OPS_DYNAMIC_ITEMS,
+    register_staff_apps_commands,
+    run_weekly_quota_digest_tick,
+)
 from erlc_bot.staff_management import register_staff_management_commands
 from erlc_bot.staff_shifts import (
     SHIFT_AND_LOA_DYNAMIC_ITEMS,
@@ -75,6 +85,10 @@ from erlc_bot.stats_channels import (
     update_join_code_channel,
     update_member_count_channel,
 )
+from erlc_bot.suggestions import (
+    SUGGESTIONS_DYNAMIC_ITEMS,
+    register_suggestions_commands,
+)
 from erlc_bot.tickets import (
     TICKET_DYNAMIC_ITEMS,
     build_escalate_command,
@@ -82,6 +96,7 @@ from erlc_bot.tickets import (
     check_stale_tickets_for_guild,
     post_or_update_ticket_panel,
 )
+from erlc_bot.tickets_extras import TICKET_EXTRAS_DYNAMIC_ITEMS
 from erlc_bot.transcripts import TranscriptStore
 from erlc_bot.utils import is_bot_owner, resolve_log_channel, safe_http_url
 from erlc_bot.views import (
@@ -235,6 +250,8 @@ class ErlcBot(commands.Bot):
         self._lifecycle_ready_notified: bool = False
         self._lifecycle_shutdown_notified: bool = False
         self._commit_info: CommitInfo | None = None
+        self._v5_scheduler_tick: int = 0
+        self._last_v5_prune_ts: float = 0.0
 
     def _compute_command_tree_hash(self) -> str:
         payload = [cmd.to_dict(self.tree) for cmd in self.tree.get_commands()]
@@ -437,7 +454,10 @@ class ErlcBot(commands.Bot):
             SpamReportButton,
             UpdateDmOptOutButton,
             *TICKET_DYNAMIC_ITEMS,
+            *TICKET_EXTRAS_DYNAMIC_ITEMS,
+            *SUGGESTIONS_DYNAMIC_ITEMS,
             *SHIFT_AND_LOA_DYNAMIC_ITEMS,
+            *STAFF_OPS_DYNAMIC_ITEMS,
         )
         self._register_app_commands()
         self.tree.on_error = self._on_app_command_error  # type: ignore[method-assign]
@@ -448,6 +468,8 @@ class ErlcBot(commands.Bot):
             self.erlc_logs_loop.start()
         if not self.panel_refresh_loop.is_running():
             self.panel_refresh_loop.start()
+        if not self.v5_scheduler_loop.is_running():
+            self.v5_scheduler_loop.start()
         if not self.license.is_disabled and not self.license_heartbeat_loop.is_running():
             self.license_heartbeat_loop.start()
 
@@ -470,6 +492,8 @@ class ErlcBot(commands.Bot):
             self.erlc_logs_loop.cancel()
         if self.panel_refresh_loop.is_running():
             self.panel_refresh_loop.cancel()
+        if self.v5_scheduler_loop.is_running():
+            self.v5_scheduler_loop.cancel()
         if self.license_heartbeat_loop.is_running():
             self.license_heartbeat_loop.cancel()
         for task in list(self._feedback_sticky_debounce_tasks.values()):
@@ -1139,6 +1163,35 @@ class ErlcBot(commands.Bot):
         if config.feedback_panel_channel_id:
             await self.refresh_feedback_panel(after.id, config)
 
+    @tasks.loop(seconds=60)
+    async def v5_scheduler_loop(self) -> None:
+        try:
+            await run_scheduled_ssu_tick(self)
+        except Exception:
+            logger.exception("Error during scheduled SSU tick")
+
+        if self._v5_scheduler_tick % 15 == 0:
+            try:
+                await run_weekly_quota_digest_tick(self)
+            except Exception:
+                logger.exception("Error during weekly quota digest tick")
+
+        now_ts = time.time()
+        if now_ts - self._last_v5_prune_ts >= 86400.0:
+            self._last_v5_prune_ts = now_ts
+            try:
+                store = get_erlc_intel_store(self)
+                await self.db.run(store.prune_old_history, 30)
+                await self.db.run(store.prune_old_telemetry, 7)
+            except Exception:
+                logger.exception("Error pruning old ER:LC history/telemetry")
+
+        self._v5_scheduler_tick += 1
+
+    @v5_scheduler_loop.before_loop
+    async def _before_v5_scheduler_loop(self) -> None:
+        await self.wait_until_ready()
+
     @tasks.loop(seconds=LICENSE_HEARTBEAT_SECONDS)
     async def license_heartbeat_loop(self) -> None:
         try:
@@ -1177,6 +1230,7 @@ class ErlcBot(commands.Bot):
                 else None
             )
         )
+        is_live_data = data is not None
         if data is None:
             if not allow_offline_fallback:
                 return
@@ -1238,6 +1292,35 @@ class ErlcBot(commands.Bot):
                 guild_obj = self.get_guild(int(guild_id))
             except ValueError:
                 guild_obj = None
+        if is_live_data and guild_obj is not None:
+            try:
+                await self.db.run(
+                    get_erlc_intel_store(self).record_telemetry_from_server_data,
+                    guild_obj.id,
+                    data,
+                )
+            except Exception:
+                logger.debug(
+                    "Failed recording ER:LC telemetry for guild %s",
+                    guild_id,
+                    exc_info=True,
+                )
+            try:
+                raw_players = data.get("Players")
+                players_list = (
+                    [p for p in raw_players if isinstance(p, dict)]
+                    if isinstance(raw_players, list)
+                    else None
+                )
+                await run_erlc_automation_tick(
+                    self, guild_obj, config, data, players_list
+                )
+            except Exception:
+                logger.debug(
+                    "Failed running ER:LC automation tick for guild %s",
+                    guild_id,
+                    exc_info=True,
+                )
         if guild_obj is not None and self.license.check_guild_access(
             guild_obj.id, feature="stats_channels"
         ).allowed:
@@ -1641,6 +1724,8 @@ class ErlcBot(commands.Bot):
         self.tree.add_command(build_ticket_group(self))
         self.tree.add_command(build_escalate_command(self))
         self.tree.add_command(build_autorole_group(self))
+        register_staff_apps_commands(self)
+        register_suggestions_commands(self)
 
 
 def main() -> None:

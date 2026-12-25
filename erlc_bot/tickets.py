@@ -733,6 +733,7 @@ async def finalize_ticket_closure(
         else f"User {owner_id}"
     )
 
+    transcript_id: str | None = None
     transcript_url: str | None = None
     message_count: int | None = None
     transcript_store = getattr(bot, "transcript_store", None)
@@ -749,6 +750,7 @@ async def finalize_ticket_closure(
                 closed_by=interaction.user,
                 close_reason=cleaned_reason,
             )
+            transcript_id = transcript.transcript_id
             transcript_url = build_transcript_url(transcript.transcript_id)
             message_count = transcript.message_count
         except Exception:
@@ -784,6 +786,25 @@ async def finalize_ticket_closure(
             message_count=message_count,
             close_reason=cleaned_reason,
         )
+
+    if owner_user is not None and getattr(bot, "db", None) is not None and hasattr(bot.db, "_conn"):
+        try:
+            from erlc_bot.tickets_extras import send_ticket_rating_prompt
+
+            await send_ticket_rating_prompt(
+                bot,
+                guild,
+                owner_user,
+                interaction.user.id,
+                transcript_id or f"closed-{getattr(channel, 'id', 0)}",
+                channel_name,
+            )
+        except Exception:
+            logger.debug(
+                "Could not send ticket rating prompt in guild %s",
+                guild.id,
+                exc_info=True,
+            )
 
     try:
         delete_reason = f"Ticket closed by {interaction.user} ({interaction.user.id})"
@@ -1843,6 +1864,9 @@ def build_ticket_group(bot: ErlcBot) -> app_commands.Group:
             ephemeral=True,
         )
 
+    from erlc_bot.tickets_extras import attach_ticket_snippet_subgroup
+
+    attach_ticket_snippet_subgroup(group, bot)
     return group
 
 

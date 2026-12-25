@@ -322,6 +322,27 @@ class GuildConfig:
     staff_shifts_channel_id: int | None = None
     shift_quota_minutes: int = 240
     ticket_auto_close_hours: int | None = None
+    # v5 ER:LC automation
+    auto_hint_enabled: bool = False
+    auto_hint_interval_minutes: int = 15
+    auto_hint_messages: list[str] = field(default_factory=list)
+    auto_hint_mode: str = "hint"
+    staff_ratio_alert_enabled: bool = False
+    staff_ratio_min_players: int = 10
+    staff_ratio_min_staff: int = 2
+    staff_ratio_alert_channel_id: int | None = None
+    staff_ratio_alert_role_id: int | None = None
+    staff_ratio_cooldown_minutes: int = 30
+    # v5 Staff operations
+    quota_digest_enabled: bool = False
+    quota_digest_channel_id: int | None = None
+    quota_digest_weekday: int = 6
+    quota_digest_hour_utc: int = 18
+    infraction_escalation_threshold: int = 0
+    infraction_escalation_channel_id: int | None = None
+    # v5 Tickets & community
+    ticket_ratings_enabled: bool = True
+    suggestions_channel_id: int | None = None
     removed_at: float | None = None
 
     @classmethod
@@ -448,6 +469,72 @@ class GuildConfig:
                 and raw_ac >= 1
                 else None
             ),
+            auto_hint_enabled=_as_bool(data.get("auto_hint_enabled"), False),
+            auto_hint_interval_minutes=(
+                max(1, raw_ahi)
+                if (raw_ahi := _as_optional_int(data.get("auto_hint_interval_minutes"))) is not None
+                else 15
+            ),
+            auto_hint_messages=_as_str_list(data.get("auto_hint_messages")),
+            auto_hint_mode=(
+                raw_ahm
+                if (raw_ahm := _as_optional_str(data.get("auto_hint_mode"))) in {"hint", "message"}
+                else "hint"
+            ),
+            staff_ratio_alert_enabled=_as_bool(
+                data.get("staff_ratio_alert_enabled"), False
+            ),
+            staff_ratio_min_players=(
+                max(1, raw_smp)
+                if (raw_smp := _as_optional_int(data.get("staff_ratio_min_players"))) is not None
+                else 10
+            ),
+            staff_ratio_min_staff=(
+                max(1, raw_sms)
+                if (raw_sms := _as_optional_int(data.get("staff_ratio_min_staff"))) is not None
+                else 2
+            ),
+            staff_ratio_alert_channel_id=_as_optional_int(
+                data.get("staff_ratio_alert_channel_id")
+            ),
+            staff_ratio_alert_role_id=_as_optional_int(
+                data.get("staff_ratio_alert_role_id")
+            ),
+            staff_ratio_cooldown_minutes=(
+                max(1, raw_scd)
+                if (raw_scd := _as_optional_int(data.get("staff_ratio_cooldown_minutes")))
+                is not None
+                else 30
+            ),
+            quota_digest_enabled=_as_bool(data.get("quota_digest_enabled"), False),
+            quota_digest_channel_id=_as_optional_int(
+                data.get("quota_digest_channel_id")
+            ),
+            quota_digest_weekday=(
+                raw_qdw
+                if (raw_qdw := _as_optional_int(data.get("quota_digest_weekday"))) is not None
+                and 0 <= raw_qdw <= 6
+                else 6
+            ),
+            quota_digest_hour_utc=(
+                raw_qdh
+                if (raw_qdh := _as_optional_int(data.get("quota_digest_hour_utc"))) is not None
+                and 0 <= raw_qdh <= 23
+                else 18
+            ),
+            infraction_escalation_threshold=(
+                max(0, raw_iet)
+                if (raw_iet := _as_optional_int(data.get("infraction_escalation_threshold")))
+                is not None
+                else 0
+            ),
+            infraction_escalation_channel_id=_as_optional_int(
+                data.get("infraction_escalation_channel_id")
+            ),
+            ticket_ratings_enabled=_as_bool(data.get("ticket_ratings_enabled"), True),
+            suggestions_channel_id=_as_optional_int(
+                data.get("suggestions_channel_id")
+            ),
             removed_at=_as_optional_float(data.get("removed_at")),
         )
 
@@ -515,6 +602,11 @@ class GuildConfig:
             "staff_infractions_channel_id": self.staff_infractions_channel_id,
             "staff_shifts_channel_id": self.staff_shifts_channel_id,
             "ticket_auto_close_hours": self.ticket_auto_close_hours,
+            "staff_ratio_alert_channel_id": self.staff_ratio_alert_channel_id,
+            "staff_ratio_alert_role_id": self.staff_ratio_alert_role_id,
+            "quota_digest_channel_id": self.quota_digest_channel_id,
+            "infraction_escalation_channel_id": self.infraction_escalation_channel_id,
+            "suggestions_channel_id": self.suggestions_channel_id,
             "removed_at": self.removed_at,
         }
         for key, value in optional_fields.items():
@@ -522,6 +614,36 @@ class GuildConfig:
                 payload[key] = value
         if self.shift_quota_minutes != 240:
             payload["shift_quota_minutes"] = self.shift_quota_minutes
+        if self.auto_hint_enabled:
+            payload["auto_hint_enabled"] = True
+        if self.auto_hint_interval_minutes != 15:
+            payload["auto_hint_interval_minutes"] = self.auto_hint_interval_minutes
+        if self.auto_hint_messages:
+            cleaned_hints = _as_str_list(self.auto_hint_messages)
+            if cleaned_hints:
+                payload["auto_hint_messages"] = cleaned_hints
+        if self.auto_hint_mode in {"hint", "message"} and self.auto_hint_mode != "hint":
+            payload["auto_hint_mode"] = self.auto_hint_mode
+        if self.staff_ratio_alert_enabled:
+            payload["staff_ratio_alert_enabled"] = True
+        if self.staff_ratio_min_players != 10:
+            payload["staff_ratio_min_players"] = self.staff_ratio_min_players
+        if self.staff_ratio_min_staff != 2:
+            payload["staff_ratio_min_staff"] = self.staff_ratio_min_staff
+        if self.staff_ratio_cooldown_minutes != 30:
+            payload["staff_ratio_cooldown_minutes"] = self.staff_ratio_cooldown_minutes
+        if self.quota_digest_enabled:
+            payload["quota_digest_enabled"] = True
+        if self.quota_digest_weekday != 6:
+            payload["quota_digest_weekday"] = self.quota_digest_weekday
+        if self.quota_digest_hour_utc != 18:
+            payload["quota_digest_hour_utc"] = self.quota_digest_hour_utc
+        if self.infraction_escalation_threshold > 0:
+            payload["infraction_escalation_threshold"] = (
+                self.infraction_escalation_threshold
+            )
+        if not self.ticket_ratings_enabled:
+            payload["ticket_ratings_enabled"] = False
 
         if self.enabled_features:
             payload["enabled_features"] = _as_str_list(

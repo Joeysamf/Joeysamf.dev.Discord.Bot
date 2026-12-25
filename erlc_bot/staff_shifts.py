@@ -780,6 +780,9 @@ def build_shift_group(bot: ErlcBot) -> app_commands.Group:
                 ephemeral=True,
             )
 
+    from erlc_bot.staff_apps import attach_shift_digest_command
+
+    attach_shift_digest_command(group, bot)
     return group
 
 

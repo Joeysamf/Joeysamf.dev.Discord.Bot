@@ -550,6 +550,25 @@ def build_staff_group(bot: ErlcBot) -> app_commands.Group:
             )
             return
 
+        if getattr(bot, "db", None) is not None and hasattr(bot.db, "_conn"):
+            try:
+                from erlc_bot.staff_apps import get_staff_ops_store
+
+                await bot.db.run(
+                    get_staff_ops_store(bot.db).record_staff_feedback,
+                    interaction.guild.id,
+                    staff_member.id,
+                    interaction.user.id,
+                    rating,
+                    review or "",
+                )
+            except Exception:
+                logger.debug(
+                    "Could not persist staff feedback record for guild %s",
+                    interaction.guild.id,
+                    exc_info=True,
+                )
+
         if (
             config is not None
             and config.feedback_panel_channel_id == feedback_channel_id
@@ -582,4 +601,7 @@ def build_staff_group(bot: ErlcBot) -> app_commands.Group:
             )
         await interaction.response.send_message(confirmation, ephemeral=True)
 
+    from erlc_bot.staff_apps import attach_staff_profile_command
+
+    attach_staff_profile_command(staff_group, bot)
     return staff_group

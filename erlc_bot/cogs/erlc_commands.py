@@ -690,4 +690,7 @@ def register_erlc_commands(bot: ErlcBot) -> None:
             embed.set_footer(text=f"Showing first 25 of {total} banned players")
         await interaction.edit_original_response(embed=embed)
 
+    from erlc_bot.erlc_intel import attach_erlc_history_command
+
+    attach_erlc_history_command(erlc_group, bot)
     bot.tree.add_command(erlc_group)

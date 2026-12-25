@@ -475,4 +475,7 @@ def register_session_commands(bot: ErlcBot) -> None:
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    from erlc_bot.erlc_intel import build_ssu_schedule_group
+
     bot.tree.add_command(su_group)
+    bot.tree.add_command(build_ssu_schedule_group(bot))

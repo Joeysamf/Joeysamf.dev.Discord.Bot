@@ -196,6 +196,24 @@ async def poll_guild_erlc_logs(
             raw_entries,
             key=lambda e: float(e.get("Timestamp") or 0),
         )
+        # Archive polled entries into 30-day searchable ER:LC log history
+        if getattr(bot, "db", None) is not None and hasattr(bot.db, "_conn"):
+            try:
+                from erlc_bot.erlc_intel import get_erlc_intel_store
+
+                await bot.db.run(
+                    get_erlc_intel_store(bot).record_log_entries,
+                    guild_id,
+                    feed,
+                    sorted_entries,
+                )
+            except Exception:
+                logger.debug(
+                    "Could not archive ER:LC %s log history for guild %s",
+                    feed,
+                    guild_id,
+                    exc_info=True,
+                )
         keys = [_entry_key(feed, e) for e in sorted_entries]
         last_seen = await bot.db.run(bot.db.get_log_cursor, guild_id, feed)
 

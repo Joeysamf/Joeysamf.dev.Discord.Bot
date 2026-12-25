@@ -559,6 +559,10 @@ def attach_ticket_snippet_subgroup(
     bot: ErlcBot,
 ) -> app_commands.Group:
     """Attach the `/ticket snippet` subgroup (`send`, `add`, `remove`, `list`) to `/ticket`."""
+    existing = ticket_group.get_command("snippet")
+    if isinstance(existing, app_commands.Group):
+        return existing
+
     snippet_group = app_commands.Group(
         name="snippet",
         description="Manage and send reusable ticket canned responses (staff only)",

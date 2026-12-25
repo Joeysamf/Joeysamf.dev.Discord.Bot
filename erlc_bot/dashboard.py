@@ -418,10 +418,16 @@ class TicketDashboardServer:
             "/transcript/{transcript_id}/asset/{asset_name}",
             self.handle_transcript_asset,
         )
+        from erlc_bot.embed_builder import register_embed_builder_routes
+        from erlc_bot.erlc_intel import register_erlc_intel_routes
+        from erlc_bot.staff_apps import register_staff_apps_routes
         from erlc_bot.web_setup import WebSetup
 
         self.web_setup = WebSetup(self)
         self.web_setup.register(app)
+        register_erlc_intel_routes(self, app)
+        register_staff_apps_routes(self, app)
+        register_embed_builder_routes(self, app)
         license_gate = getattr(self.bot, "license", None)
         if license_gate is not None and license_gate.is_server:
             from erlc_bot.admin_panel import register_admin_and_license_routes
@@ -1271,6 +1277,17 @@ class TicketDashboardServer:
         sla = await db.run(db.get_ticket_sla_stats, guild.id)
         infractions = await db.run(db.list_infractions, guild.id, include_voided=False, limit=5)
 
+        from erlc_bot.tickets_extras import get_guild_rating_summary
+
+        rating_summary = await db.run(get_guild_rating_summary, db, guild.id)
+        total_ratings = int(rating_summary.get("total_ratings") or 0)
+        avg_rating = rating_summary.get("avg_rating")
+        rating_display = (
+            f"{float(avg_rating):.2f} ★ ({total_ratings})"
+            if total_ratings > 0 and avg_rating is not None
+            else "No ratings yet"
+        )
+
         avg_resp = (
             format_duration_human(sla["avg_first_response"])
             if sla.get("avg_first_response") is not None
@@ -1309,6 +1326,7 @@ class TicketDashboardServer:
           <div class="stat-card"><div class="stat-label">Active Infractions (Recent)</div><div class="stat-value">{len(infractions)}</div></div>
           <div class="stat-card"><div class="stat-label">Avg First Response</div><div class="stat-value" style="font-size:16px;">{html.escape(avg_resp)}</div></div>
           <div class="stat-card"><div class="stat-label">Avg Ticket Duration</div><div class="stat-value" style="font-size:16px;">{html.escape(avg_dur)}</div></div>
+          <div class="stat-card"><div class="stat-label">Ticket Satisfaction</div><div class="stat-value" style="font-size:16px;">{html.escape(rating_display)}</div></div>
         </div>
         {lb_html}
         """
@@ -1757,6 +1775,36 @@ class TicketDashboardServer:
                     </div>
                     <div><a class="btn btn-accent btn-sm" href="{html.escape(_page_url(1, target_tab="transcripts"))}" data-open-tab="transcripts">Browse Transcripts →</a></div>
                   </div>
+                  <div class="card card-clickable ov-action-card">
+                    <div style="display:flex;flex-direction:column;gap:8px;">
+                      <div class="ov-action-top">
+                        <div class="card-title">ER:LC Console</div>
+                        <span class="pill pill-accent">Live</span>
+                      </div>
+                      <div class="muted" style="font-size:13px;line-height:1.5;">View telemetry graphs, 30-day player log history, and run live in-game actions.</div>
+                    </div>
+                    <div><a class="btn btn-accent btn-sm" href="/dashboard/{guild.id}/erlc">Open ER:LC Console →</a></div>
+                  </div>
+                  <div class="card card-clickable ov-action-card">
+                    <div style="display:flex;flex-direction:column;gap:8px;">
+                      <div class="ov-action-top">
+                        <div class="card-title">Applications</div>
+                        <span class="pill pill-accent">Staff Ops</span>
+                      </div>
+                      <div class="muted" style="font-size:13px;line-height:1.5;">Manage custom staff application forms, review submissions, and share /apply links.</div>
+                    </div>
+                    <div><a class="btn btn-accent btn-sm" href="/dashboard/{guild.id}/applications">Manage Applications →</a></div>
+                  </div>
+                  <div class="card card-clickable ov-action-card">
+                    <div style="display:flex;flex-direction:column;gap:8px;">
+                      <div class="ov-action-top">
+                        <div class="card-title">Embed Builder</div>
+                        <span class="pill pill-accent">Studio</span>
+                      </div>
+                      <div class="muted" style="font-size:13px;line-height:1.5;">Design, save presets for, and publish Discord embeds and Components V2 announcements.</div>
+                    </div>
+                    <div><a class="btn btn-accent btn-sm" href="/dashboard/{guild.id}/builder">Open Embed Builder →</a></div>
+                  </div>
                 </div>
               </div>
             </section>
@@ -1773,6 +1821,24 @@ class TicketDashboardServer:
         )
         transcripts_filter_bar = (
             f'<div class="filter-row" style="margin-bottom:14px;">{transcript_filter_html}</div>'
+            if is_staff
+            else ""
+        )
+
+        staff_tools_nav_html = (
+            f"""
+            <div class="dash-tabs" style="margin-top:10px;" aria-label="Staff tools">
+              <a class="dash-tab" href="/dashboard/{guild.id}/erlc">
+                <span class="dash-tab-left"><span>ER:LC Console</span></span>
+              </a>
+              <a class="dash-tab" href="/dashboard/{guild.id}/applications">
+                <span class="dash-tab-left"><span>Applications</span></span>
+              </a>
+              <a class="dash-tab" href="/dashboard/{guild.id}/builder">
+                <span class="dash-tab-left"><span>Embed Builder</span></span>
+              </a>
+            </div>
+            """
             if is_staff
             else ""
         )
@@ -1807,6 +1873,7 @@ class TicketDashboardServer:
               </a>
               {settings_tab_btn}
             </nav>
+            {staff_tools_nav_html}
           </aside>
 
           <div class="dash-main">

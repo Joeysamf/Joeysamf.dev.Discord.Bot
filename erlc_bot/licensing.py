@@ -75,6 +75,7 @@ COMMAND_FEATURE_MAP: dict[str, str] = {
     "ss": "sessions",
     "ssd": "sessions",
     "su": "sessions",
+    "ssu": "sessions",
     # Tickets
     "ticket": "tickets",
     "escalate": "tickets",
@@ -101,10 +102,14 @@ COMMAND_FEATURE_MAP: dict[str, str] = {
     "infraction": "staff_management",
     "shift": "staff_management",
     "loa": "staff_management",
+    "apply": "staff_management",
+    "applications": "staff_management",
     # Auto-Roles
     "autorole": "autoroles",
-    # Feedback
+    # Feedback & Community Suggestions
     "staff": "feedback",
+    "suggest": "feedback",
+    "suggestion": "feedback",
 }
 
 EXEMPT_COMMANDS: frozenset[str] = frozenset({"activate", "license"})

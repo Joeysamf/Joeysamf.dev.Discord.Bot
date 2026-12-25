@@ -387,6 +387,19 @@ class BotDatabase:
             self._backfill_transcript_fts()
         except sqlite3.OperationalError:
             self._fts_enabled = False
+
+        # v5 module tables (ER:LC intel, staff ops, ticket extras, suggestions, embed builder)
+        from erlc_bot.embed_builder import init_embed_builder_tables
+        from erlc_bot.erlc_intel import init_erlc_intel_tables
+        from erlc_bot.staff_apps import init_staff_ops_tables
+        from erlc_bot.suggestions import init_suggestions_tables
+        from erlc_bot.tickets_extras import init_ticket_extras_tables
+
+        init_erlc_intel_tables(self._conn)
+        init_staff_ops_tables(self._conn)
+        init_ticket_extras_tables(self._conn)
+        init_suggestions_tables(self._conn)
+        init_embed_builder_tables(self._conn)
         self._conn.commit()
 
     def _backfill_transcript_fts(self) -> None:
@@ -2219,6 +2232,11 @@ class BotDatabase:
             ),
             "voided_at": (
                 float(row["voided_at"]) if row["voided_at"] is not None else None
+            ),
+            "expires_at": (
+                float(row["expires_at"])
+                if "expires_at" in row.keys() and row["expires_at"] is not None
+                else None
             ),
         }
 

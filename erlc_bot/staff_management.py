@@ -740,6 +740,7 @@ def build_infraction_group(bot: ErlcBot) -> app_commands.Group:
         infraction_type="Severity level of the infraction",
         reason="Reason for issuing this infraction",
         notes="Optional additional notes or evidence details",
+        expires_in_days="Optional number of days until this infraction expires (1-365)",
     )
     async def infraction_issue_cmd(
         interaction: discord.Interaction,
@@ -747,6 +748,7 @@ def build_infraction_group(bot: ErlcBot) -> app_commands.Group:
         infraction_type: str,
         reason: str,
         notes: str | None = None,
+        expires_in_days: app_commands.Range[int, 1, 365] | None = None,
     ) -> None:
         if interaction.guild is None:
             await interaction.response.send_message(
@@ -795,15 +797,34 @@ def build_infraction_group(bot: ErlcBot) -> app_commands.Group:
 
         await interaction.response.defer(ephemeral=True, thinking=True)
 
-        record = await _db_create_infraction(
-            bot,
-            interaction.guild.id,
-            member.id,
-            interaction.user.id,
-            canonical_type,
-            cleaned_reason,
-            notes=cleaned_notes,
+        from erlc_bot.staff_apps import (
+            count_active_infractions,
+            create_infraction_with_expiry,
+            maybe_post_strike_escalation,
         )
+
+        if hasattr(bot.db, "_conn") and hasattr(bot.db, "_lock"):
+            record = await bot.db.run(
+                create_infraction_with_expiry,
+                bot.db,
+                interaction.guild.id,
+                member.id,
+                interaction.user.id,
+                canonical_type,
+                cleaned_reason,
+                notes=cleaned_notes,
+                expires_in_days=expires_in_days,
+            )
+        else:
+            record = await _db_create_infraction(
+                bot,
+                interaction.guild.id,
+                member.id,
+                interaction.user.id,
+                canonical_type,
+                cleaned_reason,
+                notes=cleaned_notes,
+            )
         case_number = int(record.get("case_number") or 1)
 
         embed = build_infraction_embed(
@@ -816,6 +837,13 @@ def build_infraction_group(bot: ErlcBot) -> app_commands.Group:
             case_number=case_number,
             config=config,
         )
+        expires_at = record.get("expires_at")
+        if isinstance(expires_at, (int, float)) and expires_at > 0:
+            embed.add_field(
+                name="Expires",
+                value=f"<t:{int(expires_at)}:D> (<t:{int(expires_at)}:R>)",
+                inline=True,
+            )
 
         infraction_channel_id = (
             getattr(config, "staff_infractions_channel_id", None)
@@ -857,6 +885,38 @@ def build_infraction_group(bot: ErlcBot) -> app_commands.Group:
             content=f"You have received a **{canonical_type}** infraction in **{guild_name}** (Case #{case_number}).",
             embed=embed,
         )
+
+        try:
+            if hasattr(bot.db, "_conn") and hasattr(bot.db, "_lock"):
+                active_count = await bot.db.run(
+                    count_active_infractions,
+                    bot.db,
+                    interaction.guild.id,
+                    member.id,
+                )
+            else:
+                active_rows = await _db_list_infractions(
+                    bot,
+                    interaction.guild.id,
+                    target_user_id=member.id,
+                    include_voided=False,
+                    limit=100,
+                )
+                active_count = len(active_rows)
+            await maybe_post_strike_escalation(
+                bot,
+                interaction.guild,
+                config,
+                member,
+                active_count,
+                record,
+            )
+        except Exception:
+            logger.debug(
+                "Could not evaluate infraction escalation for guild %s",
+                interaction.guild.id,
+                exc_info=True,
+            )
 
         lines = [
             f"{em('thumbsup', '✅')} Issued **{canonical_type}** to {member.mention} (**Case #{case_number}**)."
