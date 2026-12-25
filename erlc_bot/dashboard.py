@@ -384,7 +384,7 @@ def _layout_page(
       <a href="{html.escape(portfolio_url)}/privacy-policy">Privacy Policy</a>
     </nav>
   </footer>
-  <script src="/static/shared/fx.js?v=2" defer></script>
+  <script src="/static/shared/fx.js?v=3" defer></script>
 </body>
 </html>"""
 
@@ -1665,8 +1665,8 @@ class TicketDashboardServer:
                   </select>
                 </div>
                 <div class="field">
-                  <label for="cfg-quota-hour">Digest Time (UTC)</label>
-                  <select class="input" id="cfg-quota-hour" name="quota_digest_hour_utc">
+                  <label for="cfg-quota-hour">Digest Time <span data-local-tz-label="1">(Local)</span></label>
+                  <select class="input" id="cfg-quota-hour" name="quota_digest_hour_utc" data-local-utc-hours="1">
                     {hour_opts}
                   </select>
                 </div>
@@ -1860,7 +1860,7 @@ class TicketDashboardServer:
                   <td>{html.escape(tr.owner_name)}</td>
                   <td>{html.escape(tr.closed_by_name)}</td>
                   <td>{tr.message_count}</td>
-                  <td class="muted">{html.escape(_format_iso_display(tr.closed_at))}</td>
+                  <td class="muted"><time data-ts="{html.escape(tr.closed_at)}" data-fmt="datetime">{html.escape(_format_iso_display(tr.closed_at))}</time></td>
                   <td><a class="btn btn-accent" style="padding:6px 12px;font-size:13px;" href="/transcript/{html.escape(tr.transcript_id)}">View Transcript →</a></td>
                 </tr>
                 """

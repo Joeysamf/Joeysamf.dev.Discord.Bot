@@ -127,4 +127,157 @@
       }
     }, { passive: true });
   });
+
+  // Universal viewer-local timezone formatting
+  function getLocalTzShort() {
+    try {
+      const parts = new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' }).formatToParts(new Date());
+      const tzPart = parts.find((p) => p.type === 'timeZoneName');
+      if (tzPart && tzPart.value) return tzPart.value;
+    } catch (_) {}
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local';
+    } catch (_) {
+      return 'Local';
+    }
+  }
+
+  function parseTimestamp(raw) {
+    if (raw === null || raw === undefined || raw === '') return null;
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return new Date(raw > 1e12 ? raw : raw * 1000);
+    }
+    const str = String(raw).trim();
+    if (!str) return null;
+    if (/^-?\d+(?:\.\d+)?$/.test(str)) {
+      const num = Number(str);
+      if (!Number.isFinite(num)) return null;
+      return new Date(num > 1e12 ? num : num * 1000);
+    }
+    const d = new Date(str);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  function formatRelative(date) {
+    const diffSec = Math.round((date.getTime() - Date.now()) / 1000);
+    const absSec = Math.abs(diffSec);
+    try {
+      const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+      if (absSec < 60) return rtf.format(diffSec, 'second');
+      if (absSec < 3600) return rtf.format(Math.round(diffSec / 60), 'minute');
+      if (absSec < 86400) return rtf.format(Math.round(diffSec / 3600), 'hour');
+      if (absSec < 2592000) return rtf.format(Math.round(diffSec / 86400), 'day');
+      if (absSec < 31536000) return rtf.format(Math.round(diffSec / 2592000), 'month');
+      return rtf.format(Math.round(diffSec / 31536000), 'year');
+    } catch (_) {
+      return date.toLocaleString();
+    }
+  }
+
+  function vectorFormatLocalTime(raw, fmt) {
+    const d = parseTimestamp(raw);
+    if (!d) return '';
+    const mode = fmt || 'datetime';
+    try {
+      if (mode === 'relative') return formatRelative(d);
+      if (mode === 'date') {
+        return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(d);
+      }
+      if (mode === 'date-long') {
+        return new Intl.DateTimeFormat(undefined, { dateStyle: 'long' }).format(d);
+      }
+      if (mode === 'time') {
+        return new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(d);
+      }
+      if (mode === 'time-sec') {
+        return new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }).format(d);
+      }
+      if (mode === 'short') {
+        return new Intl.DateTimeFormat(undefined, {
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        }).format(d);
+      }
+      if (mode === 'datetime-sec') {
+        return new Intl.DateTimeFormat(undefined, {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+          second: '2-digit',
+          timeZoneName: 'short',
+        }).format(d);
+      }
+      if (mode === 'full') {
+        return new Intl.DateTimeFormat(undefined, {
+          weekday: 'long',
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+          timeZoneName: 'short',
+        }).format(d);
+      }
+      return new Intl.DateTimeFormat(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      }).format(d);
+    } catch (_) {
+      return d.toLocaleString();
+    }
+  }
+
+  function vectorFormatLocalTimes(root) {
+    const scope = root || document;
+    const tzShort = getLocalTzShort();
+
+    scope.querySelectorAll('[data-ts]').forEach((el) => {
+      const raw = el.getAttribute('data-ts');
+      const fmt = el.getAttribute('data-fmt') || 'datetime';
+      const formatted = vectorFormatLocalTime(raw, fmt);
+      if (!formatted) return;
+      el.textContent = formatted;
+      if (el.tagName && el.tagName.toLowerCase() !== 'text') {
+        const full = vectorFormatLocalTime(raw, 'full');
+        if (full) el.setAttribute('title', full);
+      }
+    });
+
+    scope.querySelectorAll('[data-local-tz-label="1"]').forEach((el) => {
+      el.textContent = `(${tzShort})`;
+    });
+
+    scope.querySelectorAll('select[data-local-utc-hours="1"]').forEach((sel) => {
+      const base = new Date();
+      Array.from(sel.options).forEach((opt) => {
+        const hr = Number(opt.value);
+        if (!Number.isInteger(hr) || hr < 0 || hr > 23) return;
+        const d = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate(), hr, 0, 0));
+        const localStr = new Intl.DateTimeFormat(undefined, {
+          hour: 'numeric',
+          minute: '2-digit',
+          timeZoneName: 'short',
+        }).format(d);
+        opt.textContent = localStr;
+      });
+    });
+  }
+
+  window.vectorLocalTzName = getLocalTzShort;
+  window.vectorFormatLocalTime = vectorFormatLocalTime;
+  window.vectorFormatLocalTimes = vectorFormatLocalTimes;
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => vectorFormatLocalTimes(document));
+  } else {
+    vectorFormatLocalTimes(document);
+  }
 })();

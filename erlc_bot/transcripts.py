@@ -643,14 +643,27 @@ class TranscriptStore:
         return results[:limit]
 
 
-_TS_TOKEN_RE = re.compile(r"&lt;t:(\d+)(?::[tTdDfFR])?&gt;")
+_TS_TOKEN_RE = re.compile(r"&lt;t:(\d+)(?::([tTdDfFR]))?&gt;")
 _URL_RE = re.compile(r"(https?://[^\s<>\"']+)")
+_DISCORD_TS_STYLE_TO_FMT = {
+    "t": "time",
+    "T": "time-sec",
+    "d": "date",
+    "D": "date-long",
+    "f": "datetime",
+    "F": "full",
+    "R": "relative",
+}
 
 
 def _replace_ts_token(match: re.Match[str]) -> str:
     try:
-        dt = datetime.fromtimestamp(int(match.group(1)), tz=timezone.utc)
-        return f'<span class="ts-pill">{dt.strftime("%b %d, %Y %I:%M %p UTC")}</span>'
+        epoch = int(match.group(1))
+        style = match.group(2) or "f"
+        fmt = _DISCORD_TS_STYLE_TO_FMT.get(style, "datetime")
+        dt = datetime.fromtimestamp(epoch, tz=timezone.utc)
+        fallback = dt.strftime("%b %d, %Y %I:%M %p UTC")
+        return f'<time class="ts-pill" data-ts="{epoch}" data-fmt="{fmt}">{fallback}</time>'
     except (ValueError, OSError, OverflowError):
         return match.group(0)
 
@@ -704,7 +717,13 @@ def render_transcript_html(
     category_label = html.escape(f"{transcript.category_emoji} {transcript.category_label}")
     owner_name = html.escape(transcript.owner_name)
     closed_by_name = html.escape(transcript.closed_by_name)
-    closed_at_fmt = html.escape(_format_iso_display(transcript.closed_at))
+    closed_at_fallback = html.escape(_format_iso_display(transcript.closed_at))
+    closed_at_fmt = (
+        f'<time data-ts="{html.escape(transcript.closed_at)}" data-fmt="datetime">'
+        f"{closed_at_fallback}</time>"
+        if transcript.closed_at
+        else closed_at_fallback
+    )
     close_reason_html = (
         f'<div><div class="meta-label">Close Reason</div><div class="meta-val">{html.escape(transcript.close_reason)}</div></div>'
         if transcript.close_reason
@@ -722,7 +741,13 @@ def render_transcript_html(
         author_name = html.escape(str(msg.get("author_name") or "Unknown"))
         author_bot = bool(msg.get("author_bot"))
         bot_badge = '<span class="bot-badge">APP</span>' if author_bot else ""
-        ts_str = html.escape(_format_iso_display(msg.get("created_at")))
+        raw_created = msg.get("created_at")
+        ts_fallback = html.escape(_format_iso_display(raw_created))
+        ts_str = (
+            f'<time data-ts="{html.escape(str(raw_created))}" data-fmt="datetime">{ts_fallback}</time>'
+            if raw_created
+            else ts_fallback
+        )
         avatar_url = safe_http_url(msg.get("author_avatar"))
         if avatar_url:
             avatar_html = f'<img class="avatar" src="{html.escape(avatar_url)}" alt="">'
@@ -977,5 +1002,41 @@ def render_transcript_html(
       {messages_html}
     </div>
   </div>
+  <script>
+  (() => {{
+    function fmtLocal(raw, mode) {{
+      if (!raw) return '';
+      const d = /^-?\\d+(?:\\.\\d+)?$/.test(String(raw).trim())
+        ? new Date(Number(raw) * 1000)
+        : new Date(String(raw));
+      if (Number.isNaN(d.getTime())) return '';
+      try {{
+        if (mode === 'relative') {{
+          const diff = Math.round((d.getTime() - Date.now()) / 1000);
+          const abs = Math.abs(diff);
+          const rtf = new Intl.RelativeTimeFormat(undefined, {{ numeric: 'auto' }});
+          if (abs < 60) return rtf.format(diff, 'second');
+          if (abs < 3600) return rtf.format(Math.round(diff / 60), 'minute');
+          if (abs < 86400) return rtf.format(Math.round(diff / 3600), 'hour');
+          return rtf.format(Math.round(diff / 86400), 'day');
+        }}
+        if (mode === 'date') return new Intl.DateTimeFormat(undefined, {{ dateStyle: 'medium' }}).format(d);
+        if (mode === 'date-long') return new Intl.DateTimeFormat(undefined, {{ dateStyle: 'long' }}).format(d);
+        if (mode === 'time') return new Intl.DateTimeFormat(undefined, {{ timeStyle: 'short' }}).format(d);
+        if (mode === 'time-sec') return new Intl.DateTimeFormat(undefined, {{ timeStyle: 'medium' }}).format(d);
+        if (mode === 'full') return new Intl.DateTimeFormat(undefined, {{ weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }}).format(d);
+        return new Intl.DateTimeFormat(undefined, {{ year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }}).format(d);
+      }} catch (_) {{
+        return d.toLocaleString();
+      }}
+    }}
+    document.querySelectorAll('time[data-ts]').forEach((el) => {{
+      const txt = fmtLocal(el.getAttribute('data-ts'), el.getAttribute('data-fmt') || 'datetime');
+      if (txt) el.textContent = txt;
+      const full = fmtLocal(el.getAttribute('data-ts'), 'full');
+      if (full) el.setAttribute('title', full);
+    }});
+  }})();
+  </script>
 </body>
 </html>"""

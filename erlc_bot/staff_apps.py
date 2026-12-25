@@ -4019,7 +4019,9 @@ def _render_form_studio_html(
                 "reviewer_id": s.get("reviewer_id"),
                 "review_note": str(s.get("review_note") or ""),
                 "created_at": _format_ts_short(s.get("created_at")),
+                "created_at_ts": float(s.get("created_at") or 0),
                 "reviewed_at": _format_ts_short(s.get("reviewed_at")) if s.get("reviewed_at") else "",
+                "reviewed_at_ts": float(s.get("reviewed_at") or 0) if s.get("reviewed_at") else None,
                 "answers": _normalize_answers(s.get("answers"), list(form.get("questions") or [])),
             }
             for s in submissions
@@ -4804,12 +4806,23 @@ def _render_form_studio_html(
               <button type="button" class="vs-btn-danger" data-decide-sub="${{s.id}}" data-decide-act="deny">Deny</button>
             </div>
           ` : (s.review_note ? `<div class="muted" style="font-size:12.5px;margin-top:12px;">Review Note: ${{esc(s.review_note)}}</div>` : "");
+          const fmtLocalTs = (ts, fallback) => {{
+            if (ts && Number.isFinite(Number(ts)) && Number(ts) > 0) {{
+              if (window.vectorFormatLocalTime) return window.vectorFormatLocalTime(ts, "datetime");
+              return new Date(Number(ts) * 1000).toLocaleString(undefined, {{
+                year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short"
+              }});
+            }}
+            return fallback || "";
+          }};
+          const submittedTxt = fmtLocalTs(s.created_at_ts, s.created_at);
+          const reviewedSuffix = (s.reviewed_at_ts || s.reviewed_at) ? ` · Reviewed ${{esc(fmtLocalTs(s.reviewed_at_ts, s.reviewed_at))}}` : "";
           return `
             <div class="vs-resp-card" data-sub-card="${{s.id}}">
               <div class="vs-resp-head">
                 <div>
                   <div style="font-size:15.5px;font-weight:700;color:#f4f4f6;">${{esc(s.username)}} <span class="muted" style="font-weight:500;font-size:12.5px;">#${{s.id}} • ${{esc(s.user_id)}}</span></div>
-                  <div class="muted" style="font-size:12px;margin-top:3px;">Submitted ${{esc(s.created_at)}}</div>
+                  <div class="muted" style="font-size:12px;margin-top:3px;">Submitted ${{esc(submittedTxt)}}${{reviewedSuffix}}</div>
                 </div>
                 <span class="pill" style="${{pillStyle}}">${{statusLabel}}</span>
               </div>

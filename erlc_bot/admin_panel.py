@@ -48,6 +48,12 @@ def _fmt_ts(ts: float | None) -> str:
     return dt.strftime("%Y-%m-%d %H:%M UTC")
 
 
+def _fmt_ts_html(ts: float | None, *, empty: str = "—") -> str:
+    if ts is None:
+        return html.escape(empty)
+    return f'<time data-ts="{int(float(ts))}" data-fmt="datetime">{html.escape(_fmt_ts(ts))}</time>'
+
+
 def _fmt_ago(ts: float | None) -> str:
     if ts is None:
         return "Never"
@@ -749,7 +755,7 @@ class OwnerAdminPanel:
         audit_rows = "".join(
             f"""
             <tr>
-              <td class="muted" style="font-size:12px;white-space:nowrap;">{html.escape(_fmt_ts(a['timestamp']))}</td>
+              <td class="muted" style="font-size:12px;white-space:nowrap;">{_fmt_ts_html(a['timestamp'])}</td>
               <td><code>{html.escape(a['action'])}</code></td>
               <td style="font-size:12px;">{html.escape(a['actor'])}</td>
               <td style="font-size:12px;" class="muted">{html.escape(json.dumps(a['details']))}</td>
@@ -796,8 +802,8 @@ class OwnerAdminPanel:
             <div>
               <h2 style="margin:0 0 6px;">{html.escape(key_rec['label'])} {_status_badge(key_rec)}</h2>
               <div class="muted" style="font-size:13px;">
-                Prefix: <code>{html.escape(key_rec['key_prefix'])}</code> · Created: {html.escape(_fmt_ts(key_rec['created_at']))}
-                · Expires: {html.escape(_fmt_ts(key_rec['expires_at']) if key_rec['expires_at'] else 'Never')}
+                Prefix: <code>{html.escape(key_rec['key_prefix'])}</code> · Created: {_fmt_ts_html(key_rec['created_at'])}
+                · Expires: {_fmt_ts_html(key_rec['expires_at'], empty='Never')}
                 · Last Used: {html.escape(_fmt_ago(key_rec['last_used_at']))}
               </div>
             </div>
@@ -1284,7 +1290,7 @@ class OwnerAdminPanel:
         ) or '<tr><td colspan="2" class="muted" style="padding:10px;">No commands recorded yet.</td></tr>'
 
         audit_rows = "".join(
-            f'<tr><td class="muted" style="font-size:12px;white-space:nowrap;">{html.escape(_fmt_ts(a["timestamp"]))}</td>'
+            f'<tr><td class="muted" style="font-size:12px;white-space:nowrap;">{_fmt_ts_html(a["timestamp"])}</td>'
             f'<td><code>{html.escape(a["action"])}</code></td>'
             f'<td style="font-size:12px;">{html.escape(a["actor"])}</td>'
             f'<td style="font-size:12px;" class="muted">{html.escape(json.dumps(a["details"]))}</td></tr>'
@@ -1879,7 +1885,7 @@ class OwnerAdminPanel:
         history_rows = "".join(
             f"""
             <tr>
-              <td class="muted" style="font-size:12px;white-space:nowrap;">{html.escape(_fmt_ts(h['timestamp']))}</td>
+              <td class="muted" style="font-size:12px;white-space:nowrap;">{_fmt_ts_html(h['timestamp'])}</td>
               <td style="font-weight:600;">{html.escape(str(h['details'].get('title', '—')))}</td>
               <td><code>{html.escape(str(h['details'].get('scope', '—')))}</code></td>
               <td><span style="color:#86efac;font-weight:700;">{int(h['details'].get('sent', 0))}</span> / {int(h['details'].get('total', 0))}</td>

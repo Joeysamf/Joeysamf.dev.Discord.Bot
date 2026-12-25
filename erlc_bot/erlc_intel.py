@@ -1914,8 +1914,8 @@ def _render_telemetry_svg(points: list[dict[str, Any]]) -> str:
         + f'<polyline fill="none" stroke="#34d399" stroke-width="2.2" points="{player_line}"/>'
         + f'<polyline fill="none" stroke="#f0b232" stroke-width="1.8" stroke-dasharray="4,3" points="{queue_line}"/>'
         + f'<polyline fill="none" stroke="#60a5fa" stroke-width="1.6" points="{staff_line}"/>'
-        + f'<text x="{pad_l}" y="{height - 6}" fill="#6e6e7a" font-size="10">{html.escape(first_lbl)}</text>'
-        + f'<text x="{width - pad_r}" y="{height - 6}" text-anchor="end" fill="#6e6e7a" font-size="10">{html.escape(last_lbl)}</text>'
+        + f'<text x="{pad_l}" y="{height - 6}" fill="#6e6e7a" font-size="10" data-ts="{int(points[0]["recorded_at"])}" data-fmt="short">{html.escape(first_lbl)}</text>'
+        + f'<text x="{width - pad_r}" y="{height - 6}" text-anchor="end" fill="#6e6e7a" font-size="10" data-ts="{int(points[-1]["recorded_at"])}" data-fmt="short">{html.escape(last_lbl)}</text>'
         + "</svg>"
     )
 
@@ -2177,7 +2177,7 @@ def register_erlc_intel_routes(
                 f'<tr data-ssu-row="{ssu.id}">'
                 f'<td class="mono">#{ssu.id}</td>'
                 f"<td><strong>{html.escape(ssu.title)}</strong></td>"
-                f'<td class="mono">{html.escape(dt_str)}</td>'
+                f'<td class="mono"><time data-ts="{int(ssu.scheduled_at)}" data-fmt="datetime">{html.escape(dt_str)}</time></td>'
                 f'<td class="muted">{html.escape(ch_label)} · {html.escape(role_label)}</td>'
                 f"<td>{rec_pill} {ssv_pill}</td>"
                 f'<td><button type="button" class="btn btn-sm btn-danger" data-cancel-ssu="{ssu.id}">Cancel</button></td>'
@@ -2187,7 +2187,7 @@ def register_erlc_intel_routes(
             f"""
             <div class="table-wrap" id="erlc-ssu-table-wrap">
               <table>
-                <thead><tr><th>ID</th><th>Session</th><th>Scheduled (UTC)</th><th>Channel / Ping</th><th>Options</th><th>Actions</th></tr></thead>
+                <thead><tr><th>ID</th><th>Session</th><th>Scheduled <span data-local-tz-label="1">(Local)</span></th><th>Channel / Ping</th><th>Options</th><th>Actions</th></tr></thead>
                 <tbody id="erlc-ssu-tbody">{"".join(ssu_rows_html)}</tbody>
               </table>
             </div>
@@ -2314,8 +2314,11 @@ def register_erlc_intel_routes(
                   <input class="input" id="erlc-ssu-title" name="title" type="text" placeholder="Friday Night Patrol" maxlength="120" required>
                 </div>
                 <div class="field">
-                  <label for="erlc-ssu-when">When (e.g. 60m, 2h, or YYYY-MM-DD HH:MM UTC)</label>
-                  <input class="input" id="erlc-ssu-when" name="when" type="text" placeholder="60m" maxlength="64" required>
+                  <label for="erlc-ssu-when">When <span data-local-tz-label="1">(Local)</span> — relative (60m, 2h) or pick date/time</label>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <input class="input" id="erlc-ssu-dt" type="datetime-local" style="flex:1;min-width:190px;" aria-label="Local date and time">
+                    <input class="input" id="erlc-ssu-when" name="when" type="text" placeholder="or 60m / 2h" maxlength="64" style="flex:1;min-width:130px;">
+                  </div>
                 </div>
                 <div class="field">
                   <label for="erlc-ssu-recurrence">Recurrence</label>
@@ -2389,7 +2392,9 @@ def register_erlc_intel_routes(
               grid += '<line x1="' + pL + '" y1="' + y + '" x2="' + (W - pR) + '" y2="' + y + '" stroke="rgba(255,255,255,0.07)" stroke-dasharray="3,4"/>';
               grid += '<text x="' + (pL - 8) + '" y="' + (parseFloat(y) + 4) + '" text-anchor="end" fill="#6e6e7a" font-size="10">' + val + '</text>';
             }}
-            const fmtTime = (ts) => new Date(ts * 1000).toISOString().slice(5, 16).replace("T", " ") + " UTC";
+            const fmtTime = (ts) => window.vectorFormatLocalTime
+              ? window.vectorFormatLocalTime(ts, "short")
+              : new Date(ts * 1000).toLocaleString(undefined, {{ month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }});
             chartWrap.innerHTML =
               '<svg id="erlc-telemetry-svg" viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:220px;display:block;">' +
               '<defs><linearGradient id="erlcPlayersGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34d399" stop-opacity="0.32"/><stop offset="100%" stop-color="#34d399" stop-opacity="0.01"/></linearGradient></defs>' +
@@ -2504,7 +2509,9 @@ def register_erlc_intel_routes(
                 for (const item of entries) {{
                   const li = document.createElement("li");
                   li.style.cssText = "padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border);";
-                  const ts = new Date((item.occurred_at || 0) * 1000).toISOString().replace("T", " ").slice(0, 19) + " UTC";
+                  const ts = window.vectorFormatLocalTime
+                    ? window.vectorFormatLocalTime(item.occurred_at || 0, "datetime-sec")
+                    : new Date((item.occurred_at || 0) * 1000).toLocaleString(undefined, {{ year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short" }});
                   li.textContent = "[" + item.feed + "] " + item.summary + " — " + ts;
                   ul.appendChild(li);
                 }}
@@ -2535,7 +2542,7 @@ def register_erlc_intel_routes(
             if (!ssuList) return null;
             ssuList.innerHTML =
               '<div class="table-wrap" id="erlc-ssu-table-wrap"><table>' +
-              '<thead><tr><th>ID</th><th>Session</th><th>Scheduled (UTC)</th><th>Channel / Ping</th><th>Options</th><th>Actions</th></tr></thead>' +
+              '<thead><tr><th>ID</th><th>Session</th><th>Scheduled <span data-local-tz-label="1">(Local)</span></th><th>Channel / Ping</th><th>Options</th><th>Actions</th></tr></thead>' +
               '<tbody id="erlc-ssu-tbody"></tbody></table></div>';
             return document.getElementById("erlc-ssu-tbody");
           }}
@@ -2579,11 +2586,20 @@ def register_erlc_intel_routes(
           document.querySelectorAll("[data-cancel-ssu]").forEach(bindCancelButton);
 
           if (ssuForm) {{
+            const ssuDtEl = document.getElementById("erlc-ssu-dt");
+            const ssuWhenEl = document.getElementById("erlc-ssu-when");
             ssuForm.addEventListener("submit", async (ev) => {{
               ev.preventDefault();
+              let whenVal = ssuWhenEl ? ssuWhenEl.value.trim() : "";
+              if (!whenVal && ssuDtEl && ssuDtEl.value) {{
+                const localDate = new Date(ssuDtEl.value);
+                if (!Number.isNaN(localDate.getTime())) {{
+                  whenVal = localDate.toISOString();
+                }}
+              }}
               const payload = {{
                 title: document.getElementById("erlc-ssu-title").value,
-                when: document.getElementById("erlc-ssu-when").value,
+                when: whenVal,
                 recurrence: document.getElementById("erlc-ssu-recurrence").value,
                 channel_id: document.getElementById("erlc-ssu-channel").value,
                 role_id: document.getElementById("erlc-ssu-role").value,
@@ -2621,7 +2637,9 @@ def register_erlc_intel_routes(
 
                     const tdTime = document.createElement("td");
                     tdTime.className = "mono";
-                    tdTime.textContent = new Date((s.scheduled_at || 0) * 1000).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+                    tdTime.textContent = window.vectorFormatLocalTime
+                      ? window.vectorFormatLocalTime(s.scheduled_at || 0, "datetime")
+                      : new Date((s.scheduled_at || 0) * 1000).toLocaleString(undefined, {{ year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }});
                     tr.appendChild(tdTime);
 
                     const tdTarget = document.createElement("td");

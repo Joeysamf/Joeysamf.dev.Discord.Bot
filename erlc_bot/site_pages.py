@@ -1991,7 +1991,7 @@ def render_bot_home_page(
     </nav>
   </footer>
 
-  <script src="/static/shared/fx.js?v=2" defer></script>
+  <script src="/static/shared/fx.js?v=3" defer></script>
   <script src="/static/shared/landing.js?v=2" defer></script>
 </body>
 </html>"""
