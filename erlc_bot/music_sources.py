@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import os
@@ -12,6 +13,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -85,6 +87,36 @@ def _resolve_ytdlp_cookies_file() -> str | None:
         cookies_path,
     )
     return None
+
+
+@contextlib.contextmanager
+def _ytdlp_cookiefile_copy(cookies_file: str | None) -> Iterator[str | None]:
+    """Yield a temporary per-call copy of *cookies_file* so yt-dlp never overwrites the source."""
+    if not cookies_file:
+        yield None
+        return
+    src = Path(cookies_file)
+    if not src.is_file():
+        yield None
+        return
+    tmp_path: Path | None = None
+    try:
+        AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp_path = AUDIO_CACHE_DIR / f"cookies_{uuid.uuid4().hex}.txt"
+        shutil.copyfile(src, tmp_path)
+        yield str(tmp_path)
+    except OSError:
+        logger.debug(
+            "Could not create temporary cookiefile copy; falling back to original path",
+            exc_info=True,
+        )
+        yield cookies_file
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 class _DownloadCancelled(Exception):
@@ -1000,8 +1032,6 @@ class MusicSourceResolver:
                 "source_address": "0.0.0.0",
             }
             cookies_file = _resolve_ytdlp_cookies_file()
-            if cookies_file:
-                base_opts["cookiefile"] = cookies_file
             is_flat_target = (
                 is_search
                 or target.startswith("ytsearch")
@@ -1019,8 +1049,11 @@ class MusicSourceResolver:
                 if extractor_args is not None:
                     opts["extractor_args"] = extractor_args
                 try:
-                    with yt_dlp.YoutubeDL(opts) as ydl:
-                        info = ydl.extract_info(target, download=False)
+                    with _ytdlp_cookiefile_copy(cookies_file) as cookie_copy:
+                        if cookie_copy:
+                            opts["cookiefile"] = cookie_copy
+                        with yt_dlp.YoutubeDL(opts) as ydl:
+                            info = ydl.extract_info(target, download=False)
                     if isinstance(info, dict):
                         return info
                 except Exception as exc:
@@ -1150,8 +1183,6 @@ class MusicSourceResolver:
                 "source_address": "0.0.0.0",
             }
             cookies_file = _resolve_ytdlp_cookies_file()
-            if cookies_file:
-                base_opts["cookiefile"] = cookies_file
             attempts: tuple[dict[str, Any] | None, ...] = (
                 (None,) if cookies_file is not None else (_LIVE_YT_EXTRACTOR_ARGS, None)
             )
@@ -1161,8 +1192,11 @@ class MusicSourceResolver:
                 if extractor_args is not None:
                     opts["extractor_args"] = extractor_args
                 try:
-                    with yt_dlp.YoutubeDL(opts) as ydl:
-                        info = ydl.extract_info(target, download=False)
+                    with _ytdlp_cookiefile_copy(cookies_file) as cookie_copy:
+                        if cookie_copy:
+                            opts["cookiefile"] = cookie_copy
+                        with yt_dlp.YoutubeDL(opts) as ydl:
+                            info = ydl.extract_info(target, download=False)
                     if not isinstance(info, dict):
                         continue
                     if "entries" in info and isinstance(info["entries"], list):
@@ -1288,57 +1322,58 @@ class MusicSourceResolver:
             }
             if extractor_args is not None:
                 opts["extractor_args"] = extractor_args
-            if cookies_file:
-                opts["cookiefile"] = cookies_file
 
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(target, download=True)
-                if cancel_event.is_set():
-                    raise _DownloadCancelled()
+            with _ytdlp_cookiefile_copy(cookies_file) as cookie_copy:
+                if cookie_copy:
+                    opts["cookiefile"] = cookie_copy
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(target, download=True)
+                    if cancel_event.is_set():
+                        raise _DownloadCancelled()
 
-                # Livestream or >60 min track: match_filter skipped downloading;
-                # resolve the direct stream URL from already-extracted formats.
-                if skipped_entry is not None:
-                    ydl.params["match_filter"] = None
-                    selected = ydl.process_video_result(skipped_entry, download=False)
-                    if isinstance(selected, dict):
-                        return selected, None
-                    return skipped_entry, None
+                    # Livestream or >60 min track: match_filter skipped downloading;
+                    # resolve the direct stream URL from already-extracted formats.
+                    if skipped_entry is not None:
+                        ydl.params["match_filter"] = None
+                        selected = ydl.process_video_result(skipped_entry, download=False)
+                        if isinstance(selected, dict):
+                            return selected, None
+                        return skipped_entry, None
 
-                if not isinstance(info, dict):
-                    raise MusicSourceError(
-                        f"Could not find audio stream for '{track.display_title}'."
-                    )
-
-                if "entries" in info and isinstance(info["entries"], list):
-                    entries = [e for e in info["entries"] if isinstance(e, dict)]
-                    if not entries:
+                    if not isinstance(info, dict):
                         raise MusicSourceError(
-                            f"Could not find a playable match for '{track.display_title}'."
+                            f"Could not find audio stream for '{track.display_title}'."
                         )
-                    entry = entries[0]
-                else:
-                    entry = info
 
-                local_path: Path | None = None
-                requested = entry.get("requested_downloads")
-                candidate: str | None = None
-                if (
-                    isinstance(requested, list)
-                    and requested
-                    and isinstance(requested[0], dict)
-                ):
-                    fp = requested[0].get("filepath")
-                    if isinstance(fp, str) and fp:
-                        candidate = fp
-                if not candidate:
-                    candidate = ydl.prepare_filename(entry)
-                if candidate:
-                    resolved_path = Path(candidate)
-                    if resolved_path.is_file() and resolved_path.stat().st_size > 0:
-                        local_path = resolved_path
+                    if "entries" in info and isinstance(info["entries"], list):
+                        entries = [e for e in info["entries"] if isinstance(e, dict)]
+                        if not entries:
+                            raise MusicSourceError(
+                                f"Could not find a playable match for '{track.display_title}'."
+                            )
+                        entry = entries[0]
+                    else:
+                        entry = info
 
-                return entry, local_path
+                    local_path: Path | None = None
+                    requested = entry.get("requested_downloads")
+                    candidate: str | None = None
+                    if (
+                        isinstance(requested, list)
+                        and requested
+                        and isinstance(requested[0], dict)
+                    ):
+                        fp = requested[0].get("filepath")
+                        if isinstance(fp, str) and fp:
+                            candidate = fp
+                    if not candidate:
+                        candidate = ydl.prepare_filename(entry)
+                    if candidate:
+                        resolved_path = Path(candidate)
+                        if resolved_path.is_file() and resolved_path.stat().st_size > 0:
+                            local_path = resolved_path
+
+                    return entry, local_path
 
         def _extract_and_buffer() -> tuple[dict[str, Any], Path | None]:
             cookies_file = _resolve_ytdlp_cookies_file()

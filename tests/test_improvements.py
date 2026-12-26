@@ -794,7 +794,10 @@ def test_music_247_replay_saved_playlists_and_cookies(
         )
         await mgr.resolver.prepare_audio(t_probe)
         assert captured_opts
-        assert captured_opts[0].get("cookiefile") == str(cookies_file)
+        passed_cf = captured_opts[0].get("cookiefile")
+        assert isinstance(passed_cf, str) and passed_cf.endswith(".txt")
+        assert passed_cf != str(cookies_file)
+        assert not Path(passed_cf).exists()
 
         # 24/7 mode toggle
         player = mgr.get_player(42)

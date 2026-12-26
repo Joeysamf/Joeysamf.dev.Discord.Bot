@@ -983,11 +983,13 @@ def test_ytdlp_cookies_file_applied_across_all_extractors(
     tmp_path: Path, monkeypatch
 ) -> None:
     cookies_file = tmp_path / "cookies.txt"
-    cookies_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    original_cookie_content = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\ttest_val\n"
+    cookies_file.write_text(original_cookie_content, encoding="utf-8")
 
     async def _run() -> None:
         resolver = MusicSourceResolver()
         captured_opts: list[dict[str, object]] = []
+        seen_cookie_contents: list[str] = []
 
         class FakeYDL:
             def __init__(self, opts):
@@ -995,9 +997,16 @@ def test_ytdlp_cookies_file_applied_across_all_extractors(
                 captured_opts.append(dict(opts))
 
             def __enter__(self):
+                cf = self.params.get("cookiefile")
+                if isinstance(cf, str):
+                    seen_cookie_contents.append(Path(cf).read_text(encoding="utf-8"))
                 return self
 
             def __exit__(self, *args):
+                # Simulate yt-dlp overwriting/truncating cookiefile on close()
+                cf = self.params.get("cookiefile")
+                if isinstance(cf, str) and Path(cf).exists():
+                    Path(cf).write_text("# truncated by yt-dlp\n", encoding="utf-8")
                 return False
 
             def extract_info(self, target, download=False):
@@ -1029,7 +1038,7 @@ def test_ytdlp_cookies_file_applied_across_all_extractors(
             webpage_url="https://www.youtube.com/watch?v=cookie1",
         )
 
-        # 1. Existing cookies file is applied to all 3 yt-dlp paths and skips visionos
+        # 1. Existing cookies file is copied per-call for all 3 yt-dlp paths and never overwritten
         monkeypatch.setenv("YTDLP_COOKIES_FILE", str(cookies_file))
         with (
             patch("erlc_bot.music_sources.AUDIO_CACHE_DIR", tmp_path),
@@ -1046,9 +1055,14 @@ def test_ytdlp_cookies_file_applied_across_all_extractors(
             temp_path.unlink(missing_ok=True)
 
         assert len(captured_opts) == 3
+        assert seen_cookie_contents == [original_cookie_content] * 3
         for opts in captured_opts:
-            assert opts.get("cookiefile") == str(cookies_file)
+            cf = opts.get("cookiefile")
+            assert isinstance(cf, str) and cf != str(cookies_file)
+            assert not Path(cf).exists()
             assert "extractor_args" not in opts
+        # Source cookies.txt remains untouched even though FakeYDL truncated its copy
+        assert cookies_file.read_text(encoding="utf-8") == original_cookie_content
 
         # 2. Missing cookies file is ignored and fast/live client profiles remain active
         captured_opts.clear()
